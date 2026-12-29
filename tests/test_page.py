@@ -138,12 +138,6 @@ tell(launching=0)
 look("tile")
 check("compact tile offers Open full screen", label() == "Open full screen" and part("action").isEnabled())
 
-for mode, suffix in ((1, " | ZC"), (2, " | NV12 (egl)"), (3, " | NV12 (fence)"), (4, " | NV12 (bufs)"), (5, " | NV12")):
-    tell(videoMode=mode)
-    look("tile-mode-%d" % mode)
-    check("version line shows '%s' on compact tile" % suffix, part("appVersion").property("text").endswith(suffix), part("appVersion").property("text"))
-tell(videoMode=0)
-
 tell(covered=1)
 check("overlay hides launcher", not part("box").isVisible())
 tell(covered=0)

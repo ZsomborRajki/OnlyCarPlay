@@ -57,8 +57,6 @@ enum {
   MAX_BUFS = DECODER_MAX_DIRECT,
   OUT_QUEUE = 64,
   REFILL_RETRIES = 3,
-  BENCH_TRIES = 60,
-  DIRECT_BASE = 4,
   DIRECT_EXTRA = 4
 };
 
@@ -78,22 +76,18 @@ typedef struct { u8 *buf; u32 len, cap, ts; int is_idr, has_config; } dec_item;
 static dec_item queue[QUEUE_SLOTS];
 static volatile u32 q_in, q_out;
 
-static u8 *frame_buf[4];
-static u32 frame_cap[4];
-static u32 frame_ts[DIRECT_BASE + MAX_BUFS];
-static mirror_generation frame_gen[DIRECT_BASE + MAX_BUFS];
-static int frame_w, frame_h, frame_pitch;
+static u32 frame_ts[MAX_BUFS];
+static mirror_generation frame_gen[MAX_BUFS];
+static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
 static u32 direct_gpu_busy;
 static enum { FLIP_IDLE, FLIP_RESERVED, FLIP_OBSOLETE } mirror_flip;
 static u8 *mirror_pixels;
 static size_t mirror_bytes;
-static int gl_fresh, capture_on, copying, rendering, recovering;
+static int capture_on, copying, rendering, recovering;
 static u32 rejected_outputs;
 static u32 cover_ts, cover_gen;
 
-static volatile int direct_enabled;
-static int omx_extra_bufs, direct_ready, direct_mode, direct_held = -1;
 static int direct_stride, direct_rows, direct_count;
 static u32 direct_gen;
 static int direct_back[OUT_QUEUE];
@@ -122,8 +116,6 @@ static u64 output_span;
 static omx_buf *in_all[MAX_BUFS], *out_all[MAX_BUFS];
 static omx_buf *in_free[MAX_BUFS], *out_ready[OUT_QUEUE];
 static volatile u32 in_put, in_got, out_put, out_got;
-
-static u32 bench_count, bench_ms[2];
 
 static int on_event(omx_comp *h, void *app, u32 ev, u32 a, u32 b, void *p)
 {
@@ -212,30 +204,11 @@ static int close_core(void)
 
 static void direct_maybe_return(int slot)
 {
-  if (!capture_on || slot < DIRECT_BASE) return;
+  if (!capture_on || slot < 0 || slot >= MAX_BUFS) return;
   if (slot == slot_newest || slot == slot_gl || slot == slot_mirror) return;
-  int k = slot - DIRECT_BASE;
-  if (k < 0 || k >= MAX_BUFS || k == direct_held) return;
-  if (direct_gpu_busy & (1u << (unsigned)k)) return;
-  direct_back[direct_back_in++ % OUT_QUEUE] = k;
+  if (direct_gpu_busy & (1u << (unsigned)slot)) return;
+  direct_back[direct_back_in++ % OUT_QUEUE] = slot;
   SetEvent(ev_filled);
-}
-
-static void forget_direct_gl(void)
-{
-  u32 mask = direct_gpu_busy;
-  if (slot_newest >= DIRECT_BASE) {
-    mask |= 1u << (unsigned)(slot_newest - DIRECT_BASE);
-    slot_newest = -1;
-  }
-  if (slot_gl >= DIRECT_BASE) {
-    mask |= 1u << (unsigned)(slot_gl - DIRECT_BASE);
-    slot_gl = -1;
-  }
-  direct_gpu_busy = 0;
-  for (int k = 0; mask; k++, mask >>= 1) {
-    if (mask & 1u) direct_maybe_return(DIRECT_BASE + k);
-  }
 }
 
 static int find_out_buf(const omx_buf *b)
@@ -246,11 +219,11 @@ static int find_out_buf(const omx_buf *b)
   return -1;
 }
 
-static void check_direct_ready(void)
+static int check_direct_ready(void)
 {
   const u32 *p = port_def[1];
   u32 count = p[4], min_count = p[5], stride = p[14], rows = p[15];
-  int ok = omx_extra_bufs && min_count <= MAX_BUFS - DIRECT_EXTRA && count >= min_count + DIRECT_EXTRA && count <= MAX_BUFS &&
+  int ok = min_count <= MAX_BUFS - DIRECT_EXTRA && count >= min_count + DIRECT_EXTRA && count <= MAX_BUFS &&
            stride >= (u32)active_spec.cw && !(stride & 15u) &&
            rows >= (u32)active_spec.ch && !(rows & 1u) &&
            !active_spec.x && !active_spec.y;
@@ -258,38 +231,34 @@ static void check_direct_ready(void)
   for (u32 i = 0; i < count && ok; i++) {
     ok = out_all[i] && out_all[i]->data && !(((u32)(size_t)out_all[i]->data) & 15u) && out_all[i]->room >= need;
   }
+  if (!ok) return 0;
   sys_lock_enter(&dec_lock);
-  direct_ready = ok;
-  direct_mode = ok ? DECODER_DIRECT_PROBE : DECODER_DIRECT_OFF;
-  direct_held = -1;
   direct_gpu_busy = 0;
   direct_back_in = direct_back_out = 0;
-  direct_count = ok ? (int)count : 0;
-  direct_stride = ok ? (int)stride : 0;
-  direct_rows = ok ? (int)rows : 0;
+  direct_count = (int)count;
+  direct_stride = (int)stride;
+  direct_rows = (int)rows;
   direct_gen++;
   sys_lock_leave(&dec_lock);
-  if (!ok && __atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE)) gl_view_note_no_bufs();
+  return 1;
 }
 
 static int close_omx(void)
 {
-  omx_unsorted = omx_extra_bufs = 0;
+  omx_unsorted = 0;
   if (!comp) return close_core();
   sys_lock_enter(&dec_lock);
   capture_on = 0;
-  direct_ready = 0;
-  direct_mode = DECODER_DIRECT_OFF;
-  direct_held = -1;
+  direct_count = 0;
   direct_gpu_busy = 0;
   direct_back_out = direct_back_in;
-  if (slot_newest >= DIRECT_BASE) slot_newest = -1;
-  if (slot_gl >= DIRECT_BASE) slot_gl = -1;
+  slot_newest = -1;
+  slot_gl = -1;
   sys_lock_leave(&dec_lock);
   for (u32 t = GetTickCount(); ; Sleep(2)) {
     sys_lock_enter(&dec_lock);
     int failed = rendering < 0;
-    int busy = copying || rendering || slot_mirror >= DIRECT_BASE;
+    int busy = copying || rendering || slot_mirror >= 0;
     sys_lock_leave(&dec_lock);
     if (failed) return 0;
     if (!busy) break;
@@ -340,7 +309,6 @@ static int open_omx(int w, int h, int gen)
   }
   if (comp->get_param(comp, OMX_IDX_VIDEO_INIT, init_param)) return 0;
   base_port = init_param[3];
-  omx_extra_bufs = 0;
   for (u32 i = 0; i < 2; i++) {
     u32 *p = port_def[i];
     memset(p, 0, sizeof port_def[i]);
@@ -353,18 +321,8 @@ static int open_omx(int w, int h, int gen)
       p[14] = (u32)((w + 31) & ~31);
       p[15] = (u32)((h + 31) & ~31);
       p[20] = OMX_COLOR_NV12;
-      if (__atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE)) {
-        gl_view_note_direct_open();
-        if (p[5] <= MAX_BUFS - DIRECT_EXTRA) {
-          u32 orig = p[4];
-          p[4] = p[5] + DIRECT_EXTRA;
-          if (!comp->set_param(comp, OMX_IDX_PORT_DEF, p)) {
-            omx_extra_bufs = 1;
-            continue;
-          }
-          p[4] = orig;
-        }
-      }
+      if (p[5] > MAX_BUFS - DIRECT_EXTRA) return 0;
+      p[4] = p[5] + DIRECT_EXTRA;
     }
     if (comp->set_param(comp, OMX_IDX_PORT_DEF, p)) return 0;
   }
@@ -395,7 +353,7 @@ static int open_omx(int w, int h, int gen)
     for (u32 i = 0; i < port_def[k][4]; i++) {
       omx_buf *b = 0;
       if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) {
-        if ((!omx_extra_bufs && !omx_unsorted) || allocation_failed || b) return 0;
+        if (!omx_unsorted || allocation_failed || b) return 0;
         allocation_failed = 1;
         if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) return 0;
       }
@@ -413,6 +371,7 @@ static int open_omx(int w, int h, int gen)
   }
   if (!wait_omx_state(OMX_IDLE)) return 0;
   if (set_omx_state(OMX_RUN) || !wait_omx_state(OMX_RUN)) return 0;
+  if (!check_direct_ready()) return 0;
   sys_lock_enter(&dec_lock);
   configure_output_layout();
   rejected_outputs = 0;
@@ -421,7 +380,6 @@ static int open_omx(int w, int h, int gen)
   for (u32 i = 0; i < port_def[1][4]; i++) {
     if (comp->fill_buf(comp, out_all[i])) return 0;
   }
-  check_direct_ready();
   return 1;
 }
 
@@ -537,7 +495,8 @@ static DWORD decoder_thread(void *unused)
       int accepted_unsorted = 0;
       sys_lock_enter(&dec_lock);
       int degraded = opened > 0 && rejected_outputs;
-      int exhausted = degraded && rejected_outputs == port_def[1][4];
+      u32 live_limit = port_def[1][4] - (slot_newest >= 0 ? 1u : 0u);
+      int exhausted = degraded && rejected_outputs >= live_limit;
       int can_recover = degraded && !recovering;
       avail = q_in - q_out;
       idx = q_out % QUEUE_SLOTS;
@@ -571,13 +530,6 @@ static DWORD decoder_thread(void *unused)
         active_spec = want_spec;
         sys_lock_leave(&dec_lock);
         opened = open_omx(active_spec.w, active_spec.h, seen_gen) ? 1 : -1;
-        if (opened < 0 && omx_extra_bufs) {
-          if (!close_omx()) goto fail;
-          if (!running || seen_gen != gen_asked) break;
-          gl_view_note_no_bufs();
-          decoder_set_direct_enabled(0);
-          opened = open_omx(active_spec.w, active_spec.h, seen_gen) ? 1 : -1;
-        }
         if (opened < 0 && omx_unsorted) {
           if (!close_omx()) goto fail;
           if (!running || seen_gen != gen_asked) break;
@@ -682,68 +634,11 @@ static void copy_plane_fast(u8 *dst, const u8 *src, u32 w, u32 h, u32 stride)
   }
 }
 
-static int use_fast_copy(void)
-{
-  return bench_count < BENCH_TRIES ? (int)(bench_count & 1u) : bench_ms[1] < bench_ms[0];
-}
-
-static void copy_packed(u8 *dst, const u8 *y, const u8 *uv, u32 w, u32 h, u32 stride)
-{
-  u32 started = GetTickCount();
-  int fast = use_fast_copy() && !((w | stride | (u32)(size_t)y | (u32)(size_t)uv | (u32)(size_t)dst) & 3u);
-  if (fast) {
-    copy_plane_fast(dst, y, w, h, stride);
-    copy_plane_fast(dst + w * h, uv, w, h / 2u, stride);
-  } else {
-    for (u32 r = 0; r < h; r++, y += stride, dst += w) sys_copy(dst, y, w);
-    for (u32 r = 0; r < h / 2u; r++, uv += stride, dst += w) sys_copy(dst, uv, w);
-  }
-  if (bench_count < BENCH_TRIES) {
-    bench_ms[bench_count & 1u] += GetTickCount() - started;
-    bench_count++;
-  }
-}
-
 static u32 buf_timestamp(const omx_buf *b)
 {
   u32 now = GetTickCount();
   u64 us = (u64)now * 1000u - (((u64)b->ts_hi << 32) | b->ts_lo);
   return (us >> 32) ? 0 : now - (u32)us / 1000u;
-}
-
-static int pick_free_slot(u32 need)
-{
-  int slot;
-  u32 cap;
-  u8 *retire[4] = { 0 };
-  int retire_n = 0;
-  sys_lock_enter(&dec_lock);
-  for (slot = 0; slot == slot_newest || slot == slot_gl || slot == slot_mirror; slot++) ;
-  cap = frame_cap[slot];
-  sys_lock_leave(&dec_lock);
-
-  u8 *replacement = 0;
-  if (cap < need) {
-    replacement = LocalAlloc(LMEM_FIXED, need);
-    if (!replacement) return -1;
-  }
-
-  sys_lock_enter(&dec_lock);
-  if (replacement) {
-    if (frame_buf[slot]) retire[retire_n++] = frame_buf[slot];
-    frame_buf[slot] = replacement;
-    frame_cap[slot] = need;
-  }
-  for (int i = 0; i < 4; i++) {
-    if (i == slot_newest || i == slot_gl || i == slot_mirror || !frame_buf[i] || frame_cap[i] >= need) continue;
-    retire[retire_n++] = frame_buf[i];
-    frame_buf[i] = 0;
-    frame_cap[i] = 0;
-  }
-  sys_lock_leave(&dec_lock);
-
-  for (int i = 0; i < retire_n; i++) ihu_free(retire[i]);
-  return slot;
 }
 
 static int is_covered_frame(u32 ts, u32 start_gen)
@@ -761,69 +656,35 @@ static int capture_active_locked(void)
 
 static void publish_batch(omx_buf **batch, u32 count)
 {
-  u32 stride = output_stride, rows = output_rows;
   u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
-  u64 span = output_span;
-  if (!span) return;
+  if (!output_span) return;
   u32 start_gen = __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
   omx_buf **latest = 0;
   for (u32 i = 0; i < count; i++) {
     const omx_buf *out = batch[i];
     if (!out || !out->filled) continue;
     omx_errors = 0;
-    if (!complete_picture(out)) continue;
+    if (!complete_picture(out) || out->offset) continue;
     if (!is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
   }
   if (!latest) return;
   omx_buf *b = *latest;
   u32 ts = buf_timestamp(b);
-  int k = b->offset || !direct_count ? -1 : find_out_buf(b);
-  int slot = -1;
-  u32 pitch = w;
-  if (k >= 0) {
-    sys_lock_enter(&dec_lock);
-    if (capture_active_locked() && direct_mode == DECODER_DIRECT_ALL && !is_covered_frame(ts, start_gen)) {
-      slot = DIRECT_BASE + k;
-      pitch = stride;
-      *latest = 0;
-      goto publish;
-    }
-    sys_lock_leave(&dec_lock);
-  }
-#if IPLAYVIEW_PITCHED_NV12
-  if (!active_spec.x && !(stride & 3u) && stride <= w + 31u && span + (stride - w) <= b->filled)
-    pitch = stride;
-#endif
-  slot = pick_free_slot(pitch * h * 3u / 2u);
-  if (slot < 0) return;
-  const u8 *y = b->data + b->offset + stride * (u32)active_spec.y + (u32)active_spec.x;
-  const u8 *uv = b->data + b->offset + stride * rows + stride * (u32)(active_spec.y / 2) + (u32)active_spec.x;
-  u8 *dst = frame_buf[slot];
-  if (pitch != w) {
-    sys_copy(dst, y, pitch * h);
-    sys_copy(dst + pitch * h, uv, pitch * (h / 2u));
-  } else {
-    copy_packed(dst, y, uv, w, h, stride);
-  }
+  int k = find_out_buf(b);
+  if (k < 0) return;
   sys_lock_enter(&dec_lock);
   if (!capture_active_locked() || is_covered_frame(ts, start_gen)) {
     sys_lock_leave(&dec_lock);
     return;
   }
-  if (k >= 0 && direct_mode == DECODER_DIRECT_PROBE && direct_held < 0) {
-    direct_held = k;
-    *latest = 0;
-  }
-publish:
-  gl_fresh = 1;
+  *latest = 0;
   int old = slot_newest;
   frame_w = (int)w;
   frame_h = (int)h;
-  frame_pitch = (int)pitch;
-  slot_newest = slot;
+  slot_newest = k;
   direct_maybe_return(old);
-  frame_ts[slot] = ts;
-  frame_gen[slot] = (mirror_generation){ gen_done, start_gen };
+  frame_ts[k] = ts;
+  frame_gen[k] = (mirror_generation){ gen_done, start_gen };
   decoder_frames++;
   HANDLE wake = mirror_waiter;
   mirror_waiter = 0;
@@ -905,12 +766,7 @@ static DWORD capture_thread(void *unused)
   return 0;
 }
 
-void decoder_set_direct_enabled(int on)
-{
-  __atomic_store_n(&direct_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
-}
-
-void decoder_release_gl(int mode, int gpu_slot)
+void decoder_release_gl(int ok, int gpu_slot)
 {
   if (!threads_ready) return;
   sys_lock_enter(&dec_lock);
@@ -918,31 +774,22 @@ void decoder_release_gl(int mode, int gpu_slot)
     sys_lock_leave(&dec_lock);
     return;
   }
-  if (mode < 0) {
+  if (!ok) {
     rendering = -1;
-    capture_on = direct_ready = 0;
+    capture_on = 0;
     decoder_failed = 1;
     sys_lock_leave(&dec_lock);
     return;
   }
   rendering = 0;
-  if (direct_ready) {
-    if (gpu_slot >= 0 && gpu_slot < MAX_BUFS) {
-      direct_gpu_busy |= 1u << (unsigned)gpu_slot;
-    } else if (gpu_slot == -2 && direct_gpu_busy) {
-      u32 cleared = direct_gpu_busy;
-      direct_gpu_busy = 0;
-      for (int k = 0; cleared; k++, cleared >>= 1) {
-        if (cleared & 1u) direct_maybe_return(DIRECT_BASE + k);
-      }
+  if (gpu_slot >= 0 && gpu_slot < MAX_BUFS) {
+    direct_gpu_busy |= 1u << (unsigned)gpu_slot;
+  } else if (gpu_slot == -2 && direct_gpu_busy) {
+    u32 cleared = direct_gpu_busy;
+    direct_gpu_busy = 0;
+    for (int k = 0; cleared; k++, cleared >>= 1) {
+      if (cleared & 1u) direct_maybe_return(k);
     }
-    if (direct_held >= 0) {
-      int k = direct_held;
-      direct_held = -1;
-      direct_maybe_return(DIRECT_BASE + k);
-    }
-    if (direct_mode == DECODER_DIRECT_ALL && mode != DECODER_DIRECT_ALL) forget_direct_gl();
-    direct_mode = mode;
   }
   sys_lock_leave(&dec_lock);
 }
@@ -951,11 +798,11 @@ void decoder_direct_gpu_done(u32 gen, u32 mask)
 {
   if (!threads_ready || !mask) return;
   sys_lock_enter(&dec_lock);
-  if (capture_on && direct_ready && gen == direct_gen) {
+  if (capture_on && gen == direct_gen) {
     u32 cleared = direct_gpu_busy & mask;
     direct_gpu_busy &= ~cleared;
     for (int k = 0; cleared; k++, cleared >>= 1) {
-      if (cleared & 1u) direct_maybe_return(DIRECT_BASE + k);
+      if (cleared & 1u) direct_maybe_return(k);
     }
   }
   sys_lock_leave(&dec_lock);
@@ -1208,15 +1055,12 @@ int decoder_stopped(void)
   return res;
 }
 
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh, decoder_image *image)
+int decoder_take_gl(int *w, int *h, decoder_image *image)
 {
-  const u8 *y = 0;
-  image->mode = DECODER_DIRECT_OFF;
+  int ok = 0;
   if (!threads_ready) return 0;
   sys_lock_enter(&dec_lock);
-  if (slot_newest >= 0 && !rendering && (capture_on || slot_newest < DIRECT_BASE)) {
-    *fresh = gl_fresh || slot_gl != slot_newest;
-    gl_fresh = 0;
+  if (slot_newest >= 0 && !rendering && capture_on) {
     if (slot_gl != slot_newest) {
       int old = slot_gl;
       slot_gl = slot_newest;
@@ -1224,28 +1068,17 @@ const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh,
     }
     *w = frame_w;
     *h = frame_h;
-    *pitch = frame_pitch;
-    if (slot_gl >= DIRECT_BASE || (capture_on && direct_held >= 0)) {
-      int k = slot_gl >= DIRECT_BASE ? slot_gl - DIRECT_BASE : direct_held;
-      image->data = out_all[k]->data;
-      image->idx = k;
-      image->count = direct_count;
-      image->stride = direct_stride;
-      image->rows = direct_rows;
-      image->gen = direct_gen;
-      image->mode = direct_mode;
-      rendering = 1;
-    }
-    if (slot_gl >= DIRECT_BASE) {
-      y = image->data;
-      *uv = y + direct_stride * direct_rows;
-    } else {
-      y = frame_buf[slot_gl];
-      *uv = y + frame_pitch * frame_h;
-    }
+    image->data = out_all[slot_gl]->data;
+    image->idx = slot_gl;
+    image->count = direct_count;
+    image->stride = direct_stride;
+    image->rows = direct_rows;
+    image->gen = direct_gen;
+    rendering = 1;
+    ok = 1;
   }
   sys_lock_leave(&dec_lock);
-  return y;
+  return ok;
 }
 
 static int mirror_current(mirror_generation generation)
@@ -1254,26 +1087,18 @@ static int mirror_current(mirror_generation generation)
          generation.cover == __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
 }
 
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, int *uncached, u32 *seq, HANDLE wake)
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake)
 {
   const u8 *y = 0;
   if (!threads_ready) return 0;
   sys_lock_enter(&dec_lock);
-  if (slot_newest >= 0 && mirror_current(frame_gen[slot_newest]) && decoder_frames != *seq) {
+  if (capture_on && slot_newest >= 0 && mirror_current(frame_gen[slot_newest]) && decoder_frames != *seq) {
     slot_mirror = slot_newest;
     *w = frame_w;
     *h = frame_h;
-    *uncached = slot_mirror >= DIRECT_BASE;
-    if (slot_mirror >= DIRECT_BASE) {
-      int k = slot_mirror - DIRECT_BASE;
-      *pitch = direct_stride;
-      y = out_all[k]->data;
-      *uv = y + direct_stride * direct_rows;
-    } else {
-      *pitch = frame_pitch;
-      y = frame_buf[slot_mirror];
-      *uv = y + frame_pitch * frame_h;
-    }
+    *pitch = direct_stride;
+    y = out_all[slot_mirror]->data;
+    *uv = y + direct_stride * direct_rows;
     *seq = decoder_frames;
   }
   mirror_waiter = y ? 0 : wake;
