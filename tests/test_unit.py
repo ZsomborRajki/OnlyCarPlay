@@ -49,6 +49,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "glhome", "glcamera",
+    "gltextures",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -304,7 +305,7 @@ def omx_state(d, new):
         pending.append(change)
 
 
-gl_calls = [] if STORY in ("glhome", "glcamera", "vbofail") else None
+gl_calls = [] if STORY in ("glhome", "glcamera", "vbofail", "gltextures") else None
 
 
 def on_call(_uc, at, _size, _):
@@ -787,14 +788,30 @@ def on_call(_uc, at, _size, _):
         drawn["abuf"] = arg(1)
     elif n == "glVertexAttribPointer":
         drawn["vptr"] = (drawn.get("abuf", 0), arg(5))
+    elif n == "glGetError":
+        r = drawn.pop("host_error", 0) or drawn.pop("error", 0)
+    elif n == "glActiveTexture" and STORY == "gltextures":
+        drawn["unit"] = arg(0)
     elif n == "glBindTexture":
+        if STORY == "gltextures":
+            drawn[drawn["unit"]] = arg(1)
         drawn["bind"] = arg(1)
     elif n == "glTexImage2D":
+        if STORY == "gltextures":
+            name = drawn["bind"]
+            if drawn.get("exhausted") or name in drawn["fail_once"]:
+                drawn["fail_once"].discard(name)
+                drawn["error"] = 0x0505
+                drawn["storage"].pop(name, None)
+                return
+            drawn["storage"][name] = (arg(3), arg(4), arg(6))
         drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
         if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
+        if STORY == "gltextures":
+            assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
@@ -808,6 +825,10 @@ def on_call(_uc, at, _size, _):
             drawn["pill"] = drawn["last"]
             drawn["pill_vptr"] = (abuf, ptr)
         else:
+            if STORY == "gltextures":
+                w, h = drawn["last"][2:]
+                assert drawn["storage"].get(drawn[0x84C0]) == (w, h, 0x1909), "invalid luma at draw"
+                assert drawn["storage"].get(drawn[0x84C1]) == (w // 2, h // 2, 0x190A), "invalid chroma at draw"
             drawn["at"] = drawn["last"]
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
@@ -3201,6 +3222,43 @@ def glhome():
 
 
 glcamera = glhome
+
+
+def gltextures():
+    drawn.update(storage={}, fail_once={13, 12}, host_error=0x0502)
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(300)
+    check("both slots recover from a failed plane with a pending host error",
+          not drawn["fail_once"] and len(drawn["storage"]) == 4, drawn)
+    Car.unplug()
+    advance(1500)
+    drawn["fail_once"] = {11, 14}
+    Car.connect()
+    check("the resized picture recovers after allocation failures",
+          until(lambda: drawn.get("at") == place_of(10, 56, 748, 856), 6000), props)
+    advance(300)
+    check("both slots resize successfully", not drawn["fail_once"], drawn)
+    gl_calls.clear()
+    drawn["sub"].clear()
+    edge(748, 856)
+    check("steady playback updates both pairs without allocation or error queries",
+          drawn["sub"] == {11, 12, 13, 14} and "glTexImage2D" not in gl_calls and "glGetError" not in gl_calls)
+    lose_context()
+    drawn["storage"].clear()
+    drawn["exhausted"] = True
+    emit("afterRendering()")
+    check("failed allocation restores the host viewport, buffer and texture bindings",
+          drawn["last"] == (0, 0, 768, 1024) and drawn["abuf"] == 7 and
+          drawn["unit"] == drawn[0x84C0] == drawn[0x84C1] == 7, drawn)
+    Car.fingers.clear()
+    Car.touch(5, (200, 300), (200, 300))
+    press(3, 1)
+    advance(2500)
+    check("persistent allocation failure stops after one retry and blocks touch",
+          gl_calls.count("glTexImage2D") == 4 and "glDrawArrays" not in gl_calls and not Car.fingers, Car.fingers)
+    check("graphics failure ends playback and restores sizing", now_is("car", "requested", "live") == (-1, 0, 0)
+          and picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream, props)
 
 
 def vbofail():

@@ -47,6 +47,7 @@ enum {
 };
 
 #define GL_FUNCS(X) \
+  X(unsigned, GetError, (void)) \
   X(unsigned, CreateShader, (unsigned)) \
   X(void, ShaderSource, (unsigned, int, const char *const *, const int *)) \
   X(void, CompileShader, (unsigned)) \
@@ -268,8 +269,7 @@ void gl_view_draw(void)
   int align_changed = 0;
   if (gl_ready > 0) {
     glUseProgram(gl_prog);
-    if (fresh) tex_slot ^= 1;
-    int s = tex_slot;
+    int s = fresh ? tex_slot ^ 1 : tex_slot;
     int resized = fw != tex_w[s] || fh != tex_h[s];
     if (resized || fresh) {
       glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
@@ -278,14 +278,24 @@ void gl_view_draw(void)
         align_changed = 1;
       }
     }
-    glActiveTexture(GL_TEXTURE0 + 1);
-    glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
-    if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-    else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
-    if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, fw, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
-    else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+    for (int attempt = 0; ; attempt++) {
+      glActiveTexture(GL_TEXTURE0 + 1);
+      glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
+      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
+      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, fw, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      if (!resized || !glGetError()) break;
+      gl_view_state = 0;
+      if (attempt) {
+        gl_ready = gl_view_state = -1;
+        goto restore;
+      }
+      for (int i = 0; i < 8 && glGetError(); i++) {}
+    }
+    tex_slot = s;
     if (resized) {
       tex_w[s] = fw;
       tex_h[s] = fh;
@@ -308,6 +318,7 @@ void gl_view_draw(void)
     gl_view_state = 1;
   }
 
+restore:
   if (!prev_attrib) glDisableVertexAttribArray(0);
   if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
