@@ -217,7 +217,7 @@ tell(settingsOpen=2)
 check("the closing modal still covers video and releases touch",
       part("settings").isVisible() and not part("settings").property("enabled") and part("touch").property("enabled"))
 tap("touch")
-did("touch during the final copy goes to CarPlay", (3, 1))
+did("touch during the final copy goes to CarPlay", (3, (375 << 16) | 428))
 tell(settingsOpen=0, clusterMode=0, clusterTrim=32)
 
 tell(covered=1)
