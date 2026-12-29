@@ -468,17 +468,14 @@ static int fail_cluster(void)
   return 0;
 }
 
-static int push_frame(const u8 *y, const u8 *uv, int w, int h)
+static int mirror_visible(int w, int h)
 {
-  u32 a = 0, b = 0, order = 0, t = GetTickCount();
-  if (held || dev_state <= 0) return 0;
-  if (stopping || !enabled) {
-    close_cluster();
-    return 0;
-  }
-  if (w < DISP_W || h < DISP_H) return 0;
-  if (frame_count && t - last_flip_at < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - (t - last_flip_at));
-  render_nv12(buf_virt[buf_idx], y, uv, w, h);
+  return !stopping && enabled && carplay_is_showing() && w == carplay_w && h == carplay_h;
+}
+
+static int submit_frame(int generation, int w, int h)
+{
+  u32 a = 0, b = 0, order = 0;
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
   if (owning && !(is_our_addr(a) && is_our_addr(b))) {
     u32 cur[2] = { 0, 0 };
@@ -488,13 +485,13 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
     car_phys[1] = b;
   }
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
-  if (!decoder_begin_mirror_flip()) {
+  if (!decoder_begin_mirror_flip(generation)) {
     close_cluster();
     return 0;
   }
   writing_regs = 1;
   __sync_synchronize();
-  if (stopping || !enabled || !carplay_is_showing() || w != carplay_w || h != carplay_h) {
+  if (!mirror_visible(w, h)) {
     writing_regs = 0;
     decoder_end_mirror_flip();
     close_cluster();
@@ -504,8 +501,12 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   int ok = reg_write_pair(buf_phys[buf_idx], buf_phys[buf_idx]);
   __sync_synchronize();
   writing_regs = 0;
-  decoder_end_mirror_flip();
+  int current = decoder_end_mirror_flip();
   if (!ok) return fail_cluster();
+  if (!current || !mirror_visible(w, h)) {
+    close_cluster();
+    return 0;
+  }
   last_flip_at = GetTickCount();
   buf_idx ^= 1;
   if ((order & ORDER_MASK) != ORDER_OURS) {
@@ -554,8 +555,15 @@ static DWORD cluster_thread(void *unused)
     }
     seq = next_seq;
     if (y) {
-      if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
-      decoder_release_mirror();
+      int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
+      if (render) {
+        u32 elapsed = GetTickCount() - last_flip_at;
+        if (frame_count && elapsed < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - elapsed);
+        render_nv12(buf_virt[buf_idx], y, uv, w, h);
+      }
+      int generation = decoder_release_mirror();
+      if (stopping || !enabled) close_cluster();
+      else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
       Sleep(CADENCE_MS);
     } else {
       Sleep(20);

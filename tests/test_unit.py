@@ -40,7 +40,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck",
+    "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
@@ -438,6 +438,9 @@ def on_call(_uc, at, _size, _):
             r = int(wstr(arg(2)) == "11.103")
         elif code == 0x8000000C:
             reg = u32(arg(2))
+            if STORY == "clusterprecommit" and Cluster.pause_flip and reg == 0x27D:
+                Cluster.paused = True
+                return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             w32(arg(4), Cluster.regs[reg])
             w32(arg(6), 4)
             r = 1
@@ -2665,35 +2668,59 @@ def clustercommit():
     Cluster.pause_flip = True
     Cluster.kind = 2
     check("the first flip is pending", until(lambda: Cluster.paused, 500) and not Cluster.writes)
+    if STORY == "clusterprecommit":
+        for height in (480, 856):
+            units = settings(748, height) + [b"\x25" + bytes(200)]
+            Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+            check("the center changes size during register validation",
+                  until(lambda: now_is("live", "pictureHeight") == (2, height), 1000), props)
+        Cluster.pause_flip = False
+        advance(1)
+        check("matching dimensions cannot authorize an old generation", Decoder.freed == 2 and not Cluster.writes)
+        check("a fresh frame replaces the rejected submission", until(lambda: Cluster.writes, 1000))
+        return
     if STORY == "clustercommitstop":
         place(3)
+        advance(300)
+        check("Home releases the decoder while the driver is stalled",
+              Decoder.freed == 1 and now_is("requested", "stopping", "live") == (0, 0, 0)
+              and picture_size() == Car.UNIT and not Cluster.writes, props)
+        advance(8500)
+        check("the stalled mirror does not trigger a decoder restore failure",
+              now_is("live", "car") == (0, 2) and not Cluster.writes, props)
     else:
         units = settings(748, 480) + [b"\x25" + bytes(200)]
         Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
-    advance(60)
-    check("the session processes the transition while the write is pending",
-          props["stopping"] if STORY == "clustercommitstop" else props["live"] == 1, props)
-    check("the decoder stays on the original generation until submission",
-          Decoder.freed == 0 and Decoder.ports[1][13] == 864 and not Cluster.writes, (Decoder.freed, props))
+        advance(60)
+        check("the session processes the transition while the write is pending", props["live"] == 1, props)
+        check("a short write keeps its generation until submission",
+              Decoder.freed == 0 and Decoder.ports[1][13] == 864 and not Cluster.writes, (Decoder.freed, props))
+        if STORY != "clustercommit":
+            advance(175)
+            check("the center display resizes independently of a stalled write",
+                  now_is("requested", "live", "pictureHeight") == (1, 2, 480)
+                  and Decoder.freed == 1 and not Cluster.writes, props)
     if STORY == "clustercommitstuck":
-        advance(500)
-        check("a stuck write aborts the resize without replacing the decoder",
-              not props["requested"] and not Decoder.freed and not Cluster.writes, props)
         host_quit()
-        check("shutdown reports the stuck driver within its existing deadlines",
-              until(lambda: gui not in threads, 14000) and exit_state.get("rc") == 1, exit_state)
+        check("shutdown reports the stuck driver and releases both decoder generations",
+              until(lambda: gui not in threads, 6000) and exit_state.get("rc") == 1
+              and exit_state.get("freed") == 2, exit_state)
         return
     Cluster.pause_flip = False
-    check("the pending flip completes", until(lambda: Cluster.writes, 500))
+    advance(1)
+    check("the obsolete write is immediately followed by a restore",
+          len(Cluster.writes) == 2 and Cluster.writes[0] != Cluster.CARS and Cluster.writes[1] == Cluster.CARS,
+          Cluster.writes)
     if STORY == "clustercommitstop":
-        check("the deferred stop releases the decoder and restores the display",
-              until(lambda: Decoder.freed == 1 and Cluster.writes[-1] == Cluster.CARS, 1500))
+        check("the display is released and Home stays healthy",
+              until(lambda: not Cluster.reserved, 500) and now_is("live", "car") == (0, 2), props)
     else:
         check("the new generation takes over after the flip",
-              until(lambda: now_is("live", "pictureHeight") == (2, 480) and Decoder.freed == 1, 1000), props)
+              until(lambda: now_is("live", "pictureHeight") == (2, 480) and Decoder.freed == 1
+                    and len(Cluster.writes) > 2 and Cluster.writes[-1] != Cluster.CARS, 1000), props)
 
 
-clustercommitstop = clustercommitstuck = clustercommit
+clusterprecommit = clustercommitstop = clustercommitstuck = clustercommitlate = clustercommit
 
 
 def clustercamerastart():
