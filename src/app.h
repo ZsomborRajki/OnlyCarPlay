@@ -55,6 +55,8 @@ extern volatile int carplay_link;
 extern volatile int carplay_size;
 extern volatile int carplay_busy;
 extern volatile int carplay_live;
+extern volatile int carplay_overlay;
+extern volatile u32 carplay_overlay_gen;
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 void carplay_start(void);
@@ -62,6 +64,7 @@ int carplay_requested(void);
 int carplay_stopping(void);
 int carplay_is_showing(void);
 void carplay_set_wanted(int on);
+void carplay_set_overlay(int open);
 void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
@@ -104,6 +107,8 @@ void cluster_set_enabled(int on);
 int cluster_status(void);
 void cluster_set_mode(int mode);
 int cluster_get_mode(void);
+void cluster_set_trim(int trim);
+int cluster_get_trim(void);
 void cluster_shutdown(void);
 
 #ifdef __cplusplus

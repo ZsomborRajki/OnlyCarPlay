@@ -7,7 +7,7 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 ## Features
 
 - **Zero-click launch**: Opening iPlayView automatically expands to full screen (`748 x 856` at up to 60 fps) and starts CarPlay with no extra tap.
-- **Driver display map mirroring**: Automatically mirrors CarPlay onto the 12.3-inch driver cluster display (safely skipped on 8-inch clusters). Toggle and framing mode (`Wide`, `Full`, `Low`, `Bottom`) are available on the tile and waiting screen and persisted across runs.
+- **Driver display map mirroring**: Automatically mirrors CarPlay onto the 12.3-inch driver cluster display (safely skipped on 8-inch clusters). Tap the subtle top-center settings pill over live CarPlay to open the **iPlayView Settings** modal and tune bottom trim (`0–140 px`), Full HUD presets, and framing (`Full`, `Mid`, `1:1`, `Tall`) live while watching the cluster update in real time. All preferences persist across runs.
 - **Clean Sensus handoff**: Yields cleanly to the reversing camera, calls, popups, and Home, resuming automatically after camera takeover and restoring stock display, touch, and cluster state on exit.
 - **Bare-metal native binary**: Compiled with Zig's Clang/LLVM at `-O2 -nostdlib` for Windows CE 7 ARMv7 Thumb-2.
 
@@ -32,14 +32,14 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 ### Option 2: Install from USB via Homebrew
 
-1. Download `iPlayView_v1.0.2.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
+1. Download `iPlayView_v1.0.3.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
-   build/tools/bin/python build.py usb AG
+   build/tools/bin/python build.py usb AH
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.0.2.vbf`.
-2. Copy `iPlayView_v1.0.2.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+   This creates `build/iplayview/usb/iPlayView_v1.0.3.vbf`.
+2. Copy `iPlayView_v1.0.3.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
-4. Select `iPlayView_v1.0.2.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
+4. Select `iPlayView_v1.0.3.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 

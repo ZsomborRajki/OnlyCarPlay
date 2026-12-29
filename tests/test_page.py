@@ -125,7 +125,7 @@ look("launching-tile")
 check("launching state disables tile button and shows Opening", label() == "Opening..." and not part("action").isEnabled())
 check("cluster toggle is visible on compact tile and defaults ON",
       part("cluster").isVisible() and part("clusterState").property("text") == "ON" and
-      part("clusterView").isVisible() and part("clusterViewLabel").property("text") == "Wide")
+      part("clusterView").isVisible() and part("clusterViewLabel").property("text") == "Full +32")
 
 tell(launching=0)
 look("tile")
@@ -137,7 +137,7 @@ check("cluster shows OFF when disabled", part("clusterState").property("text") =
 tap("cluster")
 did("cluster re-enable works on compact tile", (4, 1))
 tell(cluster=1)
-for nxt, name in ((1, "Full"), (2, "Low"), (3, "Bottom"), (0, "Wide")):
+for nxt, name in ((1, "Mid +32"), (2, "1:1 +32"), (3, "Tall +32"), (0, "Full +32")):
     tap("clusterView")
     did("cycling cluster mode on tile selects " + name, (5, nxt))
     tell(clusterMode=nxt)
@@ -193,6 +193,27 @@ check("touch covers full 748x856 picture",
       part("touch").property("enabled") and part("touch").width() == 748 and part("touch").height() == 856)
 tap("touch")
 did("touch inside full picture sends single press", (3, 1))
+tap("settingsButton")
+did("top-center overlay pill opens settings without forwarding CarPlay touch", (8, 1))
+tell(settingsOpen=1)
+look("settings")
+check("settings modal hides CarPlay touch area and pill",
+      part("settings").isVisible() and not part("touch").property("enabled") and not part("settingsButton").isVisible())
+tap("preset44")
+did("tapping Full +44 preset selects Full mode and 44 px trim", (5, 0), (7, 44))
+tell(clusterMode=0, clusterTrim=44)
+tap("trimPlus")
+did("trim +4 px increases trim", (7, 48))
+tell(clusterTrim=48)
+tap("trimMinus")
+did("trim -4 px decreases trim", (7, 44))
+tell(clusterTrim=44)
+tap("frame2")
+did("tapping 1:1 framing selects mode 2", (5, 2))
+tell(clusterMode=2)
+tap("settingsDone")
+did("Done closes settings modal", (8, 0))
+tell(settingsOpen=0, clusterMode=0, clusterTrim=32)
 
 tell(covered=1)
 check("overlay disables touch immediately", not part("box").isVisible() and not part("touch").property("enabled"))

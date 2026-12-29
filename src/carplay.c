@@ -4,6 +4,8 @@ volatile int carplay_link;
 volatile int carplay_size;
 volatile int carplay_busy;
 volatile int carplay_live;
+volatile int carplay_overlay;
+volatile u32 carplay_overlay_gen;
 volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 enum {
@@ -28,6 +30,12 @@ int carplay_is_showing(void) { return is_requested() && !draining && !carplay_bu
 int carplay_requested(void) { return wanted; }
 int carplay_stopping(void) { return draining || (active && !wanted); }
 void carplay_set_layout_pending(int pending) { layout_pending = pending; }
+void carplay_set_overlay(int open)
+{
+  int next = open ? 1 : 0;
+  if (carplay_overlay && !next) carplay_overlay_gen++;
+  carplay_overlay = next;
+}
 void carplay_touch_press(void) { touch_on_press(); }
 
 static int acquire_try_marker(void)

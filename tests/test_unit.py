@@ -35,7 +35,7 @@ STORIES = [
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
-    "slowrelease", "restart_tile",
+    "slowrelease", "restart_tile", "settings_modal",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -752,9 +752,12 @@ def on_call(_uc, at, _size, _):
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
-        drawn["at"] = drawn["last"]
-        drawn["n"] = drawn.get("n", 0) + 1
-        drawn["when"] = now
+        if drawn["last"][2] == 84:
+            drawn["pill"] = drawn["last"]
+        else:
+            drawn["at"] = drawn["last"]
+            drawn["n"] = drawn.get("n", 0) + 1
+            drawn["when"] = now
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -2393,7 +2396,7 @@ def cluster():
         advance(220)
         check("driver display framing mode %d renders cleanly and persists" % mode,
               props.get("clusterMode") == mode and props.get("cluster") == 2 and
-              open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, mode]), props)
+              open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, mode, 32]), props)
     Car.menu(0)
     advance(600)
     check("camera restores Sensus driver display addresses and frees buffers",
@@ -2407,15 +2410,16 @@ def cluster():
     check("opting out restores Sensus driver display immediately while CarPlay keeps playing",
           props.get("cluster") == 0 and props.get("live") == 2 and
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([0, 0]), props)
+          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([0, 0, 32]), props)
     place(3)
     advance(1000)
     press(5, 2)
+    press(7, 44)
     press(4, 1)
     advance(200)
-    check("cluster toggle and framing mode also work on compact tile",
-          props.get("cluster") == 1 and props.get("clusterMode") == 2 and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 2]), props)
+    check("cluster toggle, framing, and trim also work on compact tile",
+          props.get("cluster") == 1 and props.get("clusterMode") == 2 and props.get("clusterTrim") == 44 and
+          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 2, 44]), props)
 
 
 def cluster8():
@@ -2459,12 +2463,13 @@ def clusterheld():
 
 
 def clusterpersist():
-    put(HOME + "data\\cluster.cfg", bytes([0, 3]))
+    put(HOME + "data\\cluster.cfg", bytes([0, 3, 48]))
     connected()
     live()
     advance(1500)
-    check("saved OFF preference and Bottom mode are loaded and never touch DTD1:",
-          props.get("cluster") == 0 and props.get("clusterMode") == 3 and not Cluster.writes and not Cluster.opened_dtd, props)
+    check("saved OFF preference, Tall mode, and 48 px trim are loaded and never touch DTD1:",
+          props.get("cluster") == 0 and props.get("clusterMode") == 3 and props.get("clusterTrim") == 48 and
+          not Cluster.writes and not Cluster.opened_dtd, props)
 
 
 def backlog():
@@ -2674,6 +2679,56 @@ def restart_tile():
     advance(600)
     check("Restart command is refused when decoder shutdown failed",
           now_is("car", "live") == (-1, -6), props)
+
+
+def settings_modal():
+    connected()
+    live()
+    advance(500)
+    check("Settings pill is rendered at top-center over full-screen CarPlay",
+          drawn.get("pill") == place_of(342, 62, 84, 32), drawn.get("pill"))
+    Car.touch(4, (384, 78), (416, 92))
+    advance(200)
+    check("drifting a tap inside the Settings pill never forwards a CarPlay swipe",
+          not Car.fingers, Car.fingers)
+    before_draws = drawn["n"]
+    before_cluster = len(Cluster.writes)
+    press(8, 1)
+    advance(500)
+    Car.touch(5, (200, 300), (200, 300))
+    Car.touch(6, *[(600 - 10 * i, 500) for i in range(25)])
+    press(3, 1)
+    press(7, 44)
+    press(5, 1)
+    advance(600)
+    check("Settings modal pauses center GL draws and suppresses CarPlay touches while keeping cluster live",
+          props.get("settingsOpen") == 1 and drawn["n"] == before_draws and not Car.fingers and
+          len(Cluster.writes) > before_cluster + 3 and props.get("cluster") == 2 and
+          props.get("clusterMode") == 1 and props.get("clusterTrim") == 44 and
+          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 1, 44]),
+          (props, drawn["n"] - before_draws, len(Cluster.writes) - before_cluster, Car.fingers))
+    Decoder.deaf = True
+    advance(250)
+    before_static = len(Cluster.writes)
+    press(7, 60)
+    advance(250)
+    check("changing trim re-renders driver display immediately even on a static parked frame",
+          len(Cluster.writes) > before_static and props.get("clusterTrim") == 60,
+          (len(Cluster.writes) - before_static, props))
+    Decoder.deaf = False
+    press(7, 44)
+    advance(250)
+    press(8, 0)
+    advance(500)
+    check("Closing Settings resumes CarPlay instantly with no reconnect",
+          props.get("settingsOpen") == 0 and drawn["n"] > before_draws + 5 and Car.says == [3] and not Car.fingers,
+          (props, drawn["n"] - before_draws, Car.says, Car.fingers))
+    check("fresh touch works after closing Settings", tap())
+    press(8, 1)
+    advance(100)
+    Car.menu(0)
+    advance(400)
+    check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
 
 
 def refused():

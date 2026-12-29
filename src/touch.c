@@ -40,7 +40,7 @@ static int abs_diff(u32 a, u32 b)
 static int can_dispatch(void)
 {
   u32 st = 0;
-  return carplay_is_showing() && gl_view_state > 0 && dipo_read(DIPO_STATUS, &st, 4) && dipo_status_available(st);
+  return carplay_is_showing() && !carplay_overlay && gl_view_state > 0 && dipo_read(DIPO_STATUS, &st, 4) && dipo_status_available(st);
 }
 
 static DWORD touch_worker(void *unused)
@@ -48,16 +48,23 @@ static DWORD touch_worker(void *unused)
   static touch_sample hist[64];
   int (*notify)(BYTE, const u32 *, u32) = 0;
   int waits = 0, looked_up = 0;
-  u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0;
+  u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0, overlay_gen = 0;
   (void)unused;
   sys_touch_stack(4);
   for (; !*g_ending; Sleep(carplay_live == CARPLAY_LIVE_ACTIVE ? 8 : 200)) {
     u32 hdr[4] = { 0 }, now = GetTickCount(), seq = load_seq();
     if (carplay_is_showing() && !looked_up++) notify = resolve_notify();
-    if (!carplay_is_showing() || gl_view_state <= 0 || !notify) {
+    if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0 || !notify) {
       waits = 0;
       handled = seq;
       continue;
+    }
+    if (overlay_gen != carplay_overlay_gen) {
+      overlay_gen = carplay_overlay_gen;
+      before = now;
+      last_sent = now;
+      waits = 0;
+      handled = seq;
     }
     if (picture != *g_live_since) {
       picture = *g_live_since;
@@ -98,12 +105,17 @@ static DWORD touch_worker(void *unused)
     int swipe = 0;
     if (from >= 0 && !pressed && now - last_sent > 100) {
       const touch_sample *f = &hist[from];
-      for (int i = from + 1; i < n; i++) {
-        if (hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
-      }
-      if (from && !f[-1].down && f[-1].x == (u32)carplay_x && f[-1].y == (u32)carplay_y &&
-          expand_time16(f->time, now) - expand_time16(f[-1].time, now) < 60) {
-        swipe = 0;
+      int in_pill = f->x >= (u32)(FULL_X + (FULL_W - 124) / 2) &&
+                    f->x < (u32)(FULL_X + (FULL_W + 124) / 2) &&
+                    f->y >= (u32)FULL_Y && f->y < (u32)(FULL_Y + 52);
+      if (!in_pill) {
+        for (int i = from + 1; i < n; i++) {
+          if (hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
+        }
+        if (from && !f[-1].down && f[-1].x == (u32)carplay_x && f[-1].y == (u32)carplay_y &&
+            expand_time16(f->time, now) - expand_time16(f[-1].time, now) < 60) {
+          swipe = 0;
+        }
       }
     }
     if (from < 0 || (!pressed && !swipe)) {
@@ -134,6 +146,6 @@ int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_
 
 void touch_on_press(void)
 {
-  if (!carplay_is_showing() || gl_view_state <= 0) return;
+  if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0) return;
   __atomic_add_fetch(&press_seq, 1, __ATOMIC_RELEASE);
 }

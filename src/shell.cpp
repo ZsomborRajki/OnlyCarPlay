@@ -116,6 +116,7 @@ public:
   void onWill()
   {
     changing = true;
+    setOverlay(false);
     carplay_set_layout_pending(1);
     described = 0;
     armWatch();
@@ -141,7 +142,7 @@ public:
   void onFrame()
   {
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
-    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames) {
+    if (shown_key && window_visible && !carplay_overlay && carplay_is_showing() && seen_frames != decoder_frames) {
       seen_frames = decoder_frames;
       view->quickWindow()->update();
     }
@@ -181,6 +182,10 @@ public:
       carplay_set_wanted(0);
       return;
     }
+    if (what == 8 && !val) {
+      setOverlay(false);
+      return;
+    }
     if (what == 4 && !val) {
       cluster_set_enabled(0);
       setProp("cluster", cluster_status());
@@ -201,6 +206,10 @@ public:
       return;
     }
     if (changing || carplay_link <= 0) return;
+    if (what == 8 && val == 1 && fullView()) {
+      setOverlay(true);
+      return;
+    }
     if (what == 4 && val == 1 && (fullView() || last.layoutState == 3)) {
       cluster_set_enabled(1);
       setProp("cluster", cluster_status());
@@ -211,12 +220,17 @@ public:
       setProp("clusterMode", cluster_get_mode());
       return;
     }
+    if (what == 7 && val >= 0 && val <= 140 && (fullView() || last.layoutState == 3)) {
+      cluster_set_trim(val);
+      setProp("clusterTrim", cluster_get_trim());
+      return;
+    }
     if (!fullView()) return;
     if (what == 2 && val == 1) {
       auto_launch = false;
       auto_full_sent = false;
       carplay_set_wanted(1);
-    } else if (what == 3 && val == 1 && carplay_live == CARPLAY_LIVE_ACTIVE) {
+    } else if (what == 3 && val == 1 && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
       carplay_touch_press();
     }
   }
@@ -226,6 +240,8 @@ public:
     loaded = true;
     setProp("cluster", cluster_status());
     setProp("clusterMode", cluster_get_mode());
+    setProp("clusterTrim", cluster_get_trim());
+    setProp("settingsOpen", 0);
     beat_timer = startTimer(10, Qt::CoarseTimer);
     syncLayout();
     armWatch();
@@ -261,6 +277,15 @@ private:
   int pictureKey() const
   {
     return fullView() && carplay_is_showing() ? carplay_w * 4096 + carplay_h : 0;
+  }
+
+  void setOverlay(bool open)
+  {
+    int want = open && fullView() && !carplay_busy ? 1 : 0;
+    if (carplay_overlay == want) return;
+    carplay_set_overlay(want);
+    setProp("settingsOpen", want);
+    view->quickWindow()->update();
   }
 
   void syncPicture()
@@ -340,6 +365,7 @@ private:
       }
       if (!fullView()) auto_launch = false;
     }
+    if (!fullView()) setOverlay(false);
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
     carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
     setProp("safeX", l.x);
@@ -397,7 +423,10 @@ private:
   {
     if (covered != carplay_busy) {
       covered = carplay_busy;
-      if (covered) carplay_set_layout_pending(1);
+      if (covered) {
+        setOverlay(false);
+        carplay_set_layout_pending(1);
+      }
       setProp("covered", covered);
       if (!covered && !changing) {
         syncLayout();
@@ -424,6 +453,7 @@ private:
     setProp("live", carplay_live);
     setProp("cluster", cluster_status());
     setProp("clusterMode", cluster_get_mode());
+    setProp("clusterTrim", cluster_get_trim());
     setProp("launching", auto_full_sent ? 1 : 0);
     setProp("canRestart", carplay_can_reset());
   }

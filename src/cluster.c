@@ -63,7 +63,8 @@ static u8 *buf_virt[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
-static volatile int enabled = 1, crop_mode = 0;
+static volatile int enabled = 1, crop_mode = 0, crop_trim = 32;
+static volatile u32 cfg_rev;
 static volatile int dev_state, held, worker_started, worker_done;
 static int buf_idx, uncovered, try_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
@@ -85,7 +86,7 @@ static void set_try_marker(int on)
 static void save_config(void)
 {
   wchar_t w[320];
-  u8 cfg[2] = { (u8)(enabled ? 1 : 0), (u8)(crop_mode & 3) };
+  u8 cfg[3] = { (u8)(enabled ? 1 : 0), (u8)(crop_mode & 3), (u8)crop_trim };
   path_cfg(w);
   sys_write_file(w, cfg, sizeof cfg);
 }
@@ -98,9 +99,12 @@ static void load_config(void)
   if (!ihu_file_exists(w)) return;
   u8 *raw = ihu_read_file(w, &n);
   if (raw) {
-    if (n == 2 && raw[0] <= 1 && raw[1] < 4) {
+    if (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140) {
       enabled = raw[0];
       crop_mode = raw[1];
+      crop_trim = raw[2];
+    } else if (n == 2 && raw[0] <= 1 && raw[1] < 4) {
+      enabled = raw[0];
     }
     ihu_free(raw);
   }
@@ -386,21 +390,26 @@ static int open_cluster(void)
 
 static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
 {
+  static const u16 mode_w[4] = { 748, 704, 640, 748 };
+  static const u16 mode_h[4] = { 560, 528, 480, 620 };
   static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
   static u8 scaled_y[DISP_W] __attribute__((aligned(64)));
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
   static int map_src_w;
-  int mode = crop_mode;
-  int wide = (mode == 0 || mode == 1) && w > DISP_W;
-  int src_w = wide ? w : DISP_W;
-  int src_h = wide ? (h >= 560 ? 560 : h) : DISP_H;
+  int mode = crop_mode & 3;
+  int src_w = mode_w[mode];
+  int src_h = mode_h[mode];
+  if (src_w > w) src_w = w;
+  if (src_h > h) src_h = h;
   int left = ((w - src_w) / 2) & ~1;
-  int trim = (mode == 0 || mode == 2) && h > src_h + 80 ? 80 : 0;
+  int max_trim = h - src_h;
+  int trim = crop_trim;
+  if (trim < 0) trim = 0;
+  if (trim > max_trim) trim = max_trim;
   int top = (h - src_h - trim) & ~1;
   if (top < 0) top = 0;
-  if (top + src_h > h) top = (h - src_h) & ~1;
-  if (!wide) {
+  if (src_w == DISP_W && src_h == DISP_H) {
     for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
       nv12_row_to_bgra(row_bgra, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, DISP_W);
       sys_copy(dst, row_bgra, sizeof row_bgra);
@@ -498,15 +507,20 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
 
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0;
+  u32 seq = 0, seen_rev = 0;
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
     if (!enabled || !carplay_is_showing() || held || dev_state < 0) {
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       seq = 0;
+      seen_rev = cfg_rev;
       Sleep(100);
       continue;
+    }
+    if (seen_rev != cfg_rev) {
+      seen_rev = cfg_rev;
+      seq = decoder_frames - 1u;
     }
     const u8 *uv = 0;
     int w = 0, h = 0;
@@ -584,6 +598,7 @@ void cluster_set_mode(int mode)
 {
   if ((unsigned)mode < 4) {
     crop_mode = mode;
+    cfg_rev++;
     save_config();
   }
 }
@@ -591,6 +606,20 @@ void cluster_set_mode(int mode)
 int cluster_get_mode(void)
 {
   return crop_mode;
+}
+
+void cluster_set_trim(int trim)
+{
+  if (trim < 0) trim = 0;
+  if (trim > 140) trim = 140;
+  crop_trim = trim & ~1;
+  cfg_rev++;
+  save_config();
+}
+
+int cluster_get_trim(void)
+{
+  return crop_trim;
 }
 
 void cluster_shutdown(void)

@@ -31,7 +31,17 @@ enum {
   GL_VERTEX_SHADER = 0x8B31,
   GL_COMPILE_STATUS = 0x8B81,
   GL_LINK_STATUS = 0x8B82,
-  GL_UNPACK_ALIGNMENT = 0x0CF5
+  GL_UNPACK_ALIGNMENT = 0x0CF5,
+  GL_ONE = 1,
+  GL_SRC_ALPHA = 0x0302,
+  GL_ONE_MINUS_SRC_ALPHA = 0x0303,
+  GL_BLEND_DST_RGB = 0x80C8,
+  GL_BLEND_SRC_RGB = 0x80C9,
+  GL_BLEND_DST_ALPHA = 0x80CA,
+  GL_BLEND_SRC_ALPHA = 0x80CB,
+  PILL_W = 84,
+  PILL_H = 32,
+  PILL_Y_OFFSET = 6
 };
 
 #define GL_FUNCS(X) \
@@ -59,6 +69,7 @@ enum {
   X(unsigned char, IsEnabled, (unsigned)) \
   X(void, Enable, (unsigned)) \
   X(void, Disable, (unsigned)) \
+  X(void, BlendFuncSeparate, (unsigned, unsigned, unsigned, unsigned)) \
   X(void, BindBuffer, (unsigned, unsigned)) \
   X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) \
   X(void, EnableVertexAttribArray, (unsigned)) \
@@ -74,6 +85,7 @@ static sys_lock view_lock;
 static int vx, vy, vw, vh;
 static int gl_ready;
 static unsigned gl_prog;
+static unsigned gl_pill_prog;
 static unsigned gl_tex[4];
 static int tex_w[2], tex_h[2], tex_slot;
 
@@ -115,6 +127,25 @@ static const char frag_src[] =
   "  gl_FragColor = vec4(l + 1.596 * d.y, l - 0.3918 * d.x - 0.813 * d.y, l + 2.0172 * d.x, 1.0);"
   "}";
 
+static const char pill_frag_src[] =
+  "varying highp vec2 v;"
+  "void main() {"
+  "  mediump vec2 q = abs(v - vec2(0.5)) * vec2(84.0, 32.0) - vec2(26.0, 0.0);"
+  "  mediump float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 15.0;"
+  "  if (d > 0.5) discard;"
+  "  mediump float rim = smoothstep(-2.0, -0.5, d);"
+  "  mediump vec2 p = (v - vec2(0.5)) * vec2(84.0, 32.0);"
+  "  mediump float bar = 0.0;"
+  "  if (abs(p.x) < 15.0 && (abs(p.y + 5.0) < 1.1 || abs(p.y) < 1.1 || abs(p.y - 5.0) < 1.1)) bar = 1.0;"
+  "  mediump float knob = step(length(p - vec2(-6.0, -5.0)), 2.4) +"
+  "                       step(length(p - vec2(6.0, 0.0)), 2.4) +"
+  "                       step(length(p - vec2(-2.0, 5.0)), 2.4);"
+  "  mediump float icon = clamp(bar + knob, 0.0, 1.0);"
+  "  mediump float edge = 1.0 - smoothstep(-0.5, 0.5, d);"
+  "  mediump vec3 col = mix(vec3(0.08, 0.12, 0.16), vec3(0.95, 0.98, 1.0), max(icon, rim * 0.35));"
+  "  gl_FragColor = vec4(col, mix(0.68, 0.96, icon) * edge);"
+  "}";
+
 static unsigned compile_shader(unsigned kind, const char *src)
 {
   int ok = 0;
@@ -125,22 +156,29 @@ static unsigned compile_shader(unsigned kind, const char *src)
   return ok ? s : 0;
 }
 
-static int setup_pipeline(void)
+static unsigned link_program(const char *fsrc)
 {
   int ok = 0;
   unsigned vs = compile_shader(GL_VERTEX_SHADER, vert_src);
-  unsigned fs = compile_shader(GL_FRAGMENT_SHADER, frag_src);
-  if (!vs || !fs) return -1;
+  unsigned fs = compile_shader(GL_FRAGMENT_SHADER, fsrc);
+  if (!vs || !fs) return 0;
   unsigned prog = glCreateProgram();
   glAttachShader(prog, vs);
   glAttachShader(prog, fs);
   glBindAttribLocation(prog, 0, "p");
   glLinkProgram(prog);
   glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-  if (!ok) return -1;
+  return ok ? prog : 0;
+}
+
+static int setup_pipeline(void)
+{
+  unsigned prog = link_program(frag_src);
+  if (!prog) return -1;
   glUseProgram(prog);
   glUniform1i(glGetUniformLocation(prog, "y"), 0);
   glUniform1i(glGetUniformLocation(prog, "c"), 1);
+  gl_pill_prog = link_program(pill_frag_src);
   glGenTextures(4, gl_tex);
   for (int i = 0; i < 4; i++) {
     if (!gl_tex[i]) return -1;
@@ -164,17 +202,22 @@ void gl_view_draw(void)
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
-  if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing()) return;
+  if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing() || carplay_overlay) return;
   const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &fresh);
   if (!luma || fw != w || fh != h) return;
 
   int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_attrib, prev_align;
+  int src_rgb, dst_rgb, src_a, dst_a;
   unsigned char prev_caps[5];
   glGetIntegerv(GL_VIEWPORT, vp);
   glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_buf);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_unit);
   glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
+  glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
+  glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
   glActiveTexture(GL_TEXTURE0 + 1);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex1);
   glActiveTexture(GL_TEXTURE0);
@@ -212,10 +255,21 @@ void gl_view_draw(void)
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, quad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (gl_pill_prog) {
+      int px = FULL_X + (FULL_W - PILL_W) / 2;
+      int py = FULL_Y + PILL_Y_OFFSET;
+      glEnable(GL_BLEND);
+      glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+      glUseProgram(gl_pill_prog);
+      glViewport(px, vp[3] - py - PILL_H, PILL_W, PILL_H);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glDisable(GL_BLEND);
+    }
     gl_view_state = 1;
   }
 
   if (!prev_attrib) glDisableVertexAttribArray(0);
+  glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
     if (prev_caps[i]) glEnable(caps[i]);
   }
