@@ -59,6 +59,8 @@ def build_binary():
         obj = objdir / (src.stem + ".o")
         compiler = tc.cxx + ["-nostdinc++", "-Wno-unused-command-line-argument"] + tc.cxxflags if src.suffix == ".cpp" else tc.cc
         extra = ["-mfpu=neon"] if name == "nv12.c" else []
+        if name == "nv12.c" and os.environ.get("IPLAYVIEW_NV12_PIPELINED") == "1":
+            src = HERE / "tests" / "nv12_pipelined.c"
         subprocess.run(compiler + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 

@@ -59,6 +59,14 @@ To turn it off, use the same control or tap **Starts with car** on iPlayView in 
 - If iPlayView reports that it could not confirm recovery, disconnect the iPhone. Use **Restart** if the launcher offers it. If the warning persists, leave iPlayView closed and check that Sensus and factory wired CarPlay work normally. Seek service if Sensus controls or the reversing camera remain affected.
 - For an installation managed by Homebrew, open **Installed**, select **iPlayView**, and choose **Remove**. Confirm that the tile is gone, then check factory wired CarPlay again.
 
+## Benchmark the 1:1 driver display conversion
+
+After setting up the local build environment below, run `build/tools/bin/python tests/test_nv12.py --bench`. Add `--exhaustive` to compare all 16,777,216 YUV triplets. The tests check both kernels against a scalar reference on individual rows and compare complete 640 × 480 frames byte for byte.
+
+Each timed frame runs 240 row pairs in ARM Unicorn. The staged cases reuse three 64-byte-aligned source buffers and one output pair, just as the default mirror does. A 748-pixel image starts at column 54, leaving a two-byte offset after staging. The other cases walk synthetic pitched planes directly to vary alignment. Timings exclude staging copies and display flips. Host milliseconds and instruction counts cannot predict IHU 3.2 latency.
+
+For a matched on-device comparison, build once normally and once with `IPLAYVIEW_NV12_PIPELINED=1 build/tools/bin/python build.py`. Only the latter selects the experimental loop in `tests/`. With [playback diagnostics](https://github.com/ZsomborRajki/iPlayView/issues/70) available, enable them for both builds, keep the same phone, content and mirror settings, and alternate runs while parked. Compare median and p95 mirror conversion time alongside center playback pacing and frame drops. Keep the default loop until device measurements show a repeatable gain without a playback regression.
+
 ## Build and test locally
 
 Requires Python 3.13 (the `build/tools` virtual environment is local and gitignored):
@@ -72,6 +80,7 @@ build/tools/bin/python build.py usb AE
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_page.py build/iplayview/screens
 build/tools/bin/python tests/test_unit.py
+build/tools/bin/python tests/test_nv12.py
 build/tools/bin/python tests/test_speed_checks.py
 build/tools/bin/python tests/test_speed.py
 ```
