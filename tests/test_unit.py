@@ -45,7 +45,7 @@ STORIES = [
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_short",
-    "splitcfg_reopen",
+    "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
@@ -897,9 +897,9 @@ def bits(*parts): return "".join(format(v, "0%db" % n) for v, n in parts)
 def ue(v): return "0" * (len(bin(v + 1)) - 3) + bin(v + 1)[2:]
 
 
-def settings(w, h):
+def settings(w, h, seq=0):
     mw, mh = (w + 15) // 16, (h + 15) // 16
-    b = bits((100, 8), (0, 8), (31, 8)) + ue(0) + ue(1) + ue(0) + ue(0) + "00" + ue(0) + ue(2) + ue(4) + "0" + ue(mw - 1) + ue(mh - 1) + "11" + "1" + ue(0) + ue((mw * 16 - w) // 2) + ue(0) + ue((mh * 16 - h) // 2) + "0" + "1"
+    b = bits((100, 8), (0, 8), (31, 8)) + ue(seq) + ue(1) + ue(0) + ue(0) + "00" + ue(0) + ue(2) + ue(4) + "0" + ue(mw - 1) + ue(mh - 1) + "11" + "1" + ue(0) + ue((mw * 16 - w) // 2) + ue(0) + ue((mh * 16 - h) // 2) + "0" + "1"
     b += "0" * (-len(b) % 8)
     raw = bytes(int(b[i:i + 8], 2) for i in range(0, len(b), 8))
     return [b"\x27" + re.sub(b"\0\0(?=[\0-\3])", b"\0\0\3", raw), b"\x28\xee\x3c\x80"]
@@ -3178,7 +3178,8 @@ def splitcfg_reopen():
     send(sei)
     send(idr)
     advance(100)
-    check("split eight-byte PPS survives AUD and SEI", Decoder.given[-1] == cfg + start + idr)
+    check("split eight-byte PPS survives AUD and SEI in source order",
+          Decoder.given[-1] == b"".join(start + n for n in (sps, aud, pps, sei, idr)))
     reopen(cfg)
     updated = pps + b"\x80"
     send(updated)
@@ -3194,6 +3195,116 @@ def splitcfg_reopen():
         reopen(cfg, sps, pps, annex=annex)
         reopen(start + aud + cfg + start + sei, aud, sps, sei, annex=annex)
         reopen(start + aud + cfg + start + sei, aud, sei, annex=annex)
+
+
+def pps_one(pps):
+    fields = ue(1) + ue(0) + "".join(f"{v:08b}" for v in pps[1:])[2:].rstrip("0")
+    fields += "0" * (-len(fields) % 8)
+    return b"\x28" + int(fields, 2).to_bytes(len(fields) // 8, "big")
+
+
+def splitcfg_prefix():
+    connected()
+    live()
+    write = Car.write
+    Car.write = lambda *_: 20
+    advance(100)
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    pps1 = pps_one(pps)
+    aud = b"\x09\xf0"
+    sei = b"\x06\x05\x10" + bytes(range(1, 17)) + b"\x80"
+    idr = b"\x25\xb8" + b"\xaa" * 599
+    delta = b"\x21\x80" + b"\x55" * 599
+
+    def send(*units, annex=False):
+        assert not write(bytes(8), b"".join((start if annex else struct.pack(">I", len(u))) + u for u in units))
+
+    def expect(reason, *units):
+        before = len(Decoder.given)
+        advance(100)
+        check(reason, Decoder.given[before:] == [b"".join(start + u for u in units)], Decoder.given[-1][:60])
+
+    def fail_inputs():
+        comp = Decoder.comp
+        Decoder.reject_input = comp
+        for _ in range(4):
+            send(idr)
+            advance(20)
+        Decoder.reject_input = None
+        return comp
+
+    for annex in (False, True):
+        send(sei, annex=annex)
+        send(delta)
+        expect("a standalone SEI reaches its delta", sei, delta)
+        send(delta)
+        expect("the previous SEI is consumed once", delta)
+        send(aud, sps, pps, sei, annex=annex)
+        send(idr)
+        expect("a combined prefix stays in access unit order", aud, sps, pps, sei, idr)
+        comp = fail_inputs()
+        send(sps, pps, pps1, annex=annex)
+        send(idr)
+        expect("the first IDR for PPS zero receives both PPS IDs", sps, pps, pps1, idr)
+        check("the input failure replaced the decoder", comp != Decoder.comp)
+        send(aud)
+        send(sps)
+        send(pps)
+        send(pps1)
+        send(sei)
+        send(idr)
+        expect("separate prefix records survive queue trimming", aud, sps, pps, pps1, sei, idr)
+        comp = fail_inputs()
+        send(aud, sei, idr, annex=annex)
+        expect("a bare restart restores both PPS IDs without replaying metadata", aud, sps, pps, pps1, sei, idr)
+        check("the bare restart used a new component", comp != Decoder.comp)
+    second, _ = settings(748, 856, seq=1)
+    send(sps, second, pps, pps1, idr)
+    expect("inline parameter IDs arrive in order", sps, second, pps, pps1, idr)
+    fail_inputs()
+    send(idr)
+    expect("a bare restart restores both SPS and PPS IDs", sps, second, pps, pps1, idr)
+    small, _ = settings(748, 480)
+    send(pps1)
+    send(small, pps, idr)
+    expect("resizing discards the previous pending PPS", small, pps, idr)
+    fail_inputs()
+    send(idr)
+    expect("a reopened stream cannot reuse a PPS from the old size", small, pps, idr)
+
+
+def backlog_repeated_sps():
+    connected()
+    live()
+    advance(120)
+    write = Car.write
+    Car.write = lambda *_: 20
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    short = pps_one(pps)
+    assert len(short) == 4
+
+    def send(unit):
+        assert not write(bytes(8), struct.pack(">I", len(unit)) + unit)
+
+    for updated in (short, short + b"\x80"):
+        Decoder.delay = 5000
+        Decoder.ready = now + 5000
+        for i in range(30):
+            send(b"\x21" + bytes([i + 1]) * 600)
+        advance(80)
+        idr = b"\x25\xb4" + bytes([len(updated)]) * 600
+        sei = b"\x06\x80"
+        for u in (sei, b"\x21" + b"\x31" * 600, updated, sps, idr):
+            send(u)
+        advance(60)
+        Decoder.delay = 0
+        Decoder.ready = now
+        advance(500)
+        actual = [d for d in Decoder.given if d.endswith(start + idr)]
+        check("a PPS update before a repeated SPS survives saturation",
+              actual == [start + updated + start + sps + start + idr] and Car.lost == 0)
 
 
 def backlog_nokey():
