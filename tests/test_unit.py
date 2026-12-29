@@ -17,6 +17,8 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
     "autolaunch_late_grant",
+    "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
+    "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand", "manual_try_again_retry",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
@@ -335,6 +337,8 @@ guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
 activations = []
+shows = []
+did_reports = []
 touch_import_available = STORY != "missingtouch"
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
@@ -1271,11 +1275,15 @@ def on_call(_uc, at, _size, _):
         drawn["signals"] = drawn.get("signals", 0) + 1
         Decoder.notifications += 1
         soon_done.append((now + .03, lambda: emit("frameReady()")))
+    elif n.startswith("?show@QWindow"):
+        shows.append(now)
     elif n.startswith("?requestActivate@QWindow"):
         activations.append(now)
     elif n == "?hide@QWindow@@QAAXXZ":
         if STORY not in ("direct_hidden", "direct_hidden_stalled", "glcamera") and "sceneGraphInvalidated()" in links:
             soon_done.append((now + .03, lambda: emit("sceneGraphInvalidated()")))
+    elif n.startswith("?reportDidSetWidgetStateCompleted"):
+        did_reports.append(now)
     elif n.startswith("?requestFullScreenView"):
         requests.append(now)
     elif n.startswith("?update@"):
@@ -2180,9 +2188,11 @@ told = lambda: struct.unpack_from("<4I", Car.mem, Car.TOLD + 0x18)
 
 
 def connected(first_size=True):
-    start(before=(lambda: None) if first_size else Car.connect, initial_state=3, wait_ms=600)
+    start(before=(lambda: None) if first_size else Car.connect, initial_state=3, wait_ms=900)
     check("launching in tile automatically requests full screen without resizing DiPO",
-          len(requests) == 1 and not Car.written and not Car.says and picture_size() == Car.UNIT, (requests, props))
+          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and
+          not Car.written and not Car.says and picture_size() == Car.UNIT,
+          (requests, shows, props))
     requests.clear()
     place(4)
     if first_size:
@@ -2203,14 +2213,160 @@ def live(where=(10, 56, 748, 856)):
 
 
 def autolaunch():
-    start(before=Car.connect, initial_state=3, wait_ms=600)
-    check("tile launch requests full screen automatically", len(requests) == 1 and props.get("launching") == 1, (requests, props))
+    start(before=Car.connect, initial_state=3, wait_ms=650)
+    check("tile launch waits for initial settle before requesting full screen",
+          not requests and props.get("launching") == 1, (requests, shows, props))
+    advance(250)
+    check("tile launch requests full screen automatically after settle",
+          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and props.get("launching") == 1,
+          (requests, shows, props))
     place(4)
     check("full-screen CarPlay starts automatically with zero clicks",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
     advance(1200)
     check("driver display mirroring engages automatically on 12.3-inch cluster",
           Cluster.active() and len(Cluster.writes) >= 1, (Cluster.regs, len(Cluster.writes)))
+
+
+def autolaunch_retry():
+    start(before=Car.connect, initial_state=3, wait_ms=900)
+    check("first auto full-screen request fires after settle",
+          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and props.get("launching") == 1,
+          (requests, shows, props))
+    advance(1050)
+    check("dropped first full-screen request is retried automatically",
+          len(requests) == 2 and requests[1] - requests[0] >= 1000 and props.get("launching") == 1, (requests, props))
+    place(4)
+    check("granting full screen on retry starts CarPlay automatically with zero clicks",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000) and props.get("launching") == 0, (requests, props))
+    advance(1500)
+    check("no extra full-screen requests are sent once full screen is granted", len(requests) == 2, requests)
+
+
+def autolaunch_silent_hide():
+    global layout
+    start(before=Car.connect, initial_state=3, wait_ms=900)
+    check("first request fires after settle",
+          len(requests) == 1 and shows and requests[0] - shows[0] >= 700, (requests, shows))
+    advance(700)
+    layout = LAYOUTS[2]
+    advance(500)
+    check("silent hide before retry suppresses further requests and keeps CarPlay idle",
+          len(requests) == 1 and props.get("layoutState") == 2 and props.get("launching") == 0 and
+          not Car.written and not Car.says, (requests, props))
+    place(3)
+    advance(900)
+    check("reopening after silent hide requests full screen once", len(requests) == 2, requests)
+    advance(700)
+    layout = LAYOUTS[4]
+    advance(500)
+    check("silent grant to full screen suppresses redundant retry and starts CarPlay",
+          len(requests) == 2 and until(lambda: props.get("live") == 2 and "at" in drawn, 5000),
+          (requests, props))
+
+
+def autolaunch_slow_transition():
+    start(before=Car.connect, initial_state=3, wait_ms=250)
+    check("tile shows launching while waiting to settle", not requests and props.get("launching") == 1, (requests, props))
+    emit("notifyWillSetWidgetState()")
+    advance(3350)
+    emit("notifyDidSetWidgetState()")
+    did_at = did_reports[-1]
+    advance(600)
+    check("slow tile transition does not expire before first send",
+          not requests and props.get("launching") == 1, (requests, did_reports, props))
+    advance(250)
+    check("first request fires cleanly after slow transition settles",
+          len(requests) == 1 and requests[0] - did_at >= 700 and props.get("launching") == 1,
+          (requests, did_reports, props))
+    advance(5200)
+    check("full retry budget runs from the first actual send before timing out",
+          len(requests) == 4 and all(b - a >= 1000 for a, b in zip(requests, requests[1:])) and
+          props.get("launching") == 0 and not Car.written and not Car.says, (requests, props))
+
+
+def autolaunch_slow_expand():
+    start(before=Car.connect, initial_state=3, wait_ms=250)
+    emit("notifyWillSetWidgetState()")
+    advance(5250)
+    emit("notifyDidSetWidgetState()")
+    advance(300)
+    check("slow transition exceeding 5 s without a send is not marked expired",
+          not requests and props.get("launching") == 1, (requests, props))
+    place(4)
+    check("direct expansion before any request went out starts CarPlay instead of being treated as late",
+          not requests and until(lambda: props.get("live") == 2 and "at" in drawn, 5000),
+          (requests, props))
+
+
+def manual_try_again_retry():
+    put(HOME + "data\\full-try")
+    start(before=Car.connect, initial_state=3, wait_ms=900)
+    place(4)
+    advance(1000)
+    check("interrupted start enters error -5 without DiPO writes",
+          not Car.written and now_is("live", "requested") == (-5, 0), props)
+    place(3)
+    advance(1000)
+    requests.clear()
+    check("returning to tile after error -5 stays idle without auto-requesting",
+          not requests and now_is("live", "launching") == (-5, 0), (requests, props))
+    emit("fullScreenAsked()")
+    check("tapping tile Try again sends immediately",
+          len(requests) == 1 and props.get("launching") == 1, (requests, props))
+    advance(250)
+    check("pre-existing error -5 does not clear an explicit tile Try again request",
+          len(requests) == 1 and props.get("launching") == 1, (requests, props))
+    advance(900)
+    check("dropped explicit tile Try again request retries automatically",
+          len(requests) == 2 and requests[1] - requests[0] >= 1000 and props.get("launching") == 1,
+          (requests, props))
+    place(4)
+    advance(1000)
+    check("granting full screen after tile Try again still blocks automatic playback until confirmed",
+          len(requests) == 2 and now_is("live", "requested", "launching") == (-5, 0, 0) and
+          not Car.written and not Car.says, (requests, props))
+    press(2, 1)
+    check("explicit Try again in full screen starts CarPlay",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
+
+
+def autolaunch_reopen_after_did():
+    start(before=Car.connect, initial_state=3, wait_ms=250)
+    check("mid-startup tile stays quiet before settle", not requests and props.get("launching") == 1, (requests, props))
+    emit("notifyWillSetWidgetState()")
+    advance(150)
+    emit("notifyDidSetWidgetState()")
+    did_at = did_reports[-1]
+    advance(500)
+    check("startup notifyDidSetWidgetState resets the tile settle window",
+          not requests and props.get("launching") == 1, (requests, did_reports, props))
+    advance(350)
+    check("request fires only after reportDidSetWidgetStateCompleted and settle",
+          len(requests) == 1 and requests[0] - did_at >= 700, (requests, did_reports))
+    place(4)
+    check("full-screen CarPlay starts after settled startup request",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
+    place(3)
+    check("Home stops CarPlay cleanly",
+          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000), props)
+    place(2)
+    advance(400)
+    requests.clear()
+    before_show, before_did = len(shows), len(did_reports)
+    place(3)
+    check("reopen shows window and completes DID before any full-screen request",
+          len(shows) == before_show + 1 and len(did_reports) == before_did + 1 and
+          shows[-1] <= did_reports[-1] and not requests and props.get("launching") == 1,
+          (shows, did_reports, requests, props))
+    advance(500)
+    check("reopen waits for tile settle after DID completion", not requests, requests)
+    advance(350)
+    check("reopen requests full screen after DID and settle",
+          len(requests) == 1 and requests[0] - did_reports[-1] >= 700, (requests, did_reports))
+    place(4)
+    check("reopen resumes full-screen CarPlay automatically",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
 
 
 def autolaunch_full():
@@ -2230,7 +2386,7 @@ def autolaunch_reopen():
     place(2)
     advance(500)
     place(3)
-    advance(600)
+    advance(800)
     check("reopening from hidden tile auto-requests full screen", len(requests) == 1, requests)
     place(4)
     check("reopening resumes full-screen CarPlay with zero clicks",
@@ -2249,11 +2405,32 @@ def autolaunch_expand():
 
 
 def autolaunch_timeout():
-    start(initial_state=3, wait_ms=600)
-    check("initial auto full-screen request sent once", len(requests) == 1 and props.get("launching") == 1, (requests, props))
+    start(initial_state=3, wait_ms=900)
+    check("initial auto full-screen request sent after settle",
+          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and props.get("launching") == 1,
+          (requests, shows, props))
     advance(5200)
-    check("unanswered full-screen request times out cleanly without retries or DiPO writes",
-          len(requests) == 1 and props.get("launching") == 0 and not Car.written and not Car.says, (requests, props))
+    check("unanswered full-screen request retries a bounded number of times then times out cleanly without DiPO writes",
+          len(requests) == 4 and all(b - a >= 1000 for a, b in zip(requests, requests[1:])) and
+          props.get("launching") == 0 and not Car.written and not Car.says, (requests, props))
+    advance(2000)
+    check("expired auto full-screen request does not keep retrying", len(requests) == 4, requests)
+
+
+def manual_full_retry():
+    autolaunch_timeout()
+    Car.connect()
+    advance(300)
+    requests.clear()
+    emit("fullScreenAsked()")
+    check("manual Open full screen fires immediately",
+          len(requests) == 1 and props.get("launching") == 1, (requests, props))
+    advance(1100)
+    check("unanswered manual Open full screen retries once a second",
+          len(requests) == 2 and requests[1] - requests[0] >= 1000 and props.get("launching") == 1, (requests, props))
+    place(4)
+    check("granting full screen after manual retry starts CarPlay automatically",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
 
 
 def autolaunch_late_grant():
@@ -2782,7 +2959,7 @@ def autolaunch_direct_hide():
     check("the hidden application stays idle", not requests, requests)
     place(3)
     check("reopening a directly hidden app requests full screen automatically",
-          until(lambda: len(requests) == 1, 1000), (requests, props))
+          until(lambda: len(requests) == 1, 1200), (requests, props))
     place(4)
     check("reopening resumes playback", until(lambda: props["live"] == 2, 5000), props)
 
@@ -2799,7 +2976,7 @@ def reopen():
         advance(500)
         before = len(activations), list(Car.says), len(requests)
         place(3)
-        advance(500)
+        advance(800)
         check("reopening activates the window and auto-requests full screen",
               len(activations) == before[0] + 1 and Car.says == before[1] and len(requests) == before[2] + 1 and not exiting, props)
         place(4)
@@ -4650,7 +4827,7 @@ def clusterheld_recover():
 
 def clustercadence():
     global now
-    now = 2**32 - 2300
+    now = 2**32 - 2600
     Cluster.delays = [8, 8, 16, 16, 60, 0, 150, 0, 0]
     connected()
     live()
