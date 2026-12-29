@@ -1217,8 +1217,9 @@ def decode(d_):
             height = 480 if rows == 480 else 856
             offset = 8 if height == 856 else 0
             d_.source = u32(out + 8) + offset
-            d_.limit = d_.source + pitch * (rows + height // 2) - d_.missing
-            w32(out + 12, d_.limit - u32(out + 8), d_.limit - d_.source, offset)
+            size = pitch * (rows + height // 2)
+            d_.limit = d_.source + size - d_.missing
+            w32(out + 12, offset + size - d_.missing_room, size - d_.missing, offset)
             for base_, lines, edge_ in ((d_.source, height, b"\xff"), (d_.source + pitch * rows, height // 2, b"\xfe\xff")):
                 row = bytes(748 - len(edge_)) + edge_ + bytes(pitch - 748)
                 uc.mem_write(base_, (row * lines)[:d_.limit - base_])
@@ -2711,7 +2712,7 @@ def clusterpersist():
 
 
 def framepitch():
-    Decoder.source = Decoder.limit = Decoder.missing = 0
+    Decoder.source = Decoder.limit = Decoder.missing = Decoder.missing_room = 0
     Decoder.transfers = []
     connected()
     for height in (856, 480):
@@ -2741,14 +2742,17 @@ def framepitch():
                 end = y_end if step == 1 else uv_end
                 check("the rightmost fragment samples the last visible texel center",
                       abs(min(scale * 747.5 / 748, end) * cols - (748 / step - 0.5)) < 0.0001)
-    Decoder.missing = 20
+    Decoder.missing = Decoder.missing_room = 20
     Decoder.deaf = False
     check("the last visible byte suffices for a packed fallback",
           until(lambda: Decoder.notifications == 3, 500) and drawn[0x1909][0] == 748, drawn)
     Decoder.missing = 21
-    Decoder.deaf = False
-    advance(200)
-    check("an incomplete final chroma pair cannot be published", Decoder.deaf and Decoder.notifications == 3)
+    for missing_room, allocation in ((21, "short"), (0, "full")):
+        Decoder.missing_room = missing_room
+        Decoder.deaf = False
+        advance(200)
+        check(f"an incomplete final chroma pair cannot be published with a {allocation} allocation",
+              Decoder.deaf and Decoder.notifications == 3, Decoder.notifications)
 
 
 def framebuffergrow():

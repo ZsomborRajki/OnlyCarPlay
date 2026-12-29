@@ -540,7 +540,7 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
   if (stride < right || rows < bottom) return;
   u64 span = ((u64)rows + bottom / 2u - 1u) * stride + right;
-  if (!b->data || b->offset > b->room || b->filled > b->room - b->offset || span > b->room - b->offset) return;
+  if (!b->data || b->offset > b->room || b->filled > b->room - b->offset || span > b->filled) return;
   u32 pitch = w;
 #if IPLAYVIEW_PITCHED_NV12
   if (!active_spec.x && !(stride & 3u) && stride <= w + 31u && span + (stride - w) <= b->filled)
