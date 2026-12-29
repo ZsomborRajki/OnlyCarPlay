@@ -87,12 +87,6 @@ void ring_wait(DWORD ms)
   else Sleep(ms);
 }
 
-int ring_fast_idle(void)
-{
-  return ev_ring && player_policy == PLAYER_NONE && stream_begun && !ring_behind &&
-         __atomic_load_n(&guard_valid, __ATOMIC_ACQUIRE);
-}
-
 int ring_open(void)
 {
   if (!ring_mem) {

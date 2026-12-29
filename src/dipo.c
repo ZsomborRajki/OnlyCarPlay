@@ -47,7 +47,6 @@ static HANDLE dipo_proc;
 static sys_lock dipo_lock;
 static u32 dipo_pid;
 static u32 dipo_screens_addr;
-static int dipo_screens_checked;
 static u32 pending_echo_at;
 static HANDLE (*fn_open_proc)(DWORD, BOOL, DWORD);
 static BOOL (*fn_read_mem)(HANDLE, const void *, void *, DWORD, DWORD *);
@@ -109,7 +108,6 @@ void dipo_close(void)
   dipo_proc = 0;
   sys_lock_leave(&dipo_lock);
   dipo_screens_addr = 0;
-  dipo_screens_checked = 0;
   if (h) CloseHandle(h);
 }
 
@@ -309,12 +307,11 @@ int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
 
 static u32 resolve_told_screen(u32 client_told)
 {
-  if (!dipo_screens_checked) {
+  if (!dipo_screens_addr) {
     u32 imp = 0;
-    if (dipo_read(DIPO_UI_IMPORT, &imp, 4)) {
+    if (dipo_read(DIPO_UI_IMPORT, &imp, 4) && imp) {
       u32 lib = imp - DIPO_UI_OFFSET;
-      dipo_screens_addr = (lib & 0xFFFu) ? 0 : (lib + DIPO_SCREENS_OFFSET);
-      dipo_screens_checked = 1;
+      if (!(lib & 0xFFFu)) dipo_screens_addr = lib + DIPO_SCREENS_OFFSET;
     }
   }
   u32 list = dipo_screens_addr ? dipo_u32(dipo_screens_addr) : 0;

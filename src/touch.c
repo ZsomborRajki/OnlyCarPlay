@@ -5,6 +5,9 @@ typedef struct {
 } touch_sample;
 
 static u32 press_seq;
+static u32 overlay_closed_at;
+static u32 overlay_closed_seq;
+static u32 overlay_closed_gen;
 static HANDLE ev_touch;
 static const volatile int *g_ending;
 static const volatile u32 *g_live_since;
@@ -70,20 +73,24 @@ static DWORD touch_worker(void *unused)
   (void)unused;
   sys_touch_stack(4);
   for (; !*g_ending; touch_wait(handled)) {
-    u32 hdr[4] = { 0 }, now = GetTickCount(), seq = load_seq();
+    u32 hdr[4] = { 0 }, now = GetTickCount();
     int (*notify)(BYTE, const u32 *, u32) = __atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE);
-    if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0 || !notify) {
+    if (!carplay_is_showing() || __atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE) || gl_view_state <= 0 || !notify) {
       waits = 0;
-      handled = seq;
+      handled = load_seq();
       continue;
     }
-    if (overlay_gen != carplay_overlay_gen) {
-      overlay_gen = carplay_overlay_gen;
-      before = now;
-      last_sent = now;
+    u32 cur_gen = __atomic_load_n(&overlay_closed_gen, __ATOMIC_ACQUIRE);
+    if (overlay_gen != cur_gen) {
+      u32 closed_at = __atomic_load_n(&overlay_closed_at, __ATOMIC_RELAXED);
+      u32 closed_seq = __atomic_load_n(&overlay_closed_seq, __ATOMIC_RELAXED);
+      overlay_gen = cur_gen;
+      before = closed_at;
+      last_sent = closed_at;
       waits = 0;
-      handled = seq;
+      handled = closed_seq;
     }
+    u32 seq = load_seq();
     if (picture != *g_live_since) {
       picture = *g_live_since;
       waits = 0;
@@ -168,4 +175,13 @@ void touch_on_press(void)
   if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0) return;
   __atomic_add_fetch(&press_seq, 1, __ATOMIC_RELEASE);
   if (ev_touch) SetEvent(ev_touch);
+}
+
+void touch_on_overlay_closed(void)
+{
+  u32 now = GetTickCount();
+  u32 seq = __atomic_load_n(&press_seq, __ATOMIC_RELAXED);
+  __atomic_store_n(&overlay_closed_at, now, __ATOMIC_RELAXED);
+  __atomic_store_n(&overlay_closed_seq, seq, __ATOMIC_RELAXED);
+  __atomic_add_fetch(&overlay_closed_gen, 1, __ATOMIC_RELEASE);
 }

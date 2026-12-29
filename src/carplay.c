@@ -5,7 +5,6 @@ volatile int carplay_size;
 volatile int carplay_busy;
 volatile int carplay_live;
 volatile int carplay_overlay;
-volatile u32 carplay_overlay_gen;
 volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 enum {
@@ -33,8 +32,8 @@ void carplay_set_layout_pending(int pending) { layout_pending = pending; }
 void carplay_set_overlay(int open)
 {
   int next = open ? 1 : 0;
-  if (carplay_overlay && !next) carplay_overlay_gen++;
-  carplay_overlay = next;
+  if (carplay_overlay && !next) touch_on_overlay_closed();
+  __atomic_store_n(&carplay_overlay, next, __ATOMIC_RELEASE);
 }
 void carplay_touch_press(void) { touch_on_press(); }
 
@@ -193,32 +192,13 @@ static int sync_touch_and_size(u32 now, u32 *looked)
   return 1;
 }
 
-static void carplay_sleep(int ready, int live_open, int displaced, u32 looked)
-{
-  DWORD wait_ms;
-  if (draining || reset_pending) {
-    wait_ms = 10;
-  } else if (ready && (active || wanted)) {
-    if (active && wanted && !ending && live_open && dipo_taken &&
-        carplay_live == CARPLAY_LIVE_ACTIVE && !carplay_busy && !displaced && ring_fast_idle()) {
-      u32 elapsed = GetTickCount() - looked;
-      wait_ms = elapsed < 40u ? 40u - elapsed : 1u;
-    } else {
-      wait_ms = 4;
-    }
-  } else {
-    wait_ms = 100;
-  }
-  ring_wait(wait_ms);
-}
-
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0;
   (void)unused;
   sys_touch_stack(8);
-  for (;; carplay_sleep(ready, live_open, displaced, looked)) {
+  for (;; ring_wait((draining || reset_pending) ? 10 : (ready && (active || wanted)) ? 4 : 100)) {
     u32 now = GetTickCount();
     if (reset_pending) {
       reset_pending = 0;

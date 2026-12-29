@@ -23,6 +23,7 @@ enum {
   GL_CURRENT_PROGRAM = 0x8B8D,
   GL_ARRAY_BUFFER = 0x8892,
   GL_ARRAY_BUFFER_BINDING = 0x8894,
+  GL_BUFFER_SIZE = 0x8764,
   GL_STATIC_DRAW = 0x88E4,
   GL_TEXTURE0 = 0x84C0,
   GL_ACTIVE_TEXTURE = 0x84E0,
@@ -72,7 +73,9 @@ enum {
   X(void, Disable, (unsigned)) \
   X(void, BlendFuncSeparate, (unsigned, unsigned, unsigned, unsigned)) \
   X(void, GenBuffers, (int, unsigned *)) \
+  X(void, DeleteBuffers, (int, const unsigned *)) \
   X(void, BufferData, (unsigned, int, const void *, unsigned)) \
+  X(void, GetBufferParameteriv, (unsigned, unsigned, int *)) \
   X(void, BindBuffer, (unsigned, unsigned)) \
   X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) \
   X(void, EnableVertexAttribArray, (unsigned)) \
@@ -197,8 +200,15 @@ static int setup_pipeline(void)
   }
   glGenBuffers(1, &gl_vbo);
   if (gl_vbo) {
+    int buf_size = 0;
     glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
     glBufferData(GL_ARRAY_BUFFER, (int)sizeof quad_verts, quad_verts, GL_STATIC_DRAW);
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &buf_size);
+    if (buf_size != (int)sizeof quad_verts) {
+      glBindBuffer(GL_ARRAY_BUFFER, 0);
+      glDeleteBuffers(1, &gl_vbo);
+      gl_vbo = 0;
+    }
   }
   gl_prog = prog;
   return 1;

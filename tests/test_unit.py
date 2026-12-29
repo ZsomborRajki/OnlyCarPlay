@@ -43,6 +43,7 @@ STORIES = [
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
+    "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -762,6 +763,19 @@ def on_call(_uc, at, _size, _):
     elif n == "glGenTextures":
         assert arg(0) == 4
         w32(arg(1), 11, 12, 13, 14)
+    elif n == "glGenBuffers":
+        w32(arg(1), 21)
+    elif n == "glBufferData":
+        drawn.setdefault("vbo_sizes", {})[drawn.get("abuf", 0)] = 0 if STORY == "vbofail" else arg(1)
+    elif n == "glGetBufferParameteriv":
+        if arg(1) == 0x8764:
+            w32(arg(2), drawn.get("vbo_sizes", {}).get(drawn.get("abuf", 0), 0))
+    elif n == "glDeleteBuffers":
+        drawn.setdefault("deleted_vbos", []).append(u32(arg(1)))
+    elif n == "glBindBuffer":
+        drawn["abuf"] = arg(1)
+    elif n == "glVertexAttribPointer":
+        drawn["vptr"] = (drawn.get("abuf", 0), arg(5))
     elif n == "glBindTexture":
         drawn["bind"] = arg(1)
     elif n == "glTexImage2D":
@@ -772,10 +786,17 @@ def on_call(_uc, at, _size, _):
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
+        abuf, ptr = drawn.get("vptr", (0, 0))
+        if abuf:
+            assert drawn.get("vbo_sizes", {}).get(abuf, 0) >= 32, "drew from empty VBO %d" % abuf
+        else:
+            assert ptr != 0, "drew with null client vertex pointer"
         if drawn["last"][2] == 84:
             drawn["pill"] = drawn["last"]
+            drawn["pill_vptr"] = (abuf, ptr)
         else:
             drawn["at"] = drawn["last"]
+            drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
@@ -2854,6 +2875,91 @@ def settings_modal():
     Car.menu(0)
     advance(400)
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
+
+
+def lateuiimport():
+    start(initial_state=3, wait_ms=600)
+    ui_lib, scr_list, scr_arr = 0x180000, 0x223000, 0x223100
+    w, h, wm, hm, _, rate = Car.UNIT
+    Car.put(Car.TOLD + 0xC, 8, rate, 0, w, h, wm, hm)
+    Car.put(Car.CLIENT + 0x2C, 0)
+    Car.put(scr_arr, Car.TOLD)
+    Car.put(scr_list, 0x0156)
+    Car.put(scr_list + 0x1C, 1, scr_arr)
+    Car.put(ui_lib + 0xA24FC, scr_list)
+    Car.put(0xBF124, ui_lib + 0x730E8)
+    requests.clear()
+    place(4)
+    advance(600)
+    check("late UI import resolves screen list and updates both local and negotiated geometry",
+          now_is("car", "size", "requested") == (1, 2, 1) and
+          picture_size() == Car.OURS and told() == Car.OURS[:4],
+          (props, picture_size(), told()))
+
+
+def fastersteady():
+    connected()
+    live()
+    advance(300)
+    signal = Car.signal
+    stolen = {}
+
+    def steal_once():
+        Car.signal = signal
+        if Car.player == "waits":
+            stolen["idx"] = len(Car.sent)
+            stolen["at"] = now
+            Car.player = "reads"
+            soon_done.append((now + 0.5, Car.play))
+        else:
+            signal()
+
+    Car.signal = steal_once
+    while "idx" not in stolen and now < 50000:
+        advance(1)
+    assert "idx" in stolen, "native reader never won a wakeup"
+    idx = stolen["idx"]
+    while len(Decoder.given) <= idx and now - stolen["at"] < 500:
+        advance(1)
+    delay = now - stolen["at"]
+    advance(300)
+    check("steady-state wakeup stolen by native player stays latency-bounded and keeps playback live",
+          len(Decoder.given) > idx and delay <= 10.0 and Car.lost == 0 and props["live"] == 2 and drawn["n"] > 20,
+          (len(Decoder.given), idx, delay, Car.lost, props["live"], drawn["n"]))
+
+
+def settingsquicktap():
+    connected()
+    live()
+    advance(200)
+    press(8, 1)
+    advance(200)
+    Car.touch(5, (200, 300), (200, 300))
+    advance(100)
+    Car.touches.clear()
+    Car.fingers.clear()
+    press(8, 0)
+    advance(11)
+    Car.touch(7, (300, 400), (300, 400))
+    advance(3)
+    press(3, 1)
+    advance(250)
+    check("fresh tap 11 ms after closing Settings is delivered without replaying stale touches",
+          Car.touches == [(1, 290, 344), (0, 290, 344)] and Car.fingers == [7],
+          (Car.touches, Car.fingers))
+
+
+def vbofail():
+    connected()
+    live()
+    advance(200)
+    qbuf, qptr = drawn.get("quad_vptr", (-1, 0))
+    pbuf, pptr = drawn.get("pill_vptr", (-1, 0))
+    verts = struct.unpack("<8f", uc.mem_read(qptr, 32)) if qptr else ()
+    check("failed VBO allocation deletes the empty buffer and falls back to client quad_verts",
+          21 in drawn.get("deleted_vbos", []) and qbuf == 0 and pbuf == 0 and
+          qptr != 0 and pptr == qptr and verts == (-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0),
+          (drawn.get("deleted_vbos"), (qbuf, qptr), (pbuf, pptr), verts))
 
 
 def refused():

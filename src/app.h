@@ -58,7 +58,6 @@ extern volatile int carplay_size;
 extern volatile int carplay_busy;
 extern volatile int carplay_live;
 extern volatile int carplay_overlay;
-extern volatile u32 carplay_overlay_gen;
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 void carplay_start(void);
