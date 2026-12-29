@@ -36,7 +36,7 @@ STORIES = [
     "framebuffergrow",
     "frameburst", "framealloc", "frameresize",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
-    "refill", "refillhard", "refillsplit", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
+    "refill", "refillhard", "refillsplit", "refillbare", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -2276,6 +2276,52 @@ def slowcopy():
 
 
 longcopy = stuckcopy = slowcopy
+
+
+def refillbare():
+    connected()
+    live()
+    config = settings(*Car.size)
+    key = b"\x25" + b"\x55" * 200
+    start_code = b"\0\0\0\1"
+    prefix = b"".join(start_code + u for u in config)
+    bare = start_code + key
+
+    def send(*units):
+        assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(150)
+
+    def reject_once(b):
+        Decoder.refill = None
+        return 0x80001005
+
+    send(*config)
+    check("standalone SPS and PPS are consumed by a delta picture",
+          any(d.startswith(prefix + start_code + b"\x21") for d in Decoder.given))
+    for n in range(6):
+        Decoder.refill = reject_once
+        advance(150)
+        assert len(Decoder.free_out) == 5
+        draws = drawn["n"]
+        send(key)
+        check(f"bare IDR restores all outputs after hard rejection {n + 1}",
+              Decoder.freed == n + 1 and Decoder.given.count(prefix + bare) == n + 1
+              and sorted(Decoder.free_out) == sorted(Decoder.buffers[1]) and len(Decoder.free_out) == 6
+              and drawn["n"] > draws + 3 and Car.says == [3])
+    for update in ((config[1] + b"\x80",), (config[0], config[1] + b"\x80", b"\x21\x80"),
+                   (config[0], config[1] + b"\x55" * 1024)):
+        send(*config)
+        send(*update)
+        Decoder.refill = reject_once
+        advance(150)
+        draws = drawn["n"]
+        before = len(Decoder.given)
+        send(key)
+        pps = next(u for u in update if u[0] & 31 == 8)
+        updated = start_code + config[0] + start_code + pps + bare
+        check("a partial, inline or oversized update prevents reuse of the previous pair",
+              any(d in (bare, updated) for d in Decoder.given[before:]) and Decoder.given.count(prefix + bare) == 6
+              and drawn["n"] > draws + 3 and Car.says == [3])
 
 
 def refill():

@@ -329,7 +329,7 @@ static DWORD decoder_thread(void *unused)
 {
   static u8 cfg[1024];
   u32 cfg_len = 0, cfg_saved = 0;
-  int cfg_mask = 0;
+  int saved_mask = 0;
   const int full_cfg = DECODER_CFG_SPS | DECODER_CFG_PPS;
   int seen_gen = 0, opened = 0, bad = 0;
   (void)unused;
@@ -340,7 +340,7 @@ static DWORD decoder_thread(void *unused)
       seen_gen = gen_asked;
       if (!close_omx()) goto fail;
       cfg_len = cfg_saved = 0;
-      cfg_mask = 0;
+      saved_mask = 0;
       opened = 0;
       bad = 0;
       sys_lock_enter(&dec_lock);
@@ -372,10 +372,11 @@ static DWORD decoder_thread(void *unused)
       if (!avail) break;
       int inline_mask = queue[idx].cfg_mask;
       if (can_recover && queue[idx].kind == 2 &&
-          (inline_mask == full_cfg || (!inline_mask && cfg_mask == full_cfg) ||
-           (inline_mask == DECODER_CFG_PPS && cfg_mask == DECODER_CFG_SPS))) {
+          (inline_mask == full_cfg || (!inline_mask && saved_mask == full_cfg) ||
+           (inline_mask == DECODER_CFG_PPS && cfg_len && saved_mask == DECODER_CFG_SPS))) {
         if (!close_omx()) goto fail;
         if (seen_gen != gen_asked) break;
+        if (!inline_mask) cfg_len = cfg_saved;
         recovering = 1;
         opened = 0;
         bad = 0;
@@ -391,20 +392,21 @@ static DWORD decoder_thread(void *unused)
         }
       }
       if (queue[idx].kind == 1) {
-        if (!cfg_len || (queue[idx].cfg_mask & DECODER_CFG_SPS)) {
-          if (queue[idx].len <= sizeof cfg) {
-            memcpy(cfg, queue[idx].buf, queue[idx].len);
-            cfg_len = cfg_saved = queue[idx].len;
-            cfg_mask = inline_mask;
-          } else cfg_mask = 0;
-        } else if (cfg_len + queue[idx].len <= sizeof cfg) {
-          memcpy(cfg + cfg_len, queue[idx].buf, queue[idx].len);
-          cfg_len = cfg_saved = cfg_len + queue[idx].len;
-          cfg_mask |= inline_mask;
-        } else cfg_mask = 0;
+        u32 offset = (inline_mask & DECODER_CFG_SPS) ? 0 : cfg_len;
+        if (queue[idx].len <= sizeof cfg - offset) {
+          memcpy(cfg + offset, queue[idx].buf, queue[idx].len);
+          cfg_len = cfg_saved = offset + queue[idx].len;
+          saved_mask = (offset ? saved_mask : 0) | inline_mask;
+        } else {
+          cfg_len = cfg_saved = 0;
+          saved_mask = 0;
+        }
       } else if (opened > 0) {
         if (queue[idx].kind == 2 && inline_mask == full_cfg) cfg_len = 0;
-        cfg_mask = 0;
+        if (inline_mask) {
+          cfg_saved = 0;
+          saved_mask = 0;
+        }
         if (feed_omx(cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts)) {
           cfg_len = 0;
           bad = 0;
