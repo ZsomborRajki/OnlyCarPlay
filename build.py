@@ -20,6 +20,8 @@ OUT = HERE / "build" / "iplayview"
 PKG = OUT / "pkg"
 CONF = manifest.read_conf(APP / "app.conf")
 
+DIRECT_VIDEO = os.environ.get("IPLAYVIEW_DIRECT_VIDEO") == "1"
+
 SOURCES = (
     "sys.c",
     "h264.c",
@@ -47,9 +49,11 @@ def build_binary():
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
-    for option in ("IPLAYVIEW_CONNECT_MARKER",):
+    for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_PITCHED_NV12", "IPLAYVIEW_CONNECT_MARKER"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
+    if DIRECT_VIDEO:
+        flags.append("-DIPLAYVIEW_DIRECT_VIDEO=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
     objdir.mkdir(parents=True, exist_ok=True)
@@ -89,6 +93,7 @@ def package():
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
+    (OUT / "direct-video").write_text(str(int(DIRECT_VIDEO)))
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     licenses = PKG / "licenses"
     licenses.mkdir()
