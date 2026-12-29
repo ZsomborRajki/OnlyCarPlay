@@ -34,6 +34,7 @@ STORIES = [
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
+    "frameburst", "framealloc", "frameresize",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
@@ -262,6 +263,7 @@ class Decoder:
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
     refill = None
+    burst, notifications = [], 0
 
     @classmethod
     def fail_once(cls, resource):
@@ -328,7 +330,7 @@ def on_call(_uc, at, _size, _):
         r = int(now)
     elif n == "LocalAlloc":
         size = arg(1)
-        if STORY == "framebuffergrow" and size == 748 * 856 * 3 // 2 and Decoder.fail_once("full frame"):
+        if size == 748 * 856 * 3 // 2 and Decoder.fail_once("full frame"):
             r = 0
         else:
             r = alloc(size)
@@ -747,6 +749,7 @@ def on_call(_uc, at, _size, _):
         r = u32(arg(0))
     elif n.startswith("?activate@QMetaObject"):
         drawn["signals"] = drawn.get("signals", 0) + 1
+        Decoder.notifications += 1
         soon_done.append((now + .03, lambda: emit("frameReady()")))
     elif n.startswith("?requestActivate@QWindow"):
         activations.append(now)
@@ -1152,6 +1155,8 @@ uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
 
 
 def decode(d_):
+    if len(d_.inputs) < len(d_.burst):
+        return
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
@@ -1173,6 +1178,15 @@ def decode(d_):
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
         w32(out + 0x40, 0x10)
+        if d_.burst:
+            value = d_.burst.pop(0)
+            if value > 0:
+                uc.mem_write(u32(out + 8), bytes([value]) * 8)
+                if STORY == "frameburst":
+                    w32(out + 0x10, 748 * 856 * 3 // 2)
+            else:
+                w32(out + 0x10, -value)
+            d_.deaf = not d_.burst
         d_.made += 1
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
 
@@ -2239,6 +2253,7 @@ def slowcopy():
     delay = {"slowcopy": 600, "longcopy": 1800, "stuckcopy": 30000}[STORY]
     Decoder.copy_delay = delay
     check("the picture worker has an output buffer", until(lambda: Decoder.copying, 1600))
+    notifications = Decoder.notifications
     press(2, 0)
     advance(min(delay - 100, 1400))
     check("the reader keeps its buffer during stop", Decoder.copying in Decoder.buffers[1] and not Decoder.freed)
@@ -2254,6 +2269,7 @@ def slowcopy():
         check("timeout is visible to the caller", exit_state.get("rc") == 1 and not exit_state["freed"], exit_state)
         return
     advance(1100)
+    check("the stopped session publishes no late picture", Decoder.notifications == notifications)
     check("cleanup finishes once the reader is done", Decoder.copying is None and Decoder.freed == 1
           and now_is("requested", "stopping", "live") == (0, 0, 0), props)
     live()
@@ -2756,6 +2772,49 @@ def clusterpersist():
     check("saved OFF preference, Tall mode, and 48 px trim are loaded and never touch DTD1:",
           props.get("cluster") == 0 and props.get("clusterMode") == 3 and props.get("clusterTrim") == 48 and
           not Cluster.writes and not Cluster.opened_dtd, props)
+
+
+def frameburst():
+    connected()
+    Decoder.burst = [81, 92, 0, -1] if STORY == "frameburst" else [81, 92]
+    if STORY == "framealloc":
+        Decoder.failing = "full frame"
+    check("the output burst returns every buffer", until(lambda: Decoder.deaf and len(Decoder.free_out) == 6, 5000))
+    advance(300)
+    if STORY == "framealloc":
+        check("a failed allocation publishes nothing and leaves playback waiting",
+              Decoder.failing is None and not Decoder.notifications and "at" not in drawn and
+              now_is("live", "pictureHeight") == (1, 0), props)
+        Decoder.deaf = False
+        live()
+        return
+    check("only the newest complete frame reaches the screen",
+          list(sizes.values()).count(748 * 856 * 3 // 2) == 1 and
+          Decoder.notifications == 1 and drawn.get(0x1909) == (748, 856, bytes([92]) * 8) and
+          now_is("live", "pictureHeight") == (2, 856), (props, drawn, Decoder.notifications))
+    if STORY == "frameburst":
+        flips = len(Cluster.writes)
+        Decoder.failing = "full frame"
+        Decoder.burst = [104, 0]
+        Decoder.deaf = False
+        advance(400)
+        check("a dropped burst cannot replay the previous picture on the mirror",
+              flips and len(Cluster.writes) == flips and Decoder.failing is None and Decoder.notifications == 1,
+              (flips, len(Cluster.writes), Decoder.notifications))
+    if STORY == "frameresize":
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(400)
+        check("the old image cannot activate a new size", Decoder.freed == 1 and
+              now_is("live", "pictureHeight") == (1, 0), props)
+        Decoder.burst = [103, 0]
+        Decoder.deaf = False
+        live((10, 244, 748, 480))
+        check("one usable resized picture suffices", Decoder.notifications == 2 and
+              drawn[0x1909] == (748, 480, bytes([103]) * 8), drawn)
+
+
+framealloc = frameresize = frameburst
 
 
 def framebuffergrow():
