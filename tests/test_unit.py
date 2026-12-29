@@ -31,6 +31,7 @@ STORIES = [
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
+    "framebuffergrow",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
@@ -310,7 +311,11 @@ def on_call(_uc, at, _size, _):
     if n == "GetTickCount":
         r = int(now)
     elif n == "LocalAlloc":
-        r = alloc(arg(1))
+        size = arg(1)
+        if STORY == "framebuffergrow" and size == 748 * 856 * 3 // 2 and Decoder.fail_once("full frame"):
+            r = 0
+        else:
+            r = alloc(size)
     elif n == "LocalFree":
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
@@ -2470,6 +2475,22 @@ def clusterpersist():
     check("saved OFF preference, Tall mode, and 48 px trim are loaded and never touch DTD1:",
           props.get("cluster") == 0 and props.get("clusterMode") == 3 and props.get("clusterTrim") == 48 and
           not Cluster.writes and not Cluster.opened_dtd, props)
+
+
+def framebuffergrow():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    Car.unplug()
+    advance(1500)
+    Decoder.failing = "full frame"
+    Car.connect()
+    check("playback survives a failed allocation while growing the frame pool",
+          until(lambda: props["pictureHeight"] == 856, 6000), props)
+    advance(1000)
+    frame_sizes = (748 * 480 * 3 // 2, 748 * 856 * 3 // 2)
+    buffers = [n for n in sizes.values() if n in frame_sizes]
+    check("the pool retires old frames and keeps at most four full-size buffers",
+          bool(buffers) and len(buffers) <= 4 and all(n == frame_sizes[1] for n in buffers), buffers)
 
 
 def backlog():
