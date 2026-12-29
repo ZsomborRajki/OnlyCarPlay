@@ -171,7 +171,7 @@ static int try_resume_after_pause(int *lent, u32 changed, u32 covered_at, u32 *s
 static int sync_touch_and_size(u32 now, u32 *looked)
 {
   const u32 rect[4] = { (u32)carplay_x, (u32)carplay_y, (u32)carplay_w, (u32)carplay_h };
-  if (dipo_u32(DIPO_STATUS) != dipo_prev_status) {
+  if (dipo_st.status != dipo_prev_status) {
     carplay_live = CARPLAY_LIVE_PAUSED;
     *looked = now - 250;
     return 0;

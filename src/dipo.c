@@ -375,15 +375,18 @@ int dipo_apply_sizes(int on, int allow_now)
     next = classify_geom(told_blk + 2, 4);
   }
   if (has < 0 || next < 0 || (rate != FRAME_RATE && rate != 30)) return DIPO_SIZE_ERR;
-  if (on && (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status)) return DIPO_SIZE_RETRY;
+  if (on && (!allow_now || carplay_busy)) return DIPO_SIZE_RETRY;
   int visible_full = on;
   if (on && dipo_st.session > 1 && dipo_st.told) {
     visible_full = carplay_w == FULL_W ? (carplay_h == FULL_H) : has;
   }
   const u32 *future = on ? full_geom : stock_geom;
   const u32 *visible = visible_full ? full_geom : stock_geom;
+  int update_told = dipo_st.told && (next != on || rate != FRAME_RATE);
+  int update_settings = memcmp(cur, visible, sizeof cur) != 0;
+  if (on && (!dipo_taken || update_told || update_settings) && dipo_u32(DIPO_STATUS) != dipo_st.status) return DIPO_SIZE_RETRY;
   int ok = 1;
-  if (dipo_st.told && (next != on || rate != FRAME_RATE)) {
+  if (update_told) {
     dipo_resized = 1;
     ok = (next == on || dipo_write(dipo_st.told + 0x18, future, sizeof next_g)) &&
          (rate == FRAME_RATE || dipo_write_u32(dipo_st.told + 0x10, FRAME_RATE)) &&
@@ -392,7 +395,7 @@ int dipo_apply_sizes(int on, int allow_now)
          dipo_u32(dipo_st.told + 0x10) == FRAME_RATE;
     if (!ok && on) return DIPO_SIZE_ERR;
   }
-  if (memcmp(cur, visible, sizeof cur)) {
+  if (update_settings) {
     dipo_resized = 1;
     if (!dipo_write(dipo_st.settings, visible, sizeof cur) ||
         !dipo_read(dipo_st.settings, cur, sizeof cur) ||

@@ -21,6 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
+    "steadypoll",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
     "lingeringowner", "lingeringstream", "streamread", "statuswrite",
@@ -617,6 +618,8 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "steadypoll" and a in (0xD038C, 0xC2ADC, 0xD03AC):
+            Car.poll_reads.append(a)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -826,6 +829,7 @@ def settings(w, h):
 
 
 class Car:
+    poll_reads = []
     blocked_write = None
     blocked_read, failed_reads = None, 0
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
@@ -2453,12 +2457,35 @@ def guardretry():
 def cameratouch():
     connected()
     live()
+    before = len(Car.written)
+    Car.put(Car.INPUT + 0xC, 10, 424, 748, 480)
     camera_on_read[0] = True
     advance(600)
+    check("a camera transition blocks a pending touch rectangle update",
+          not camera_on_read[0] and len(Car.written) == before, Car.written[before:])
     check("transient status change during sizes() pauses instead of refusing",
           props["car"] == 2 and props["live"] == 3 and props["requested"] == 1, props)
     Car.menu(6)
     check("recovers cleanly after transient status race", until(lambda: props["live"] == 2, 5000), props)
+
+
+def steadypoll():
+    connected()
+    live()
+    advance(1400)
+    before = len(Car.written)
+    Car.poll_reads.clear()
+    advance(2000)
+    polls = Car.poll_reads.count(0xD038C)
+    check("steady playback polls at the normal cadence with one status check before touch",
+          45 <= polls <= 51 and Car.poll_reads == [0xD038C, 0xC2ADC, 0xD03AC, 0xC2ADC] * polls
+          and len(Car.written) == before and props["live"] == 2, (polls, len(Car.poll_reads), props))
+    Car.put(Car.TOLD + 0x10, 30)
+    camera_on_read[0] = True
+    advance(600)
+    check("a camera transition blocks a pending rate correction",
+          not camera_on_read[0] and props["live"] == 3 and Car.get(Car.TOLD + 0x10) == 30
+          and len(Car.written) == before, props)
 
 
 def own():
