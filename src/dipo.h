@@ -31,7 +31,8 @@ enum {
 enum {
   DIPO_SIZE_ERR = -1,
   DIPO_SIZE_RETRY = -2,
-  DIPO_UNAVAILABLE = -3
+  DIPO_UNAVAILABLE = -3,
+  DIPO_COVERED = -4
 };
 
 typedef struct {
@@ -53,6 +54,7 @@ u32 dipo_u32(u32 addr);
 int dipo_write(u32 addr, const void *src, u32 n);
 int dipo_write_u32(u32 addr, u32 v);
 int dipo_status_available(u32 s);
+int dipo_check_status(u32 expected, int recheck);
 int dipo_poll(int refused, int recheck);
 void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);
 int dipo_wait_mutex(HANDLE h, DWORD ms);

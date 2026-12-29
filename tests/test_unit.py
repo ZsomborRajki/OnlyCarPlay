@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,6 +18,7 @@ STORIES = [
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
+    "touchhistory",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -30,6 +32,11 @@ STORIES = [
     "guardretry", "cameratouch",
     "readcovered", "readidle", "readfinish", "readstatus", "readclientrace", "readthreadrace",
     "readsettingsrace", "readtoldrace", "readownerrace",
+    "readnewclient", "readlateclient", "readcamerarace", "readcallrace", "readfinishgeometry", "readfinishverify",
+    "readcamerasize", "readcameratouch", "readcamerasizeguard", "readcamerasyncguard", "readcameratouchguard",
+    "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
+    "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
+    "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
     "inactivewait",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
@@ -46,6 +53,8 @@ STORIES = [
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "frameburst", "framebounds", "framealloc", "frameresize",
+    "submitstop", "submitresize", "submitstuck",
+    "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
@@ -53,12 +62,22 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
+    "clusterstaged", "clustermixed", "clustershortmap",
+    "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
+    "clustercamerablx", "clustercovercommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
+    "clusterscale", "clusterscalestock",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
+    "settingsframes",
+    "settingsminimum", "settingscapacity", "settingslast", "settingsclose",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
+    "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
+    "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
+    "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
+    "guardlimit", "guardoverlimit", "guardtail", "guardtailwrap", "guardbadannex", "guardbadshort",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "glhome", "glcamera",
@@ -73,7 +92,7 @@ if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
@@ -216,7 +235,8 @@ def run(t, result=None):
             threads.remove(t)
             stacks.append(t.place)
         return "ended"
-    t.pc, t.ctx = uc.reg_read(UC_ARM_REG_LR), uc.context_save()
+    t.pc = uc.reg_read(UC_ARM_REG_PC) | 1 if stop == "Retry" else uc.reg_read(UC_ARM_REG_LR)
+    t.ctx = uc.context_save()
     if stop != "Wait":
         t.waits_for = None
     return stop
@@ -265,19 +285,27 @@ class Cluster:
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     restore_failures = 0
+    patterned = STORY in ("clusterscale", "clusterscalestock", "clusterstaged", "clustermixed")
+    allocations, row_copies = {}, Counter()
+    nocache = set()
+    pause_flip = False
+    paused = False
 
 
 class Decoder:
+    submitted_at = []
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
     use, open_ = "", 0
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
                "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
+    submit = preempt = None
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
     refill = None
     burst, notifications = [], 0
+    copied = 0
 
     @classmethod
     def fail_once(cls, resource):
@@ -345,6 +373,9 @@ def on_call(_uc, at, _size, _):
         o = locks[arg(0)]
         assert o[0] is current
         locks[arg(0)] = (current, o[1] - 1) if o[1] > 1 else None
+        if Decoder.preempt is current:
+            Decoder.preempt = None
+            return pause("before submission", NEVER)
         return
     if n == "GetTickCount":
         r = int(now)
@@ -358,6 +389,13 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
+        if STORY == "settingsframes" and count == 748:
+            Decoder.copied += count
+        if count == 640 * 4:
+            for phys, buf in Cluster.buffers.items():
+                if buf <= dst < buf + 640 * 480 * 4:
+                    Cluster.row_copies[phys] += 1
+                    break
         if Decoder.copy_delay and count == 748:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -462,12 +500,27 @@ def on_call(_uc, at, _size, _):
             r = int(wstr(arg(2)) == "11.103")
         elif code == 0x8000000C:
             reg = u32(arg(2))
+            if STORY in ("clusterprecommit", "clustercovercommit") and Cluster.pause_flip and reg == 0x27D:
+                Cluster.paused = True
+                return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             w32(arg(4), Cluster.regs[reg])
             w32(arg(6), 4)
             r = 1
         elif code == 0x80000008:
             assert u32(arg(2)) == 2
             r1, v1, r2, v2 = u32(arg(2) + 4), u32(arg(2) + 8), u32(arg(2) + 16), u32(arg(2) + 20)
+            if STORY in ("clusterblx", "clustercamerablx") and not Cluster.writes:
+                if STORY == "clustercamerablx":
+                    assert now_is("live", "covered") == (3, 1)
+                else:
+                    assert now_is("live", "pictureHeight") == (2, 480)
+                assert bytes(uc.mem_read(arg(2), arg(3))) == Cluster.request
+                buf = Cluster.buffers[v1]
+                Cluster.retired = not any(uc.mem_read(buf, sizes[buf]))
+            if Cluster.pause_flip and v1 in Cluster.buffers:
+                Cluster.pending = arg(2), bytes(uc.mem_read(arg(2), arg(3))), v1
+                Cluster.paused = True
+                return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             if Cluster.restore_failures and (v1, v2) == Cluster.CARS:
                 Cluster.restore_failures -= 1
             else:
@@ -479,7 +532,12 @@ def on_call(_uc, at, _size, _):
         addr, out, sz = arg(0), arg(1), arg(2)
         for base_a, blk_n in sizes.items():
             if base_a <= addr < base_a + blk_n:
-                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, 0x04, 0x20000)
+                protect = 0x04
+                if addr in Cluster.buffers.values():
+                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
+                    if addr in Cluster.nocache:
+                        protect |= 0x200
+                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, 0x20000)
                 r = sz
                 break
     elif n == "ReadFile":
@@ -592,7 +650,19 @@ def on_call(_uc, at, _size, _):
     elif n == "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ":
         r = Cluster.surfaces[arg(0)]
     elif n == "NGFX_CreatePixmapSurface":
-        buf = alloc(arg(0) * arg(1) * 4)
+        size = arg(0) * arg(1) * 4
+        if Cluster.patterned or STORY == "clustershortmap":
+            base_a = alloc(size + 48)
+            buf = (base_a + 31) & ~15
+            if STORY == "clusterstaged" and not Cluster.buffers:
+                buf += 4
+            if STORY in ("clusterstaged", "clustermixed") and Cluster.buffers:
+                Cluster.nocache.add(buf)
+            Cluster.allocations[buf] = base_a
+            uc.mem_write(buf - 8, b"\xA5" * 8)
+            uc.mem_write(buf + size, b"\xA5" * 8)
+        else:
+            buf = alloc(size)
         phys_a = Cluster.next_phys
         Cluster.next_phys += 0x200000
         s = alloc(16)
@@ -605,6 +675,7 @@ def on_call(_uc, at, _size, _):
         Cluster.reserved.remove(s)
         phys_a = Cluster.surfaces.pop(s)
         buf = Cluster.buffers.pop(phys_a)
+        buf = Cluster.allocations.pop(buf, buf)
         spare.setdefault(sizes.pop(buf), []).append(buf)
         spare.setdefault(sizes.pop(s), []).append(s)
         r = 1
@@ -650,6 +721,9 @@ def on_call(_uc, at, _size, _):
             Car.poll_reads.append(now)
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
             Car.put(0xD03AC, Car.INPUT + 0x400)
+        if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
+            assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
+            Car.touch_reads.append(a)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -715,6 +789,8 @@ def on_call(_uc, at, _size, _):
         dec.free_out = []
         dec.buffers = {0: [], 1: []}
         dec.ports = {0: [0x60, 0, 0, 0, 4, 2, 0x80000] + [0] * 17, 1: [0x60, 0, 1, 1, 6, 4, 1 << 20] + [0] * 17}
+        if STORY == "settingsminimum":
+            dec.ports[1][5] = dec.ports[1][4]
         for off, f in ((0x14, "omx.command"), (0x18, "omx.get"), (0x1C, "omx.set"), (0x38, "omx.allocate"), (0x3C, "omx.free"), (0x40, "omx.empty"), (0x44, "omx.fill")):
             w32(c + off, stub(f))
         w32(arg(0), c)
@@ -757,10 +833,17 @@ def on_call(_uc, at, _size, _):
         if not r:
             dec.free_out.append(b)
     elif n == "omx.empty":
+        if STORY == "guardspslimit":
+            dec.submitted_at.append(now)
         b = arg(1)
-        assert dec.state == 3
-        dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
-        assert u32(b + 0x40) == 0x10
+        assert dec.state == 3 and b in dec.buffers[0] and all(x != b for _, x in dec.inputs)
+        assert not any(lock and lock[0] is current for lock in locks.values())
+        if dec.submit:
+            r = dec.submit(b)
+        else:
+            assert u32(b + 0x40) == 0x10
+        if not r:
+            dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
     elif n == "?fromWCharArray@QString@@SA?AV1@PBGH@Z":
         t = wstr(arg(1), arg(2))
         a = alloc(2 * len(t) + 2)
@@ -890,6 +973,8 @@ def on_call(_uc, at, _size, _):
         if track_textures:
             assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
+        if STORY in ("settingsframes", "settingsclose") and arg(6) == 0x1909:
+            drawn["sample"] = uc.mem_read(arg(8), 1)[0]
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays" and STORY == "glvertices" and arg(0) == 4:
@@ -913,6 +998,8 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
+            if STORY == "settingsclose":
+                drawn.setdefault("samples", []).append(drawn.get("sample"))
             if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
@@ -935,6 +1022,7 @@ def settings(w, h):
 class Car:
     poll_reads = []
     poll_worker, worker_waits = None, []
+    touch_reads = []
     blocked_write = None
     blocked_read, failed_reads = None, 0
     on_read = None
@@ -1094,7 +1182,7 @@ class Car:
             if not c.stream:
                 return
             if STORY in ("readstill", "readstatus", "readclientrace", "readthreadrace",
-                          "readsettingsrace", "readtoldrace", "readownerrace") and sent[0] >= 10:
+                          "readsettingsrace", "readtoldrace", "readownerrace", "readnewclient", "readlateclient") and sent[0] >= 10:
                 return
             if STORY == "camerastill" and len(c.asked_phone) > 1 and sent[0]:
                 return
@@ -1133,7 +1221,40 @@ class Car:
                                 c.sent.append(b"\0\0\0\1" + pad_u)
                                 c.sent_at.append(now)
                 before_put = u32(c.DATA + 4)
-                wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))
+                if key and STORY in ("guardaud", "guardstock", "guardzero", "guardoversize", "guardedge"):
+                    units.insert(0, b"\x09\xf0")
+                if key and STORY in ("guardnulshort", "guardnulsparse"):
+                    units.insert(0, b"\x09\xf0")
+                    units[-1] = units[-1][:190 if STORY == "guardnulshort" else 300]
+                    units.append(b"\0")
+                if key and STORY in ("guardlimit", "guardoverlimit", "guardspslimit", "guardbadlimit"):
+                    if STORY in ("guardlimit", "guardoverlimit"):
+                        units.insert(0, b"\x09\xf0")
+                    units.extend([b"\x0c\x80"] * (8 if STORY == "guardlimit" else 9))
+                    if STORY == "guardbadlimit":
+                        units[-2] = b"\0"
+                if key and STORY in ("guardzero", "guardoversize", "guardedge"):
+                    filler = 252 - sum(4 + len(u) for u in units[:-1]) - 4
+                    units.insert(-1, b"\x0c" + b"\xff" * (filler - 2) + b"\x80")
+                if key and STORY in ("guard362", "guard363", "guard364", "guard368", "guardtail", "guardtailwrap"):
+                    tail = b"\0\0\0\1\x0a" if STORY in ("guardtail", "guardtailwrap") else b""
+                    size = 363 if tail else int(STORY[-3:])
+                    units[0] = b"\x67" + units[0][1:]
+                    units[-1] = units[-1][:size - 9 - sum(map(len, units[:-1]))]
+                    payload = b"".join(b"\0\0\1" + u for u in units) + tail
+                elif STORY in ("guardannex", "guardbadannex", "guardbadshort"):
+                    if key and STORY != "guardannex":
+                        size = 190 if STORY == "guardbadshort" else 300
+                        units[-1] = b"\xa5" + units[-1][1:size]
+                    payload = b"".join(b"\0\0\0\1" + u for u in units)
+                else:
+                    payload = b"".join(struct.pack(">I", len(u)) + u for u in units)
+                if key and STORY in ("guardzero", "guardoversize"):
+                    size = 0 if STORY == "guardzero" else len(payload) - 256 + 1
+                    payload = payload[:252] + struct.pack(">I", size) + payload[256:]
+                if key and STORY == "guardshort":
+                    payload = struct.pack(">I", len(units[0]) + 1) + units[0]
+                wait = c.write(struct.pack("<Q", 0), payload)
                 if not wait:
                     if key and Decoder.delay and u32(c.DATA + 4) < before_put:
                         c.wrapped_key = True
@@ -1268,6 +1389,8 @@ def decode(d_):
     if len(d_.inputs) < len(d_.burst):
         return
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
+        if STORY == "settingscapacity" and len(d_.free_out) < d_.ports[1][5]:
+            return
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
@@ -1286,6 +1409,11 @@ def decode(d_):
         if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
+        if STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx"):
+            pixels = p[14] * p[15]
+            uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
+            if STORY == "clusterstatic":
+                d_.deaf = True
         filled, offset = p[14] * p[15] * 3 // 2, 0
         if d_.burst:
             value, filled, offset = d_.burst.pop(0)
@@ -1293,6 +1421,14 @@ def decode(d_):
                 uc.mem_write(u32(out + 8) + offset, bytes([value]) * 8)
             d_.deaf = not d_.burst
         w32(out + 0x10, filled, offset)
+        if Cluster.patterned:
+            pitch, rows = p[14:16]
+            padding = bytes(pitch - 748)
+            luma = b"".join(row + padding for row in Cluster.luma)
+            chroma = b"".join(row + padding for row in Cluster.chroma)
+            repeats = rows // len(Cluster.luma)
+            uc.mem_write(u32(out + 8), luma * repeats + chroma * repeats)
+            d_.deaf = True
         w32(out + 0x40, 0x10)
         d_.made += 1
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
@@ -2596,6 +2732,152 @@ def starttimeout():
 bufferfail = handlefail = deinitfail = starttimeout
 
 
+def interrupt_input(resize):
+    if resize:
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    else:
+        press(2, 0)
+
+
+def inputstop():
+    connected()
+    live()
+    advance(600)
+    comp, calls = Decoder.comp, []
+    retry = STORY.startswith("retry")
+    resize = STORY.endswith("resize")
+    stuck = STORY == "inputstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            assert u32(b + 0x40) == 0x10
+            return 0
+        calls.append((b, current))
+        if stuck:
+            return 0x80001011
+        assert u32(b + 0x40) == 0
+        return 0x80001011 if retry and len(calls) > 1 else 0
+
+    Decoder.submit = inject
+    if stuck:
+        advance(600)
+        check("a busy component still receives 500 retries before the next input",
+              len(calls) > 501 and len(set(b for b, _ in calls[:501])) == 1
+              and calls[501][0] != calls[0][0] and not Decoder.freed)
+        return
+    assert not Decoder.inputs
+    for b in Decoder.buffers[0]:
+        w32(b + 12, 32)
+    Decoder.ready = now + 2500
+    advance(50)
+    worker = calls[0][1]
+    check("a split frame stalls with distinct buffers owned by OMX",
+          len(Decoder.inputs) == (1 if retry else 4) and
+          (len(calls) > 10 if retry else len(calls) == 4 and worker.on))
+    attempts = len(calls)
+    worker.wake = now + (30 if retry else 500)
+    interrupt_input(resize)
+    advance(60)
+    check("the old component closes promptly without further submissions",
+          Decoder.freed == 1 and len(calls) == attempts, (Decoder.freed, attempts, len(calls)))
+    Decoder.ready = now
+    advance(600)
+    if resize:
+        check("replacement playback resumes", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480), props)
+    else:
+        check("cancellation releases the pool without a decoder error", not Decoder.buffers[0] and props["live"] == 0, props)
+
+
+inputresize = retrystop = retryresize = inputstuck = inputstop
+
+
+def submitstop():
+    connected()
+    live()
+    advance(600)
+    comp, attempts, generation_candidates = Decoder.comp, [], set()
+    assert not Decoder.inputs
+    Decoder.ready = NEVER
+    resize = STORY == "submitresize"
+    stuck = STORY == "submitstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            return 0
+        attempts.append((current, b))
+        if len(attempts) == 1:
+            return 0
+        if generation_candidates:
+            pause("inside submission", NEVER)
+            if resize:
+                return 0
+        return 0x80001011
+
+    Decoder.submit = inject
+    advance(50)
+    worker = attempts[0][0]
+    assert len(attempts) > 3 and len(Decoder.inputs) == 1
+    prior = len(attempts)
+    Decoder.preempt = worker
+
+    def observe(_uc, _access, addr, size, _value, _):
+        if current is Decoder.preempt and size == 4 and u32(addr) == 1:
+            generation_candidates.add(addr)
+
+    image_size = struct.unpack_from("<I", exe, opt + 56)[0]
+    hook = uc.hook_add(UC_HOOK_MEM_READ, observe, begin=base, end=base + image_size - 1)
+    uc.ctl_flush_tb()
+    advance(2)
+    uc.hook_del(hook)
+    check("retry pauses after checking the stream",
+          Decoder.preempt is None and worker.wake == NEVER and generation_candidates)
+    interrupt_input(resize)
+    advance(30)
+    worker.wake = now
+    advance(1)
+    check("the reserved attempt enters OMX before the generation advances",
+          len(attempts) == prior + 1 and attempts[-1] == attempts[1] and worker.wake == NEVER
+          and not any(u32(addr) == 2 for addr in generation_candidates))
+    if resize:
+        notifications, draws = Decoder.notifications, drawn["n"]
+        old_inputs, outputs = len(Decoder.inputs), len(Decoder.free_out)
+        check("resize waits for a new picture", now_is("live", "pictureHeight") == (1, 0), props)
+    Decoder.ready = now
+    advance(20)
+    check("callbacks run while submission is blocked",
+          not Decoder.inputs and not pending and not Decoder.freed and worker.wake == NEVER)
+    if resize:
+        advance(60)
+        check("old output stays out of the refill queue during resize",
+              old_inputs and len(Decoder.free_out) == outputs - old_inputs and worker.wake == NEVER and not Decoder.freed)
+        check("old output cannot publish or activate the replacement stream",
+              Decoder.notifications == notifications and drawn["n"] == draws
+              and now_is("live", "pictureHeight") == (1, 0), props)
+    if stuck:
+        advance(9000)
+        check("a hung submission times out without freeing the component",
+              now_is("live", "requested", "stopping") == (-6, 0, 0) and not Decoder.freed, props)
+        host_quit()
+        advance(2000)
+        check("shutdown reports the timeout", exit_state.get("rc") == 1 and not exit_state["freed"], exit_state)
+        return
+    worker.wake = now
+    advance(60)
+    check("publication follows the call and prevents another retry",
+          any(u32(addr) == 2 for addr in generation_candidates)
+          and len(attempts) == prior + 1 and Decoder.freed == 1)
+    advance(600)
+    if resize:
+        check("the new stream plays", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480)
+              and Decoder.notifications > notifications and drawn["n"] > draws and drawn[0x1909][:2] == (748, 480), props)
+    else:
+        check("stop finishes normally", props["live"] == 0 and not Decoder.buffers[0], props)
+
+
+submitresize = submitstuck = submitstop
+
+
 def slowcopy():
     connected()
     live()
@@ -3087,20 +3369,27 @@ def readidle():
     live()
     advance(2000)
     covered = STORY == "readcovered"
+    finish = {"readfinish": Car.SCREEN + 0x1C, "readfinishgeometry": Car.TOLD + 0x10,
+              "readfinishverify": Car.TOLD + 0x18}
     if covered:
         Car.said(0)
     else:
         def miss_finish(address):
             if address == 0xD038C:
                 Car.on_read = None
-                Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+                Car.blocked_read, Car.failed_reads = finish[STORY], 1
 
-        if STORY == "readfinish":
+        if STORY in finish:
             Car.on_read = miss_finish
         press(2, 0)
     advance(1500)
-    if STORY == "readfinish":
-        check("a missed owner read during finish still restores both sizes",
+    if STORY == "readfinishverify":
+        check("a missed verification read after writing the size cannot be retried",
+              not Car.on_read and not Car.failed_reads and now_is("car", "live", "requested", "canRestart") == (-1, -6, 0, 1)
+              and Car.says == [3, 6], props)
+        return
+    if STORY in finish:
+        check("a missed observation during finish still restores both sizes",
               not Car.on_read and not Car.failed_reads and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
               and now_is("car", "live", "requested", "canRestart") == (2, 0, 0, 0) and Car.says == [3, 6], props)
         return
@@ -3114,7 +3403,7 @@ def readidle():
               and not props["pictureHeight"] and (not covered or props["covered"]), props)
 
 
-readcovered = readfinish = readidle
+readcovered = readfinish = readfinishgeometry = readfinishverify = readidle
 
 
 def readclientrace():
@@ -3152,6 +3441,162 @@ def readclientrace():
 
 
 readthreadrace = readsettingsrace = readtoldrace = readownerrace = readclientrace
+
+
+def readnewclient():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    client = Car.CLIENT + 0x400
+    late = STORY == "readlateclient"
+    guards = 0
+
+    def replace(address):
+        nonlocal guards
+        if late:
+            if address != 0xC2ADC or Car.failed_reads:
+                return
+            guards += 1
+            if guards != 4:
+                return
+        elif address != 0xD038C:
+            return
+        Car.on_read = None
+        Car.put(0xD038C, client)
+        Car.mem[client:client + 0x200] = Car.mem[Car.CLIENT:Car.CLIENT + 0x200]
+        Car.put(client + 0x3C, client + 0x100)
+        Car.put(client + 0x160, *Car.UNIT)
+        if not late:
+            Car.blocked_read, Car.failed_reads = client + 0x160, 1
+
+    if late:
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    Car.on_read = replace
+    advance(1000)
+    check("neither client receives writes or the previous static picture after replacement",
+          not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and len(Car.written) == before
+          and Car.says == [3] and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+
+
+readlateclient = readnewclient
+
+
+def readinputenable():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    enable = Car.INPUT + 0x38
+    status = 0xC2ADC
+    reads = 0
+    target = {"readthreadsize": 4, "readstatusenable": 5, "readinputplace": 6, "readthreadplace": 7}.get(STORY, 8)
+
+    def intercept(address):
+        nonlocal reads
+        if address != status:
+            return
+        reads += 1
+        if reads != target:
+            return
+        Car.on_read = None
+        if STORY == "readstatusenable":
+            Car.blocked_read, Car.failed_reads = status, 1
+        elif STORY == "readownerenable":
+            Car.put(Car.SCREEN + 0x1C, 0)
+        elif STORY in ("readinputenable", "readinputplace"):
+            replacement = Car.INPUT + 0x400
+            Car.mem[replacement:replacement + 0x40] = Car.mem[Car.INPUT:Car.INPUT + 0x40]
+            Car.put(0xD03AC, replacement)
+        else:
+            Car.put(Car.INPUT + 8, Car.THREAD + 0x400)
+
+    Car.put(enable, 0)
+    if STORY == "readthreadsize":
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+    if STORY == "readthreadplace":
+        Car.put(Car.THREAD + 0xF0, 10, 424, 748, 480)
+    if STORY not in ("readenable", "readstatusenable"):
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    if STORY not in ("readenable", "readrecoverenable"):
+        Car.on_read = intercept
+    advance(1000)
+    check("touch enable exercise consumed the configured observations", not Car.on_read and not Car.failed_reads)
+    if STORY in ("readenable", "readrecoverenable", "readstatusenable"):
+        check("the same input is enabled exactly once without interrupting playback",
+              Car.get(enable) == 1 and Car.written[before:] == [(enable, 4)] and Car.says == [3]
+              and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856), props)
+    else:
+        check("late identity or owner changes block all writes and display release",
+              Car.get(enable) == 0 and len(Car.written) == before and Car.says == [3]
+              and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), (props, Car.written[before:]))
+
+
+readthreadenable = readstatusenable = readenable = readrecoverenable = readinputenable
+readthreadsize = readthreadplace = readinputplace = readownerenable = readinputenable
+
+
+def readcamerarace():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    owner = Car.SCREEN + 0x1C
+    status = 0xC2ADC
+    trigger, count, view = {
+        "readcamerarace": (owner, 3, 0), "readcamerasize": (owner, 4, 0), "readcameratouch": (owner, 5, 0),
+        "readcamerasizeguard": (status, 3, 0), "readcamerasyncguard": (status, 5, 0), "readcameratouchguard": (status, 6, 0),
+        "readcameraenable": (status, 8, 0),
+        "readcallrace": (owner, 3, 1), "readcalltouch": (owner, 5, 1),
+        "readpopuprace": (owner, 3, 5), "readpopupsize": (owner, 4, 5), "readpopuptouch": (owner, 5, 5),
+    }[STORY]
+    reads = 0
+
+    def cover(address):
+        nonlocal reads
+        if address == trigger:
+            reads += 1
+            if reads == count:
+                Car.on_read = None
+                Car.said(view)
+
+    Car.blocked_read, Car.failed_reads = owner, 1
+    if STORY == "readcameraenable":
+        Car.put(Car.INPUT + 0x38, 0)
+    Car.on_read = cover
+    advance(1000)
+    check("a system view arriving during confirmation keeps the request covered",
+          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
+          and now_is("car", "live", "requested", "covered", "pictureHeight") == (2, 3, 1, 1, 0), props)
+    if view == 1:
+        return
+    frames = drawn["n"]
+    if view == 0:
+        place(2)
+        advance(600)
+        check("hiding during camera cover retains the request without drawing or claiming the display",
+              now_is("live", "requested", "covered") == (3, 1, 1) and not requests and drawn["n"] == frames
+              and len(Car.written) == before, props)
+        Car.car_takes(0)
+    Car.menu(3)
+    if view == 0:
+        check("camera clear requests exactly one full-screen grant",
+              until(lambda: requests, 1800) and len(requests) == 1 and props["requested"]
+              and Car.says == [3] and len(Car.written) == before, props)
+        place(4)
+    check("fresh frames resume the covered session without a restart",
+          until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and not Decoder.freed
+          and Car.says == [3] and len(requests) == int(view == 0), props)
+    press(2, 0)
+    advance(1500)
+    check("stop after cover restores both geometries", now_is("car", "live", "requested") == (2, 0, 0)
+          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
+
+
+readcallrace = readcalltouch = readcamerasize = readcameratouch = readcamerarace
+readcamerasizeguard = readcamerasyncguard = readcameratouchguard = readcameraenable = readcamerarace
+readpopuprace = readpopupsize = readpopuptouch = readcamerarace
 
 
 def readresize():
@@ -3392,6 +3837,69 @@ def cluster8():
     check("clearing unavailable state returns toggle to OFF", props.get("cluster") == 0, props)
 
 
+def clusterscale():
+    if STORY == "clusterscale":
+        test = Path(UNIT) / "test_lookup.exe"
+        source = Path(__file__).with_name("test_lookup.c")
+        subprocess.run([sys.executable, "-m", "ziglang", "cc", source, "-o", test], check=True)
+        subprocess.run([test], check=True)
+    Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
+    Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
+    height = 480 if STORY == "clusterscalestock" else 856
+    connected(first_size=height == 856)
+    live((10, 244 if height == 480 else 56, 748, height))
+    check("the patterned frame reaches the mirror", until(lambda: Cluster.regs[0x1B6] in Cluster.buffers, 1500))
+
+    def pixel(x, y, width):
+        left = (748 - width) // 2
+        value = (Cluster.luma[y][left + x * width // 640] - 16) * 149 // 2
+        pair = left + 2 * ((x // 2) * width // 640)
+        u, v = (c - 128 for c in Cluster.chroma[y // 2][pair:pair + 2])
+        channels = (129 * u, -25 * u - 52 * v, 102 * v)
+        return bytes(max(0, min(255, (value + delta + 32) >> 6)) for delta in channels) + b"\xff"
+
+    for mode in (0, 1, 2, 3, 0):
+        width, rows = ((748, 560), (704, 528), (640, 480), (748, 620))[mode]
+        rows = min(rows, height)
+        lines = [b"".join(pixel(x, y, width) for x in range(640)) for y in range(len(Cluster.luma))]
+        press(5, mode)
+        for trim in (0, 32, 140):
+            press(7, trim)
+            advance(100)
+            top = max(0, height - rows - trim)
+            expected = b"".join(lines[(top + r * rows // 480) % len(lines)] for r in range(480))
+            buf = Cluster.buffers[Cluster.regs[0x1B6]]
+            check("mirror pixels match nearest-neighbor NV12 for mode %d trim %d" % (mode, trim),
+                  uc.mem_read(buf, len(expected)) == expected)
+            check("mirror stores stay within the mapped image",
+                  uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
+    direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
+    flips = Counter(first for first, _ in Cluster.writes)
+    check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
+          set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
+    total = 0
+    for i, phys in enumerate(Cluster.buffers):
+        eligible = direct and (STORY != "clustermixed" or i == 0)
+        expected = 0 if eligible else 480 * flips[phys]
+        total += expected
+        copies = Cluster.row_copies[phys]
+        check("surface %d has %d BGRA row copies across %d flips" % (i, copies, flips[phys]),
+              copies == expected, (copies, expected))
+    check("total BGRA row copies match the selected paths", sum(Cluster.row_copies.values()) == total,
+          (Cluster.row_copies, total))
+
+
+clusterscalestock = clusterstaged = clustermixed = clusterscale
+
+
+def clustershortmap():
+    connected()
+    live()
+    check("a mapping one byte short is released before rendering",
+          until(lambda: props.get("cluster") == -1, 1500) and Cluster.next_phys > 0x82000000
+          and not Cluster.reserved and not Cluster.writes and not Cluster.row_copies, props)
+
+
 def clusterunknown():
     Cluster.kind = 0
     connected()
@@ -3432,6 +3940,164 @@ def clusterheld():
     advance(1500)
     check("Home cleanly closes driver display mirror",
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved)
+
+
+def clusterfresh():
+    Cluster.kind = 0
+    connected()
+    live()
+    check("detection starts before the first flip", until(lambda: bool(cluster_kind_reads), 1000))
+    if STORY == "clusterresize":
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        check("the new picture is active during detection",
+              until(lambda: now_is("live", "pictureHeight") == (2, 480), 1000), props)
+    advance(1800)
+    Decoder.deaf = True
+    advance(100)
+    check("no flip before positive detection", not Cluster.opened_dtd and not Cluster.writes)
+    check("the expected frames reached the decoder",
+          Decoder.made == 1 if STORY == "clusterstatic" else Decoder.made > 90, Decoder.made)
+    Cluster.kind = 2
+    check("an additional frame is unnecessary after detection", until(lambda: bool(Cluster.writes), 500))
+    pixel = u32(Cluster.buffers[Cluster.writes[0][0]])
+    gray = (Decoder.made * 149 + 64) >> 7
+    check("the first flip shows the latest decoded image",
+          pixel == 0xFF000000 + gray * 0x010101, (hex(pixel), gray, Decoder.made))
+
+
+clusterstatic = clusterresize = clusterfresh
+
+
+def clusterblx():
+    def before_call(_uc, at, size, reg):
+        if Cluster.paused or arg(1) != 0x80000008 or uc.reg_read(reg) & ~1 != by_name.get("DeviceIoControl"):
+            return
+        phys = u32(arg(2) + 8)
+        if phys not in Cluster.buffers:
+            return
+        assert props["pictureHeight"] == 856 and u32(Cluster.buffers[phys])
+        Cluster.request = bytes(uc.mem_read(arg(2), arg(3)))
+        Cluster.paused = True
+        if STORY == "clustercamerablx":
+            Car.menu(0)
+            return pause("Retry", now + 200)
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        pause("Retry", NEVER, on=lambda: now_is("live", "pictureHeight") == (2, 480))
+
+    image = uc.mem_read(base, struct.unpack_from("<I", exe, opt + 56)[0])
+    for i, (op,) in enumerate(struct.iter_unpack("<H", image)):
+        if op & 0xFF87 == 0x4780:
+            reg = (op >> 3) & 15
+            if reg <= 12:
+                at = base + 2 * i
+                uc.hook_add(UC_HOOK_CODE, before_call, UC_ARM_REG_R0 + reg, begin=at, end=at)
+    Cluster.kind = 0
+    connected()
+    live()
+    check("discovery starts before the first write", until(lambda: cluster_kind_reads, 1000))
+    advance(250)
+    Cluster.kind = 2
+    if STORY == "clustercamerablx":
+        check("the camera takes over promptly during preemption at the write instruction",
+              until(lambda: Cluster.paused, 500) and until(lambda: now_is("live", "covered") == (3, 1), 100)
+              and not Cluster.writes and not Decoder.freed, props)
+        check("the delayed call completes during camera takeover",
+              until(lambda: Cluster.writes, 500) and not Decoder.freed, props)
+    else:
+        check("the center resizes during preemption at the write instruction",
+              until(lambda: Cluster.writes, 1000) and Cluster.paused and Decoder.freed == 1, props)
+    check("the late call cannot display the retired frame", Cluster.retired)
+    check("the obsolete plane is immediately restored", Cluster.writes[1:] == [Cluster.CARS], Cluster.writes)
+    if STORY == "clustercamerablx":
+        check("the camera keeps the display after restoration",
+              until(lambda: not Cluster.reserved, 500) and len(Cluster.writes) == 2 and not Decoder.freed, props)
+        Car.menu(3)
+    check("the mirror resumes on the current generation",
+          until(lambda: len(Cluster.writes) > 2 and Cluster.writes[-1][0] in Cluster.buffers, 1000))
+
+
+clustercamerablx = clusterblx
+
+
+def clustercommit():
+    Cluster.kind = 0
+    connected()
+    live()
+    check("discovery starts before the first write", until(lambda: cluster_kind_reads, 1000))
+    Cluster.pause_flip = True
+    Cluster.kind = 2
+    check("the first flip is pending", until(lambda: Cluster.paused, 500) and not Cluster.writes)
+    if STORY == "clustercovercommit":
+        Car.menu(5)
+        check("a popup covers the converted frame", until(lambda: now_is("live", "covered") == (3, 1), 500))
+        Car.menu(3)
+        check("the same decoder resumes before register validation finishes",
+              until(lambda: now_is("live", "covered") == (2, 0), 500) and not Decoder.freed)
+        Cluster.pause_flip = False
+        advance(1)
+        check("the pre-popup frame is rejected", not Cluster.writes, Cluster.writes)
+        check("the mirror presents a new frame", until(lambda: Cluster.writes, 1000))
+        return
+    if STORY == "clusterprecommit":
+        for height in (480, 856):
+            units = settings(748, height) + [b"\x25" + bytes(200)]
+            Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+            check("the center changes size during register validation",
+                  until(lambda: now_is("live", "pictureHeight") == (2, height), 1000), props)
+        Cluster.pause_flip = False
+        advance(1)
+        check("matching dimensions cannot authorize an old generation", Decoder.freed == 2 and not Cluster.writes)
+        check("a fresh frame replaces the rejected submission", until(lambda: Cluster.writes, 1000))
+        return
+    if STORY == "clustercommitstop":
+        place(3)
+        advance(300)
+        check("Home releases the decoder while the driver is stalled",
+              Decoder.freed == 1 and now_is("requested", "stopping", "live") == (0, 0, 0)
+              and picture_size() == Car.UNIT and not Cluster.writes, props)
+        advance(8500)
+        check("the stalled mirror does not trigger a decoder restore failure",
+              now_is("live", "car") == (0, 2) and not Cluster.writes, props)
+    else:
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(60)
+        check("the session processes the transition while the write is pending", props["live"] == 1, props)
+        check("a short write keeps its generation until submission",
+              Decoder.freed == 0 and Decoder.ports[1][13] == 864 and not Cluster.writes, (Decoder.freed, props))
+        if STORY != "clustercommit":
+            advance(175)
+            check("the center display resizes independently of a stalled write",
+                  now_is("requested", "live", "pictureHeight") == (1, 2, 480)
+                  and Decoder.freed == 1 and not Cluster.writes, props)
+    if STORY != "clustercommit":
+        addr, request, phys = Cluster.pending
+        buf = Cluster.buffers[phys]
+        check("the stalled request stays intact while its private surface is cleared",
+              bytes(uc.mem_read(addr, len(request))) == request and not any(uc.mem_read(buf, sizes[buf])))
+    if STORY == "clustercommitstuck":
+        host_quit()
+        check("shutdown reports the stuck driver and releases both decoder generations",
+              until(lambda: gui not in threads, 6000) and exit_state.get("rc") == 1
+              and exit_state.get("freed") == 2, exit_state)
+        return
+    Cluster.pause_flip = False
+    advance(1)
+    check("the obsolete write is immediately followed by a restore",
+          len(Cluster.writes) == 2 and Cluster.writes[0] != Cluster.CARS and Cluster.writes[1] == Cluster.CARS,
+          Cluster.writes)
+    if STORY == "clustercommitstop":
+        check("the display is released and Home stays healthy",
+              until(lambda: not Cluster.reserved, 500) and now_is("live", "car") == (0, 2), props)
+    else:
+        check("the new generation takes over after the flip",
+              until(lambda: now_is("live", "pictureHeight") == (2, 480) and Decoder.freed == 1
+                    and len(Cluster.writes) > 2 and Cluster.writes[-1] != Cluster.CARS, 1000), props)
+
+
+clustercovercommit = clusterprecommit = clustercommitstop = clustercommitstuck = clustercommitlate = clustercommit
 
 
 def clustercamerastart():
@@ -3897,6 +4563,212 @@ def touchorder():
     check("closing Settings cancels the pending press", not Car.fingers and not Car.touches, Car.fingers)
 
 
+def touchhistory():
+    global now
+    connected()
+    live()
+    advance(300)
+    header = Car.THREAD + 0x108
+    start, limit = Car.LIST, Car.LIST + 2000
+    Car.blocked_read, Car.failed_reads = 0xD0390, 1
+    check("a transient session read failure retries the same tap once", tap() and Car.fingers == [1],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(800)
+    Car.touch(7, (300, 400), (340, 400), (350, 400))
+    advance(25)
+    now += 65536 - 175
+    press(8, 0)
+    advance(500)
+    check("Settings swipe stays queued across a full timestamp cycle",
+          Car.get(header + 4) == start + 73 * 20 and not Car.fingers and not Car.touches, Car.fingers)
+    check("a new tap still arrives after the rollover", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    for step, told in ((1, True), (2, False)):
+        press(8, 1)
+        Car.touch(6, *[(300 + step * i, 500) for i in range(90)])
+        advance(645)
+        Car.touch(8, *[(490, 430)] * 4)
+        advance(7)
+        press(8, 0)
+        advance(25)
+        if told:
+            press(3, 1)
+        advance(500)
+        check(f"interleaved Settings drag stays suppressed with told={told}",
+              not Car.fingers and not Car.touches, Car.fingers)
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, 1)
+        advance(500)
+        check("the same finger can tap again after release", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    Car.touch(6, (300, 400), (300, 400), (300, 400))
+    advance(5)
+    Car.touch(8, (500, 400), (500, 400))
+    advance(16)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("an intact interleaved tap arrives from its first down", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    def held_settings_contact():
+        press(8, 1)
+        Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+        Car.put(header + 4, start + 20)
+        Car.touch(8, *[(500 + i, 500) for i in range(70)])
+        advance(800)
+        press(8, 0)
+        advance(30)
+
+    for reconnect in (False, True):
+        held_settings_contact()
+        if reconnect:
+            check("another tap drains the queue before unplug", tap() and Car.fingers == [1])
+            session, device = Car.get(0xD0390), Car.get(0xD03AC)
+            Car.unplug()
+            advance(1200)
+            check("unplug ends the old phone connection", props["car"] == 1 and props["live"] != 2, props)
+            Car.connect()
+            live()
+            advance(300)
+            check("the new connection reuses both session value and input",
+                  (Car.get(0xD0390), Car.get(0xD03AC)) == (session, device))
+        else:
+            Car.blocked_read, Car.failed_reads = 0xD0390, 1
+            Car.touch(1, (300, 400), (300, 400))
+            advance(1)
+            press(3, (291 << 16) | 344)
+            advance(2)
+            check("the exact tap is waiting for its dispatch retry", not Car.failed_reads and not Car.fingers)
+            Car.touch(6, (300, 400))
+            advance(500)
+            check("retry forwards only the independent tap", Car.fingers == [1] and
+                  Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"fresh tap after {'reconnect' if reconnect else 'release during retry'}",
+              Car.fingers == [6] and Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for told, drain in ((False, False), (True, False), (False, True)):
+        held_settings_contact()
+        if drain:
+            check("another finger can drain the history while Settings contact remains down",
+                  tap() and Car.fingers == [1] and Car.get(header + 4) == start, Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
+        Car.touch(6, (300, 400), (340, 400), (350, 400))
+        advance(3)
+        if told:
+            press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"an evicted Settings down blocks the swipe suffix with told={told}, drain={drain}",
+              not Car.fingers and not Car.touches, (Car.fingers, Car.touches))
+        if drain:
+            check("an independent tap drains the queued release", tap() and Car.fingers == [1], Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check("a release ends suppression after the down leaves the window", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    press(8, 1)
+    Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+    Car.put(header + 4, start + 20)
+    advance(50)
+    press(8, 0)
+    advance(30)
+    check("a tap drains a still-held Settings down inside the window", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+    session = Car.get(0xD0390)
+    Car.put(0xD0390, 3 if session == 4 else 4)
+    advance(500)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(3)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("a replacement session can reuse a finger without its old release", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+    Car.put(0xD0390, session)
+    advance(500)
+
+    for count in (62, 64, 70):
+        if count == 70:
+            now += 65536 - (int(now) & 0xffff) - 850
+        press(8, 1)
+        Car.touch(6, *[(300 + i, 500) for i in range(count)])
+        advance(1000)
+        press(8, 0)
+        advance(300)
+        check(f"{count} Settings samples stay queued without replay",
+              Car.get(header + 4) == start + count * 20 and not Car.fingers and not Car.touches)
+        check(f"both taps arrive after {count} Settings samples",
+              tap() and tap(640, 350) and Car.fingers == [1, 1], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for i in range(70):
+        Car.put(start + i * 20, 7, int(now) & 0xffff, int(i < 69), 300 + i, 400)
+    Car.put(header + 4, start + 1400)
+    advance(25)
+    press(3, 1)
+    advance(500)
+    check("neither swipe fallback nor press forwards a truncated gesture", not Car.fingers and not Car.touches)
+    check("a complete gesture after the truncated one still works", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(650)
+    press(8, 0)
+    advance(20)
+    press(3, 1)
+    advance(500)
+    check("a gesture continuing across Settings close stays suppressed", not Car.fingers and not Car.touches)
+    check("the next complete tap is delivered", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    Car.touch_reads.clear()
+    for base, end, cap in ((start, start - 20, limit), (start, start + 41, limit),
+                           (start, start + 40, start + 20), (start, start + 40, limit - 1),
+                           (start + 1, start + 41, limit + 1), (0, start + 40, limit)):
+        Car.put(base or start, 8, int(now) & 0xffff, 1, 300, 400, 8, int(now) & 0xffff, 0, 300, 400)
+        Car.put(header, base, end, cap)
+        press(3, 1)
+        advance(500)
+        check("malformed history cannot dispatch a tap", not Car.fingers and not Car.touches, (base, end, cap))
+    check("invalid headers cause no history reads", not Car.touch_reads, Car.touch_reads)
+    Car.put(header, start, start, limit)
+    check("touch recovers after a valid header returns", tap())
+
+
 def swipes():
     connected()
     live()
@@ -4139,6 +5011,158 @@ def settings_modal():
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
 
 
+def settingsframes():
+    connected()
+    live()
+    advance(1300)
+    press(8, 1)
+    advance(100)
+    size = 748 * 856 * 3 // 2
+    signals, copied, flips = Decoder.notifications, Decoder.copied, len(Cluster.writes)
+    advance(1000)
+    shown = len(Cluster.writes) - flips
+    check("Settings copies only for the driver display without queuing center updates",
+          14 <= shown <= 16 and (shown - 1) * size <= Decoder.copied - copied <= (shown + 1) * size
+          and Decoder.notifications == signals, (shown, Decoder.copied - copied, Decoder.notifications - signals))
+    press(4, 0)
+    advance(150)
+    copied, made = Decoder.copied, Decoder.made
+    advance(3400)
+    check("hidden decode stays healthy without copies, GUI wakeups or a reconnect",
+          Decoder.made - made >= 200 and Decoder.copied == copied and Decoder.notifications == signals
+          and len(Decoder.free_out) == 5 and Car.says == [3] and props["live"] == 2,
+          (Decoder.made - made, Decoder.copied - copied, Decoder.notifications - signals, Car.says))
+    Decoder.burst = [(193, 768 * 864 * 3 // 2, 0)]
+    advance(25)
+    check("one final picture is pending", Decoder.deaf and len(Decoder.free_out) == 5)
+    press(8, 0)
+    advance(2)
+    check("closing between frames immediately uploads the final still and returns the output",
+          drawn.get("sample") == 193 and len(Decoder.free_out) == 6 and Decoder.copied == copied + size, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    Decoder.burst = [(165, 768 * 864 * 3 // 2, 0)]
+    signals = Decoder.notifications
+    advance(150)
+    check("an idle stream gives the last output back without a center wakeup",
+          len(Decoder.free_out) == 6 and Decoder.copied == copied + 2 * size
+          and drawn.get("sample") == 193 and Decoder.notifications == signals)
+    press(8, 0)
+    advance(2)
+    check("a parked frame remains available on close", drawn.get("sample") == 165, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    advance(50)
+    check("resize starts with a pending output", len(Decoder.free_out) == 5)
+    units = settings(748, 480) + [b"\x25" + bytes(200)]
+    Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    advance(350)
+    check("the new size activates under Settings and owns its own pending output",
+          Decoder.freed == 1 and now_is("live", "pictureHeight", "settingsOpen") == (2, 480, 1)
+          and len(Decoder.free_out) == 5, (props, Decoder.freed, len(Decoder.free_out)))
+    press(2, 0)
+    advance(600)
+    check("stop reclaims the pending output with its pool", Decoder.freed == 2 and not Decoder.buffers[1])
+
+
+def settingsclose():
+    connected()
+    live()
+    advance(1500)
+    press(4, 0)
+    advance(200)
+
+    def close_on_still(value, delay):
+        press(8, 1)
+        Decoder.deaf = False
+        Decoder.burst = [(value, 768 * 864 * 3 // 2, 0)]
+        advance(25)
+        assert Decoder.deaf and len(Decoder.free_out) == 5
+        Decoder.copy_delay = delay
+        drawn["samples"].clear()
+        press(8, 0)
+        advance(2)
+        emit("afterRendering()")
+        check("even a forced draw stays covered during the copy",
+              Decoder.copying and props["settingsOpen"] and not drawn["samples"], drawn["samples"])
+
+    close_on_still(193, 18)
+    advance(18)
+    check("first draw on close uses the final still",
+          not props["settingsOpen"] and drawn["samples"][:1] == [193] and len(Decoder.free_out) == 6,
+          drawn["samples"])
+    close_on_still(167, 30)
+    press(8, 1)
+    advance(50)
+    check("the previous close cannot uncover reopened Settings",
+          props["settingsOpen"] == 1 and not drawn["samples"])
+    press(8, 0)
+    check("a completed copy needs no wait", not props["settingsOpen"])
+    advance(2)
+    check("reopening preserves the still", drawn["samples"][:1] == [167])
+    close_on_still(156, 250)
+    advance(140)
+    check("a stalled capture cannot trap the user in Settings", Decoder.copying and not props["settingsOpen"])
+    advance(130)
+    check("a late copy still refreshes the picture", drawn["sample"] == 156)
+    close_on_still(143, 250)
+    Car.menu(0)
+    advance(300)
+    emit("afterRendering()")
+    check("camera takeover cancels the pending reveal",
+          now_is("covered", "settingsOpen") == (1, 0) and not drawn["samples"], drawn["samples"])
+
+
+def settingscapacity():
+    connected()
+    live()
+    press(4, 0)
+    advance(200)
+    rejected = []
+    limit = 1 if STORY == "settingscapacity" else 5
+
+    def reject(buf):
+        if len(rejected) < limit:
+            rejected.append(buf)
+            return 0x80001005
+        return 0
+
+    Decoder.refill = reject
+    advance(150)
+    assert len(Decoder.free_out) == 6 - limit
+    made = Decoder.made
+    advance(1000)
+    check("visible playback keeps up after hard refill failures", Decoder.made - made == 60)
+    press(8, 1)
+    if STORY == "settingscapacity":
+        advance(40)
+        check("one spare is still available for Settings", len(Decoder.free_out) == 4)
+        limit = 2
+        advance(25)
+        check("losing the spare returns the deferred buffer in the same cycle",
+              len(rejected) == 2 and len(Decoder.free_out) == 4)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(1000)
+    check("Settings maintains 60 fps without withholding any remaining outputs",
+          Decoder.made - made == 60 and len(Decoder.free_out) == 6 - limit
+          and Decoder.notifications == signals and Car.says == [3],
+          (Decoder.made - made, len(Decoder.free_out), Car.says))
+
+
+settingslast = settingscapacity
+
+
+def settingsminimum():
+    connected()
+    live()
+    press(4, 0)
+    press(8, 1)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(400)
+    check("Settings returns all outputs when the component has no spare capacity",
+          Decoder.made - made >= 22 and Decoder.notifications == signals and len(Decoder.free_out) == 6)
+
+
 def lateuiimport():
     start(initial_state=3, wait_ms=600)
     ui_lib, scr_list, scr_arr = 0x180000, 0x223000, 0x223100
@@ -4157,6 +5181,108 @@ def lateuiimport():
           now_is("car", "size", "requested") == (1, 2, 1) and
           picture_size() == Car.OURS and told() == Car.OURS[:4],
           (props, picture_size(), told()))
+
+
+def guardaud():
+    connected()
+    w32(Car.DATA + 4, Car.RING - 28, Car.RING - 28)
+    live()
+    advance(500)
+    n = len(Decoder.given)
+    check("full-height video with a wrapped SPS bypasses the native reader and reaches OMX intact",
+          Car.played == Car.lost == 0 and n > 25 and Decoder.given == Car.sent[:n],
+          (Car.played, Car.lost, n))
+
+
+guardannex = guardedge = guardlimit = guardaud
+
+
+def guardspslimit():
+    guardaud()
+    delays = sorted(t - sent for t, sent in zip(Decoder.submitted_at, Car.sent_at))
+    check("SPS-first AVCC beyond the sparse header limit reaches OMX in the producer tick",
+          len(delays) > 25 and delays[len(delays) * 95 // 100] == 0, delays)
+
+
+def guardnulshort():
+    connected()
+    check("a one-byte zero AVCC unit preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardnulsparse = guardnulshort
+
+
+def guardbadlimit():
+    connected()
+    check("a malformed visible header blocks SPS-first bypass at the sparse header limit",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+def guardoverlimit():
+    connected()
+    check("unresolved framing beyond the sparse header limit preserves native playback",
+          until(lambda: Car.played > 25, 3000), Car.played)
+
+
+def guard362():
+    connected()
+    live()
+    advance(500)
+    check("three-byte Annex B start codes retain full-height playback beside the AVCC length match",
+          Car.played == Car.lost == 0 and len(Decoder.given) > 25,
+          (Car.played, Car.lost, len(Decoder.given)))
+
+
+guard364 = guard368 = guard362
+
+
+def guardzero():
+    connected()
+    check("an invalid AVCC length ending at the snapshot boundary preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardoversize = guardzero
+
+
+def guard363():
+    connected()
+    if STORY == "guardtailwrap":
+        w32(Car.DATA + 4, Car.RING - 380, Car.RING - 380)
+    check("exact AVCC framing without an AVCC SPS preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardtail = guardtailwrap = guard363
+
+
+def guardbadannex():
+    connected()
+    check("a forbidden Annex B IDR header preserves the native reader",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardbadshort = guardbadannex
+
+
+def guardstock():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(500)
+    check("the native reader still receives stock video after a leading AUD",
+          Car.played > 25 and len(Car.sent) - Car.played < 2, (Car.played, len(Car.sent)))
+
+
+def guardunknown():
+    connected()
+    Car.size = (752, 856)
+    check("unsupported geometry passes through to the native reader", until(lambda: Car.played > 0, 3000))
+
+
+def guardshort():
+    connected()
+    check("an incomplete SPS passes through to the native reader", until(lambda: Car.played > 0, 3000))
 
 
 def fastersteady():
