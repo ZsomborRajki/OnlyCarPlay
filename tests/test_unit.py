@@ -22,6 +22,8 @@ STORIES = [
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
+    "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
+    "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
     "lingeringowner", "lingeringstream", "streamread", "statuswrite",
     "latecamera", "latehome", "queuedcamera", "queuedhome",
@@ -626,6 +628,20 @@ def on_call(_uc, at, _size, _):
             Car.said(0)
         if a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
+            if STORY == "readcamera":
+                Car.said(0)
+            elif STORY == "readtake":
+                Car.car_takes(0)
+            elif STORY == "readscreen":
+                Car.put(0xD03A8, Car.SCREEN + 0x400)
+            elif STORY == "readsession":
+                Car.put(0xD0390, 3)
+            elif STORY == "readchanged":
+                Car.put(Car.CLIENT + 0x160, 999, 888)
+            elif STORY == "readprocess":
+                running.insert(2, "replacement.exe")
+            elif STORY == "readinput":
+                Car.put(0xD03AC, Car.INPUT + 0x400)
         elif Car.lives and Car.LOW <= a and a + size <= Car.HIGH:
             uc.mem_write(arg(2), bytes(Car.mem[a:a + size]))
             w32(arg(4), size)
@@ -637,6 +653,8 @@ def on_call(_uc, at, _size, _):
         if Car.lives and STORY != "refused" and a != Car.blocked_write:
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
             Car.written.append((a, size))
+            if STORY == "readverify" and a == Car.THREAD + 0xF0:
+                Car.blocked_read, Car.failed_reads = a, 1
             w32(arg(4), size)
             r = 1
     elif n == "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z":
@@ -994,11 +1012,18 @@ class Car:
         def picture():
             if not c.stream:
                 return
+            if STORY == "readstill" and sent[0] >= 10:
+                return
             if STORY == "camerastill" and len(c.asked_phone) > 1 and sent[0]:
                 return
             n = sent[0]
             sent[0] += 1
             key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg") and n % 30 == 0)
+            if STORY == "readresize" and n == 10:
+                c.size = (748, 480)
+                c.blocked_read, c.failed_reads = c.SCREEN + 0x1C, 1
+                Decoder.deaf = True
+                key = True
             if STORY == "backlog_splitcfg" and key:
                 sps_u, pps_u = settings(*c.size)
                 pps_u = pps_u + b"\x80"
@@ -1032,7 +1057,10 @@ class Car:
                         c.wrapped_key = True
                     c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
                     c.sent_at.append(now)
-            soon_done.append((now + (wait or (1000 / c.get(c.TOLD + 0x10))), picture))
+            interval = 1000 / c.get(c.TOLD + 0x10)
+            if STORY == "readresize" and n == 9:
+                interval += 2
+            soon_done.append((now + (wait or interval), picture))
         soon_done.append((now + (0 if STORY == "camerakey" else 200), picture))
 
     def stop():
@@ -2623,6 +2651,91 @@ def guardretry():
     check("first guard failure reports stream unavailable", now_is("car", "live", "requested") == (2, -1, 0), props)
     live()
     check("explicit retry starts guard and shows video", props["live"] == 2 and "at" in drawn, props)
+
+
+def livecheck():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    for address in (Car.SCREEN + 0x1C, 0xD038C, Car.CLIENT + 0x2C, Car.CLIENT + 0x160,
+                    Car.TOLD + 0x10, 0xD03AC, Car.INPUT + 8, Car.THREAD + 0xF0):
+        frames = drawn["n"]
+        Car.blocked_read, Car.failed_reads = address, 1
+        advance(500)
+        check("one missed read at %x keeps the original playback session" % address,
+              not Car.failed_reads and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856)
+              and Car.stream and Car.says == [3] and drawn["n"] > frames and not Decoder.freed
+              and len(Car.written) == before and picture_size() == Car.OURS and told() == Car.OURS[:4], props)
+    press(2, 0)
+    advance(1500)
+    check("restoration survives interrupted observations", now_is("car", "live", "requested") == (2, 0, 0)
+          and not Car.stream and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+          and struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480), props)
+
+
+def readstill():
+    connected()
+    live()
+    advance(2000)
+    frames = len(Car.sent)
+    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    advance(1000)
+    check("a confirmed static picture does not wait for another frame", not Car.failed_reads
+          and frames == len(Car.sent) and now_is("live", "pictureHeight") == (2, 856) and Car.says == [3], props)
+
+
+def readresize():
+    put(HOME + "data\\cluster.cfg", bytes([0, 0, 32]))
+    connected()
+    live()
+    advance(750)
+    check("a confirmed read cannot revive a frame from before resize",
+          not Car.failed_reads and Decoder.freed == 1 and now_is("live", "pictureHeight") == (1, 0)
+          and Car.says == [3], props)
+    Decoder.deaf = False
+    advance(250)
+    check("the new picture activates the resized stream",
+          now_is("live", "pictureHeight") == (2, 480) and drawn["at"] == place_of(10, 244, 748, 480), props)
+
+
+def readowner():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    persistent = {"readowner": Car.SCREEN + 0x1C, "readglobals": 0xD038C,
+                  "readsize": Car.CLIENT + 0x160, "readthread": Car.THREAD + 0xF0}
+    Car.blocked_read = persistent.get(STORY, Car.TOLD + 0x10)
+    Car.failed_reads = 1000 if STORY in persistent else 1
+    advance(2500)
+    check("the read failure was exercised", Car.failed_reads < (1000 if STORY in persistent else 1))
+    if STORY == "readcamera":
+        check("the camera keeps control during the recheck", now_is("car", "live", "requested", "covered") == (2, 3, 1, 1)
+              and Car.get(0xC2ADC) == 0 and Car.says == [3] and len(Car.written) == before, props)
+        return
+    if STORY == "readtake":
+        check("a confirmed handoff ends playback without reclaiming the display",
+              now_is("car", "live", "requested", "pictureHeight") == (2, 0, 0, 0)
+              and Car.get(Car.SCREEN + 0x1C) == 0 and Car.says == [3] and not Car.stream, props)
+        return
+    check("uncertain sessions cannot present or restart automatically",
+          now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+    if STORY == "readchanged":
+        check("unknown geometry is preserved", picture_size()[:2] == (999, 888))
+    elif STORY not in ("readsize", "readthread"):
+        check("no writes through unverified ownership or identity", Car.says == [3] and len(Car.written) == before)
+
+
+readglobals = readsize = readthread = readcamera = readtake = readchanged = readowner
+readprocess = readinput = readscreen = readsession = readowner
+
+
+def readverify():
+    connected()
+    advance(3500)
+    check("a missed read after writing the thread rectangle still refuses playback",
+          not Car.failed_reads and now_is("car", "requested", "pictureHeight") == (-1, 0, 0), props)
 
 
 def cameratouch():
