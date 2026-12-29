@@ -59,6 +59,35 @@ To turn it off, use the same control or tap **Starts with car** on iPlayView in 
 - If iPlayView reports that it could not confirm recovery, disconnect the iPhone. Use **Restart** if the launcher offers it. If the warning persists, leave iPlayView closed and check that Sensus and factory wired CarPlay work normally. Seek service if Sensus controls or the reversing camera remain affected.
 - For an installation managed by Homebrew, open **Installed**, select **iPlayView**, and choose **Remove**. Confirm that the tile is gone, then check factory wired CarPlay again.
 
+## Profile video allocations
+
+Run the following after a default build. The full unit suite also runs these four scenarios.
+
+```sh
+build/tools/bin/python tests/test_unit.py allocations
+build/tools/bin/python tests/test_unit.py allocations8
+build/tools/bin/python tests/test_unit.py allocation_failures
+build/tools/bin/python tests/test_unit.py allocation_recovery
+```
+
+The ARM emulator plays three 748 × 856 sessions in one process with two USB reconnects, a scene graph rebuild during the second session and Home after the third. Each session warms up for one second after the first draw, then sends, decodes and displays 120 frames in two seconds. Each `allocations` line reports successful creations and peak bytes since the previous line, plus live counts and requested bytes at the end of that phase. Category peaks can occur at different times.
+
+| Default synthetic stream | 8-inch cluster | 12.3-inch cluster |
+| --- | ---: | ---: |
+| First startup storage allocations | 44 | 46 |
+| Storage allocations per reconnect | 12 | 14 |
+| Storage allocations per 120 steady frames | 0 | 0 |
+| Peak live bytes through warmup | 12,104,980 | 14,562,580 |
+| Steady live bytes | 12,104,980 | 14,562,580 |
+| Live bytes after stop | 2,045,204 | 2,045,204 |
+| Live bytes after final scene graph invalidation | 2,045,172 | 2,045,172 |
+
+Each session allocates four OMX inputs (2,097,152 bytes total) and eight outputs (7,962,624 bytes). The 12.3-inch mirror adds two 640 × 480 surfaces (2,457,600 bytes). Eight EGLImages and their texture bindings reuse the output storage. A fence is created per draw to protect decoder reuse. The table counts storage requests separately from these handles. The initial renderer probe releases a 47,872-byte readback buffer and an equally sized RGBA texture before the queue fills. The 32-byte vertex buffer lasts until context loss.
+
+The ring scratch buffer (468,992 bytes), 24 compressed queue slots (1,572,864 bytes) and four application objects (3,316 bytes) remain stable across reconnects. Larger packets can grow individual slots. The recovery test injects a failed growth and a successful retry with a 70,001-byte NAL unit, leaving one extra 64 KiB after stop. Releasing the slots at each stop would save idle memory at the cost of 24 new allocations on each reconnect, with no reduction in playback peak. This workload showed no reason to change buffer lifetimes or decoder capacity.
+
+These measurements cover `LocalAlloc` requests, OMX payloads, GL buffer and texture storage, and mirror pixels. They exclude shared DiPO mappings, static arrays, stacks, allocator overhead and private Qt, OMX and graphics driver memory. The emulator identifies local video buffers by request size for this fixture. Actual IHU memory usage and timing require device measurements.
+
 ## Benchmark the 1:1 driver display conversion
 
 After setting up the local build environment below, run `build/tools/bin/python tests/test_nv12.py --bench`. Add `--exhaustive` to compare all 16,777,216 YUV triplets. The tests check both kernels against a scalar reference on individual rows and compare complete 640 × 480 frames byte for byte.

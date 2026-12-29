@@ -17,6 +17,7 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
     "boot_wait", "full_rate",
+    "allocations", "allocations8", "allocation_failures", "allocation_recovery",
     "autolaunch_late_grant",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand", "manual_try_again_retry",
@@ -523,6 +524,7 @@ class Cluster:
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     dtd_opens, dtd_open_failures = 0, 0
+    fail_second_pixmap = False
     restore_failures = 0
     patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed")
     allocations, row_copies = {}, Counter()
@@ -614,6 +616,11 @@ def omx_state(d, new):
         pending.append(change)
 
 
+profile = None
+if STORY.startswith("allocation"):
+    from allocation_profile import AllocationProfile
+    profile = AllocationProfile()
+
 track_textures = False
 gl_calls = [] if STORY in ("glhome", "glcamera", "glcontextwait", "vbofail", "glvertices", "direct_context", "direct_probe_loss") else None
 
@@ -661,7 +668,9 @@ def on_call(_uc, at, _size, _):
             r = 1
     elif n == "LocalAlloc":
         size = arg(1)
-        if STORY == "reorder_raw_output" and not Decoder.freed and size in (FULL_FRAME, 748 * 856 * 3 // 2):
+        if profile and profile.reject_local(size):
+            r = 0
+        elif STORY == "reorder_raw_output" and not Decoder.freed and size in (FULL_FRAME, 748 * 856 * 3 // 2):
             r = 0
         elif size in (FULL_FRAME, 748 * 856 * 3 // 2) and Decoder.fail_once("full frame"):
             r = 0
@@ -971,6 +980,9 @@ def on_call(_uc, at, _size, _):
         r = Cluster.CARS[0]
     elif n == "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ":
         r = Cluster.surfaces[arg(0)]
+    elif n == "NGFX_CreatePixmapSurface" and Cluster.fail_second_pixmap and Cluster.reserved:
+        Cluster.fail_second_pixmap = False
+        r = 0
     elif n == "NGFX_CreatePixmapSurface":
         size = arg(0) * arg(1) * 4
         if Cluster.patterned or STORY == "clustershortmap":
@@ -1569,6 +1581,8 @@ def on_call(_uc, at, _size, _):
                     renders.append((seq, now))
                 elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
+    if profile:
+        profile.record(n, r, arg, u32, drawn)
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -2117,6 +2131,8 @@ def emit(signal, *values):
         w32(SCRATCH + 64, *values)
     Direct.in_render = signal == "afterRendering()"
     if signal == "sceneGraphInvalidated()":
+        if profile:
+            profile.invalidate()
         Direct.textures.clear()
         Direct.pending_gpu.clear()
     call(u32(meta + 12), receiver, 0, ids[slot], SCRATCH)
@@ -8519,6 +8535,124 @@ def diag_build_nomirror():
           and run["center_frames"]["drawn"] >= 60
           and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},
           (Cluster.opened_dtd, Cluster.writes, cluster_kind_reads, run))
+
+
+def allocations():
+    connected()
+    mirror = 2 if Cluster.kind == 2 else 0
+    retained = None
+    for session in range(1, 4):
+        if session > 1:
+            Car.connect()
+        live()
+        advance(1000)
+        if session == 1:
+            check("renderer probes byte order once with a readback and RGBA texture",
+                  profile.created["readback"] == profile.created["texture"] == 1, profile.created)
+        else:
+            check("no repeated ring, queue or probe allocations",
+                  not any(profile.created[k] for k in ("ring", "queue", "readback", "texture")), profile.created)
+        expected = 0x70800 + 8192 + 24 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
+        expected += mirror * 640 * 480 * 4 + 32 + profile.sizes()["other"]
+        check("peak requested storage matches the warmed video pools",
+              profile.peak == sum(profile.live.values()) == expected, profile.peak)
+        warm = profile.report(session, "startup")
+        check("full decoder pools, warmed queue and expected mirror surfaces",
+              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 24 and warm["ring"] == 1
+              and warm["mirror"] == mirror and Cluster.active() == bool(mirror)
+              and 0 < warm["image"] <= 8 and not warm["readback"] and not warm["texture"], warm)
+        sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
+        advance(2000)
+        check("120 frames at full capacity with only per-draw fence creation",
+              (len(Car.sent) - sent, Decoder.made - made, drawn["n"] - shown) == (120, 120, 120)
+              and profile.created == {"fence": 120} and len(Direct.syncs) <= 8, profile.created)
+        profile.report(session, "playback")
+        if session == 2:
+            lose_context()
+            check("scene graph invalidation releases imports and fences before decoding resumes",
+                  not Direct.images and not Direct.syncs and not Direct.textures and not Direct.pending_gpu
+                  and len(Decoder.buffers[1]) == 8)
+            before = drawn["n"]
+            advance(500)
+            check("replacement context resumes direct rendering", Direct.images and drawn["n"] >= before + 29)
+            profile.report(session, "rebuild")
+        if session < 3:
+            Car.unplug()
+        else:
+            place(3)
+        advance(1500)
+        stopped = profile.report(session, "stopped")
+        check("only warmed slots, ring, shell objects and context VBO remain",
+              stopped == {"ring": 1, "queue": 24, "vbo": 1, "other": 4} and Decoder.freed == session
+              and not any(Decoder.buffers.values()) and not Direct.textures and Cluster.restored(), stopped)
+        cpu = {k: v for k, v in profile.live.items() if k[0] != "vbo"}
+        if retained is None:
+            retained = cpu
+        else:
+            check("no growth of retained CPU buffers across reconnects", cpu == retained)
+    lose_context()
+    check("no GL storage remains after final context loss",
+          profile.report(3, "invalidated") == {"queue": 24, "ring": 1, "other": 4})
+
+
+def allocations8():
+    Cluster.kind = 1
+    allocations()
+    check("8-inch playback never opens DTD1", not Cluster.opened_dtd)
+
+
+def allocation_failures():
+    profile.fail_local = "readback"
+    connected()
+    advance(3000)
+    check("failed renderer readback allocation releases OMX and imported resources",
+          not profile.fail_local and Decoder.freed == 1 and not Direct.images and not Direct.syncs
+          and not Direct.textures and Cluster.restored(), (props, profile.live))
+
+
+def allocation_recovery():
+    profile.fail_local = "ring"
+    connected()
+    advance(1800)
+    check("failed ring setup leaves only the four app objects and never starts the decoder",
+          not profile.fail_local and props["live"] == -1 and not Decoder.use
+          and profile.counts() == {"other": 4}, (props, profile.live))
+
+    Cluster.fail_second_pixmap = True
+    live()
+    check("failed second pixmap releases the first",
+          until(lambda: not Cluster.fail_second_pixmap and Cluster.restored(), 1500)
+          and not profile.counts()["mirror"] and profile.created["mirror"] == 1, profile.live)
+    advance(500)
+    before = drawn["n"]
+    profile.fail_local = "queue"
+    large = b"\x21" + b"\x33" * 70000
+    Car.write(struct.pack("<Q", 0), struct.pack(">I", len(large)) + large)
+    advance(1000)
+    check("failed queue growth drops the large packet and recovers full capacity",
+          not profile.fail_local and all(large not in packet for packet in Decoder.given)
+          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 24
+          and not Decoder.freed, (props, profile.live))
+    place(3)
+    advance(1500)
+    check("clean stop after allocation failures", Decoder.freed == 1 and Cluster.restored()
+          and profile.counts() == {"ring": 1, "queue": 24, "vbo": 1, "other": 4}, profile.live)
+
+    place(4)
+    live()
+    check("mirror allocation retries on the next playback session",
+          until(Cluster.active, 2000) and profile.counts()["mirror"] == 2, props)
+    size = sum(profile.live.values())
+    Car.write(struct.pack("<Q", 0), struct.pack(">I", len(large)) + large)
+    advance(1000)
+    check("a successful retry grows one slot by 64 KiB and feeds the large packet",
+          any(large in packet for packet in Decoder.given) and sum(profile.live.values()) == size + 65536,
+          profile.live)
+    place(3)
+    advance(1500)
+    check("the larger slot is retained and both mirror surfaces released",
+          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 24
+          and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
 
 
 def speed():
