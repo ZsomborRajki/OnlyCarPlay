@@ -70,16 +70,7 @@ build/tools/bin/python tests/test_speed.py
 
 The Unicorn speed test reports work per second while idle and per frame during playback. It compares exact totals in `tests/speed.json` over four seconds of idle time or two seconds of 60 fps playback. The limits allow 2% more memory writes, uploads, OpenGL calls and redraws, and 10% more work for the other counters. To record an intentional change, run `build/tools/bin/python tests/test_speed.py --accept` and review the baseline diff.
 
-The default build uses packed video uploads. To test experimental zero-copy EGLImage rendering, rebuild and rerun the tests. The unit runner selects the stories for the last build automatically.
-
-```sh
-IPLAYVIEW_DIRECT_VIDEO=1 build/tools/bin/python build.py
-build/tools/bin/python tests/test_package.py
-build/tools/bin/python tests/test_page.py build/iplayview/screens
-build/tools/bin/python tests/test_unit.py
-```
-
-Direct playback requires a unique byte order in the pixel test and a working `glFinish`. Each draw imports one decoder buffer, waits for GPU completion and releases its texture and EGLImage while Qt still owns the context. Measure frame timing and decoder reuse on the target hardware before enabling this for distribution.
+Video playback uses zero-copy OMX-to-EGLImage rendering by default (with automatic fallback to packed NV12 uploads if EGLImage/extra-buffer support or pixel-order verification is unavailable). Each OMX output buffer is imported once into a cached `EGLImage` and texture after verifying byte order, retained across frames with multi-frame retirement (without per-frame `glFinish`), and released on decoder close, fallback, or context invalidation.
 
 The default build only reads the phone’s ownership word. After connection it waits up to five seconds for a nonzero starting value to change. An initial zero allows immediate startup, so a delayed second zero is indistinguishable from an immediate one.
 

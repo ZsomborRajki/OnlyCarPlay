@@ -84,7 +84,7 @@ static u32 frame_cap[4];
 static u32 frame_ts[DIRECT_BASE + MAX_BUFS];
 static mirror_generation frame_gen[DIRECT_BASE + MAX_BUFS];
 static int frame_w, frame_h, frame_pitch;
-static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
+static int slot_newest = -1, slot_gl = -1, slot_prev = -1, slot_mirror = -1;
 static enum { FLIP_IDLE, FLIP_RESERVED, FLIP_OBSOLETE } mirror_flip;
 static u8 *mirror_pixels;
 static size_t mirror_bytes;
@@ -216,7 +216,7 @@ static int close_core(void)
 static void direct_maybe_return(int slot)
 {
   if (!capture_on || slot < DIRECT_BASE) return;
-  if (slot == slot_newest || slot == slot_gl || slot == slot_mirror) return;
+  if (slot == slot_newest || slot == slot_gl || slot == slot_prev || slot == slot_mirror) return;
   int k = slot - DIRECT_BASE;
   if (k == direct_held) return;
   direct_back[direct_back_in++ % OUT_QUEUE] = k;
@@ -225,11 +225,13 @@ static void direct_maybe_return(int slot)
 
 static void forget_direct_gl(void)
 {
-  int a = slot_newest, b = slot_gl;
+  int a = slot_newest, b = slot_gl, c = slot_prev;
   if (slot_newest >= DIRECT_BASE) slot_newest = -1;
   if (slot_gl >= DIRECT_BASE) slot_gl = -1;
+  if (slot_prev >= DIRECT_BASE) slot_prev = -1;
   direct_maybe_return(a);
   if (b != a) direct_maybe_return(b);
+  if (c != a && c != b) direct_maybe_return(c);
 }
 
 static int find_out_buf(const omx_buf *b)
@@ -278,6 +280,7 @@ static int close_omx(void)
   direct_back_out = direct_back_in;
   if (slot_newest >= DIRECT_BASE) slot_newest = -1;
   if (slot_gl >= DIRECT_BASE) slot_gl = -1;
+  if (slot_prev >= DIRECT_BASE) slot_prev = -1;
   sys_lock_leave(&dec_lock);
   for (u32 t = GetTickCount(); ; Sleep(2)) {
     sys_lock_enter(&dec_lock);
@@ -288,7 +291,7 @@ static int close_omx(void)
     if (!busy) break;
     if (GetTickCount() - t >= DECODER_COPY_STOP_MS) return 0;
   }
-  gl_view_release_direct();
+  if (!gl_view_release_direct()) return 0;
   if (state_pending && !wait_omx_state(state_pending)) return 0;
   if (cur_state == OMX_RUN && (set_omx_state(OMX_IDLE) || !wait_omx_state(OMX_IDLE))) return 0;
   if (cur_state == OMX_IDLE && set_omx_state(OMX_LOADED)) return 0;
@@ -748,10 +751,26 @@ static int capture_active_locked(void)
   return capture_on && running && !generation_pending && gen_done == gen_asked;
 }
 
+static u32 direct_held_count_locked(void)
+{
+  int slots[5] = { slot_newest, slot_gl, slot_prev, slot_mirror,
+                   direct_held >= 0 ? DIRECT_BASE + direct_held : -1 };
+  u32 n = 0;
+  for (int i = 0; i < 5; i++) {
+    if (slots[i] < DIRECT_BASE) continue;
+    int dup = 0;
+    for (int j = 0; j < i; j++) {
+      if (slots[j] == slots[i]) dup = 1;
+    }
+    if (!dup) n++;
+  }
+  return n;
+}
+
 static int spare_output_locked(void)
 {
   const u32 *p = port_def[1];
-  return p[5] && p[4] > p[5] && rejected_outputs < p[4] - p[5];
+  return p[5] && p[4] > p[5] && rejected_outputs + direct_held_count_locked() < p[4] - p[5];
 }
 
 static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
@@ -1234,7 +1253,8 @@ const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh,
     *fresh = gl_fresh || slot_gl != slot_newest;
     gl_fresh = 0;
     if (slot_gl != slot_newest) {
-      int old = slot_gl;
+      int old = slot_prev;
+      slot_prev = slot_gl >= DIRECT_BASE ? slot_gl : -1;
       slot_gl = slot_newest;
       direct_maybe_return(old);
     }
@@ -1244,6 +1264,8 @@ const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh,
     if (slot_gl >= DIRECT_BASE || (capture_on && direct_held >= 0)) {
       int k = slot_gl >= DIRECT_BASE ? slot_gl - DIRECT_BASE : direct_held;
       image->data = out_all[k]->data;
+      image->idx = k;
+      image->count = direct_count;
       image->stride = direct_stride;
       image->rows = direct_rows;
       image->gen = direct_gen;
