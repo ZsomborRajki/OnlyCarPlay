@@ -75,7 +75,7 @@ static volatile u32 q_in, q_out;
 static u8 *frame_buf[4];
 static u32 frame_cap[4];
 static u32 frame_ts[4];
-static int frame_w, frame_h;
+static int frame_w, frame_h, frame_pitch;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
 static int gl_fresh, capture_on, copying;
 static u32 cover_ts, cover_gen;
@@ -463,6 +463,23 @@ static int use_fast_copy(void)
   return bench_count < BENCH_TRIES ? (int)(bench_count & 1u) : bench_ms[1] < bench_ms[0];
 }
 
+static void copy_packed(u8 *dst, const u8 *y, const u8 *uv, u32 w, u32 h, u32 stride)
+{
+  u32 started = GetTickCount();
+  int fast = use_fast_copy() && !((w | stride | (u32)(size_t)y | (u32)(size_t)uv | (u32)(size_t)dst) & 3u);
+  if (fast) {
+    copy_plane_fast(dst, y, w, h, stride);
+    copy_plane_fast(dst + w * h, uv, w, h / 2u, stride);
+  } else {
+    for (u32 r = 0; r < h; r++, y += stride, dst += w) sys_copy(dst, y, w);
+    for (u32 r = 0; r < h / 2u; r++, uv += stride, dst += w) sys_copy(dst, uv, w);
+  }
+  if (bench_count < BENCH_TRIES) {
+    bench_ms[bench_count & 1u] += GetTickCount() - started;
+    bench_count++;
+  }
+}
+
 static u32 buf_timestamp(const omx_buf *b)
 {
   u32 now = GetTickCount();
@@ -520,24 +537,25 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   u32 stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
   u32 rows = p[15] ? p[15] : p[13];
   u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
-  if (b->room && stride * rows + stride * (h / 2u) > b->room) return;
-  int slot = pick_free_slot(w * h * 3u / 2u);
+  u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
+  if (stride < right || rows < bottom) return;
+  u64 span = ((u64)rows + bottom / 2u - 1u) * stride + right;
+  if (!b->data || b->offset > b->room || b->filled > b->room - b->offset || span > b->room - b->offset) return;
+  u32 pitch = w;
+#if IPLAYVIEW_PITCHED_NV12
+  if (!active_spec.x && !(stride & 3u) && stride <= w + 31u && span + (stride - w) <= b->filled)
+    pitch = stride;
+#endif
+  int slot = pick_free_slot(pitch * h * 3u / 2u);
   if (slot < 0) return;
   const u8 *y = b->data + b->offset + stride * (u32)active_spec.y + (u32)active_spec.x;
   const u8 *uv = b->data + b->offset + stride * rows + stride * (u32)(active_spec.y / 2) + (u32)active_spec.x;
   u8 *dst = frame_buf[slot];
-  u32 started = GetTickCount();
-  int fast = use_fast_copy() && !((w | stride | (u32)(size_t)y | (u32)(size_t)uv | (u32)(size_t)dst) & 3u);
-  if (fast) {
-    copy_plane_fast(dst, y, w, h, stride);
-    copy_plane_fast(dst + w * h, uv, w, h / 2u, stride);
+  if (pitch != w) {
+    sys_copy(dst, y, pitch * h);
+    sys_copy(dst + pitch * h, uv, pitch * (h / 2u));
   } else {
-    for (u32 r = 0; r < h; r++, y += stride, dst += w) sys_copy(dst, y, w);
-    for (u32 r = 0; r < h / 2u; r++, uv += stride, dst += w) sys_copy(dst, uv, w);
-  }
-  if (bench_count < BENCH_TRIES) {
-    bench_ms[bench_count & 1u] += GetTickCount() - started;
-    bench_count++;
+    copy_packed(dst, y, uv, w, h, stride);
   }
   sys_lock_enter(&dec_lock);
   if (!capture_on || !running || is_covered_frame(ts, start_gen, 0)) {
@@ -546,6 +564,7 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   }
   frame_w = (int)w;
   frame_h = (int)h;
+  frame_pitch = (int)pitch;
   slot_newest = slot;
   gl_fresh = 1;
   frame_ts[slot] = ts;
@@ -834,7 +853,7 @@ int decoder_stopped(void)
   return res;
 }
 
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh)
+const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh)
 {
   const u8 *y = 0;
   if (!threads_ready) return 0;
@@ -846,13 +865,14 @@ const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh)
     y = frame_buf[slot_gl];
     *w = frame_w;
     *h = frame_h;
-    *uv = y + frame_w * frame_h;
+    *pitch = frame_pitch;
+    *uv = y + frame_pitch * frame_h;
   }
   sys_lock_leave(&dec_lock);
   return y;
 }
 
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq)
 {
   const u8 *y = 0;
   if (!threads_ready) return 0;
@@ -862,7 +882,8 @@ const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
     y = frame_buf[slot_mirror];
     *w = frame_w;
     *h = frame_h;
-    *uv = y + frame_w * frame_h;
+    *pitch = frame_pitch;
+    *uv = y + frame_pitch * frame_h;
     *seq = decoder_frames;
   }
   sys_lock_leave(&dec_lock);

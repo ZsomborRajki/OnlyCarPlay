@@ -392,7 +392,7 @@ static int open_cluster(void)
   return 1;
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
+static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch)
 {
   static const u16 mode_w[4] = { 748, 704, 640, 748 };
   static const u16 mode_h[4] = { 560, 528, 480, 620 };
@@ -415,7 +415,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   if (top < 0) top = 0;
   if (src_w == DISP_W && src_h == DISP_H) {
     for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-      nv12_row_to_bgra(row_bgra, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, DISP_W);
+      nv12_row_to_bgra(row_bgra, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, DISP_W);
       sys_copy(dst, row_bgra, sizeof row_bgra);
     }
     return;
@@ -429,11 +429,11 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   u16 *scaled_uv16 = (u16 *)(void *)scaled_uv;
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
-    const u8 *yr = y + sy * w + left;
+    const u8 *yr = y + sy * pitch + left;
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
     int uv_row = sy >> 1;
     if (uv_row != prev_uv) {
-      const u8 *uvr = uv + uv_row * w + left;
+      const u8 *uvr = uv + uv_row * pitch + left;
       if (!((size_t)uvr & 1u)) {
         const u16 *uvr16 = (const u16 *)(const void *)uvr;
         for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
@@ -468,7 +468,7 @@ static int fail_cluster(void)
   return 0;
 }
 
-static int push_frame(const u8 *y, const u8 *uv, int w, int h)
+static int push_frame(const u8 *y, const u8 *uv, int w, int h, int pitch)
 {
   u32 a = 0, b = 0, order = 0, t = GetTickCount();
   if (held || dev_state < 0) return 0;
@@ -487,7 +487,7 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
     t = GetTickCount();
   }
   if (frame_count && t - last_flip_at < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - (t - last_flip_at));
-  render_nv12(buf_virt[buf_idx], y, uv, w, h);
+  render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch);
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
   if (owning && !(is_our_addr(a) && is_our_addr(b))) {
     u32 cur[2] = { 0, 0 };
@@ -538,10 +538,10 @@ static DWORD cluster_thread(void *unused)
       seq = decoder_frames - 1u;
     }
     const u8 *uv = 0;
-    int w = 0, h = 0;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &seq);
+    int w = 0, h = 0, pitch = 0;
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &seq);
     if (y) {
-      if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
+      if (!push_frame(y, uv, w, h, pitch) && dev_state < 0) enabled = 0;
       decoder_release_mirror();
       Sleep(CADENCE_MS);
     } else {

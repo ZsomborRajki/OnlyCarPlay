@@ -34,6 +34,7 @@ STORIES = [
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
+    "framepitch",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
@@ -253,7 +254,13 @@ class Cluster:
     restore_failures = 0
 
 
+FRAME_PITCH = 768 if os.environ.get("IPLAYVIEW_PITCHED_NV12") == "1" else 748
+FULL_FRAME = FRAME_PITCH * 856 * 3 // 2
+COPY_SIZES = (748, 768 * 856, 768 * 428)
+
+
 class Decoder:
+    notifications = 0
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
     use, open_ = "", 0
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
@@ -333,7 +340,7 @@ def on_call(_uc, at, _size, _):
         r = int(now)
     elif n == "LocalAlloc":
         size = arg(1)
-        if STORY == "framebuffergrow" and size == 748 * 856 * 3 // 2 and Decoder.fail_once("full frame"):
+        if size in (FULL_FRAME, 748 * 856 * 3 // 2) and Decoder.fail_once("full frame"):
             r = 0
         else:
             r = alloc(size)
@@ -341,7 +348,10 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
-        if Decoder.copy_delay and count == 748:
+        if STORY == "framepitch" and Decoder.source <= src < Decoder.limit:
+            assert src + count <= Decoder.limit, "copy exceeds decoder output"
+            Decoder.transfers.append(count)
+        if Decoder.copy_delay and count in COPY_SIZES:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
 
@@ -745,6 +755,7 @@ def on_call(_uc, at, _size, _):
         r = u32(arg(0))
     elif n.startswith("?activate@QMetaObject"):
         drawn["signals"] = drawn.get("signals", 0) + 1
+        Decoder.notifications += 1
         soon_done.append((now + .03, lambda: emit("frameReady()")))
     elif n.startswith("?requestActivate@QWindow"):
         activations.append(now)
@@ -796,6 +807,8 @@ def on_call(_uc, at, _size, _):
         if STORY == "gltextures":
             drawn[drawn["unit"]] = arg(1)
         drawn["bind"] = arg(1)
+    elif n == "glUniform3fv" and STORY == "framepitch":
+        drawn["bounds"] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
     elif n == "glTexImage2D":
         if STORY == "gltextures":
             name = drawn["bind"]
@@ -805,6 +818,8 @@ def on_call(_uc, at, _size, _):
                 drawn["storage"].pop(name, None)
                 return
             drawn["storage"][name] = (arg(3), arg(4), arg(6))
+        if STORY == "framepitch":
+            drawn[arg(6), "plane"] = arg(8)
         drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
@@ -827,8 +842,9 @@ def on_call(_uc, at, _size, _):
         else:
             if STORY == "gltextures":
                 w, h = drawn["last"][2:]
-                assert drawn["storage"].get(drawn[0x84C0]) == (w, h, 0x1909), "invalid luma at draw"
-                assert drawn["storage"].get(drawn[0x84C1]) == (w // 2, h // 2, 0x190A), "invalid chroma at draw"
+                assert w == 748, "storage pitch changed the viewport"
+                assert drawn["storage"].get(drawn[0x84C0]) == (FRAME_PITCH, h, 0x1909), "invalid luma at draw"
+                assert drawn["storage"].get(drawn[0x84C1]) == (FRAME_PITCH // 2, h // 2, 0x190A), "invalid chroma at draw"
             drawn["at"] = drawn["last"]
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
@@ -1185,6 +1201,17 @@ def decode(d_):
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
+        if STORY == "framepitch":
+            pitch, rows = p[14:16]
+            height = 480 if rows == 480 else 856
+            offset = 8 if height == 856 else 0
+            d_.source = u32(out + 8) + offset
+            d_.limit = d_.source + pitch * (rows + height // 2) - d_.missing
+            w32(out + 12, d_.limit - u32(out + 8), d_.limit - d_.source, offset)
+            for base_, lines, edge_ in ((d_.source, height, b"\xff"), (d_.source + pitch * rows, height // 2, b"\xfe\xff")):
+                row = bytes(748 - len(edge_)) + edge_ + bytes(pitch - 748)
+                uc.mem_write(base_, (row * lines)[:d_.limit - base_])
+            d_.deaf = True
         w32(out + 0x40, 0x10)
         d_.made += 1
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
@@ -1411,7 +1438,7 @@ def show():
     check("the unit's player gets none of the large pictures, and goes on waiting", Car.played == 0 and Car.player == "waits" and Car.lost == 0, (Car.played, Car.player, Car.lost))
     n = len(Decoder.given)
     check("every picture reaches the decoder, whole and in order, also over the end of the ring", n > 1100 and Decoder.given == Car.sent[:n] and len(Car.sent) - n < 4, (n, len(Car.sent)))
-    check("60 a second on the screen, in whole blocks for the decoder", drawn["n"] > 1100 and Decoder.ports[1][12:14] == [752, 864] and drawn[0x1909][:2] == (748, 856), (drawn["n"], Decoder.ports[1]))
+    check("60 a second on the screen, in whole blocks for the decoder", drawn["n"] > 1100 and Decoder.ports[1][12:14] == [752, 864] and drawn[0x1909][:2] == (FRAME_PITCH, 856), (drawn["n"], Decoder.ports[1]))
     area = (10, 56, 748, 856)
     check("touches are taken where the picture is", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area == struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0))
     Car.touch(5, (110, 156), (110, 156))
@@ -2672,6 +2699,47 @@ def clusterpersist():
           not Cluster.writes and not Cluster.opened_dtd, props)
 
 
+def framepitch():
+    Decoder.source = Decoder.limit = Decoder.missing = 0
+    Decoder.transfers = []
+    connected()
+    for height in (856, 480):
+        if height == 480:
+            units = settings(748, 480) + [b"\x25" + bytes(200)]
+            Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+            advance(400)
+            Decoder.deaf = False
+        live((10, 56 if height == 856 else 244, 748, height))
+        if FRAME_PITCH == 768:
+            check("each plane transfers in a single copy",
+                  Decoder.transfers == [768 * height, 768 * height // 2], len(Decoder.transfers))
+        elif height == 856:
+            check("the packed system copy transfers only visible rows", Decoder.transfers == [748] * 1284)
+        else:
+            check("the packed benchmark also exercises assembly", not Decoder.transfers)
+        Decoder.transfers.clear()
+        for fmt, pixel in ((0x1909, b"\xff"), (0x190A, b"\xfe\xff")):
+            step = len(pixel)
+            cols, rows, _ = drawn[fmt]
+            addr = drawn[fmt, "plane"]
+            check("each texture preserves the visible right edge",
+                  (cols, rows) == (FRAME_PITCH // step, height // step) and
+                  all(uc.mem_read(addr + i * FRAME_PITCH + 748 - step, step) == pixel for i in range(rows)))
+            if FRAME_PITCH == 768:
+                scale, y_end, uv_end = drawn.get("bounds", (0, 0, 0))
+                end = y_end if step == 1 else uv_end
+                check("the rightmost fragment samples the last visible texel center",
+                      abs(min(scale * 747.5 / 748, end) * cols - (748 / step - 0.5)) < 0.0001)
+    Decoder.missing = 20
+    Decoder.deaf = False
+    check("the last visible byte suffices for a packed fallback",
+          until(lambda: Decoder.notifications == 3, 500) and drawn[0x1909][0] == 748, drawn)
+    Decoder.missing = 21
+    Decoder.deaf = False
+    advance(200)
+    check("an incomplete final chroma pair cannot be published", Decoder.deaf and Decoder.notifications == 3)
+
+
 def framebuffergrow():
     connected(first_size=False)
     live((10, 244, 748, 480))
@@ -2682,7 +2750,7 @@ def framebuffergrow():
     check("playback survives a failed allocation while growing the frame pool",
           until(lambda: props["pictureHeight"] == 856, 6000), props)
     advance(1000)
-    frame_sizes = (748 * 480 * 3 // 2, 748 * 856 * 3 // 2)
+    frame_sizes = (FRAME_PITCH * 480 * 3 // 2, FULL_FRAME)
     buffers = [n for n in sizes.values() if n in frame_sizes]
     check("the pool retires old frames and keeps at most four full-size buffers",
           bool(buffers) and len(buffers) <= 4 and all(n == frame_sizes[1] for n in buffers), buffers)
