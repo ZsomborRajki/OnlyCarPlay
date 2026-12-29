@@ -363,33 +363,105 @@ static u32 resolve_told_screen(u32 client_told)
   return first ? first : client_told;
 }
 
-int dipo_poll(int refused)
+static int read_touch_rects(u32 expected, u32 inp[13], u32 cur[4])
+{
+  u32 input;
+  if (!dipo_read(DIPO_INPUT, &input, 4)) return DIPO_UNAVAILABLE;
+  if (!input || input != expected || ((input_rect.addr || thread_rect.addr) && input != dipo_owned_input)) return 0;
+  if (!dipo_read(input + 8, inp, 13 * sizeof *inp)) return DIPO_UNAVAILABLE;
+  u32 thread = inp[0];
+  if (!thread || (thread_rect.addr && thread_rect.addr != thread + 0xF0)) return 0;
+  if (!dipo_read(thread + 0xF0, cur, 4 * sizeof *cur)) return DIPO_UNAVAILABLE;
+  return 1;
+}
+
+static int read_identity(dipo_state *out, const dipo_state *expected)
 {
   u32 globals[25];
   if (!dipo_read(DIPO_CLIENT, globals, 0x62)) return 0;
-  u32 client = globals[0];
   u32 client_told = 0;
-  dipo_st.settings = 0;
-  if (client) {
+  out->client = globals[0];
+  out->session = globals[1];
+  out->screen = globals[7];
+  out->input = globals[8];
+  out->stream = ((const u8 *)globals)[0x61];
+  if (expected && (out->client != expected->client || out->session != expected->session ||
+                  out->screen != expected->screen || out->input != expected->input)) return 0;
+  if (out->client) {
     u32 cli[5];
-    if (dipo_read(client + 0x2C, cli, sizeof cli)) {
-      client_told = cli[0];
-      dipo_st.settings = cli[4] ? cli[4] + 0x60 : 0;
-    }
+    if (!dipo_read(out->client + 0x2C, cli, sizeof cli)) return 0;
+    client_told = cli[0];
+    out->settings = cli[4] ? cli[4] + 0x60 : 0;
   }
-  dipo_st.told = resolve_told_screen(client_told);
-  dipo_st.session = globals[1];
-  dipo_st.screen = globals[7];
-  dipo_st.input = globals[8];
-  if (!dipo_read(DIPO_STATUS, &dipo_st.status, 4)) dipo_st.status = ~0u;
+  out->told = resolve_told_screen(client_told);
+  if (expected && (out->settings != expected->settings || out->told != expected->told)) return 0;
+  return 1;
+}
+
+static int read_display(dipo_state *out, int require_status)
+{
+  if (out->screen && !dipo_read(out->screen + 0x1C, &out->owner, 4)) return 0;
+  if (!dipo_read(DIPO_STATUS, &out->status, 4)) {
+    if (require_status) return 0;
+    out->status = ~0u;
+  }
+  return 1;
+}
+
+static int is_cover(u32 status)
+{
+  return status == SAID_CAMERA || status == SAID_CALL || status == SAID_POPUP;
+}
+
+static int confirm_state(dipo_state *expected)
+{
+  dipo_state current = { .screen = expected->screen };
+  if (!read_display(&current, expected->status != ~0u) || !read_identity(&current, expected)) return DIPO_UNAVAILABLE;
+  if (current.owner == expected->owner && current.status == expected->status && current.stream == expected->stream)
+    return 1;
+  if (is_cover(current.status)) {
+    *expected = current;
+    carplay_busy = 1;
+    return DIPO_COVERED;
+  }
+  return DIPO_UNAVAILABLE;
+}
+
+static int confirm_touch_state(u32 thread)
+{
+  int confirmed = confirm_state(&dipo_st);
+  if (confirmed != 1 || !thread) return confirmed;
+  u32 current, input;
+  if (!dipo_read(dipo_st.input + 8, &current, 4) || current != thread ||
+      !dipo_read(DIPO_INPUT, &input, 4) || input != dipo_st.input) return DIPO_UNAVAILABLE;
+  return 1;
+}
+
+int dipo_check_status(u32 expected, int recheck)
+{
+  u32 status;
+  if (!dipo_read(DIPO_STATUS, &status, 4)) return DIPO_UNAVAILABLE;
+  if (status == expected) return 1;
+  if (recheck && is_cover(status)) {
+    int confirmed = confirm_state(&dipo_st);
+    if (confirmed != 1) return confirmed;
+  }
+  return 0;
+}
+
+int dipo_poll(int refused, int recheck)
+{
+  dipo_state next = {0};
+  if (recheck && find_dipo_pid() != dipo_pid) return 0;
+  if (!read_identity(&next, recheck ? &dipo_st : 0) || !read_display(&next, dipo_taken && !recheck)) return 0;
+  if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return 0;
+  dipo_st = next;
   if (dipo_pending_echo) {
     if (dipo_status_available(dipo_st.status) && dipo_st.status != (u32)dipo_pending_echo) dipo_pending_echo = 0;
     else if (!dipo_status_available(dipo_st.status) && GetTickCount() - pending_echo_at >= 3000) dipo_pending_echo = 0;
   }
   carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo;
   __sync_synchronize();
-  dipo_st.owner = dipo_st.screen ? dipo_u32(dipo_st.screen + 0x1C) : 0;
-  dipo_st.stream = ((const u8 *)globals)[0x61];
   if (dipo_st.session <= 1) unanswered_start = 0;
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
@@ -413,18 +485,34 @@ static int classify_geom(const u32 *v, int n)
   return -1;
 }
 
-int dipo_apply_sizes(int on, int allow_now)
+int dipo_apply_sizes(int on, int allow_now, int recheck)
 {
   u32 cur[6], told_blk[6], next_g[4], rate = FRAME_RATE;
-  if (!dipo_st.settings || !dipo_read(dipo_st.settings, cur, sizeof cur)) return DIPO_SIZE_ERR;
+  if (!dipo_st.settings) return DIPO_SIZE_ERR;
+  if (!dipo_read(dipo_st.settings, cur, sizeof cur)) return DIPO_UNAVAILABLE;
   int has = classify_geom(cur, 6), next = has;
   if (dipo_st.told) {
-    if (!dipo_read(dipo_st.told + 0x10, told_blk, sizeof told_blk)) return DIPO_SIZE_ERR;
+    if (!dipo_read(dipo_st.told + 0x10, told_blk, sizeof told_blk)) return DIPO_UNAVAILABLE;
     rate = told_blk[0];
     next = classify_geom(told_blk + 2, 4);
   }
   if (has < 0 || next < 0 || (rate != FRAME_RATE && rate != 30)) return DIPO_SIZE_ERR;
-  if (on && (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status)) return DIPO_SIZE_RETRY;
+  if (on) {
+    if (!allow_now || carplay_busy) return DIPO_SIZE_RETRY;
+    int status = dipo_check_status(dipo_st.status, recheck);
+    if (status != 1) return status ? status : DIPO_SIZE_RETRY;
+  }
+  if (recheck) {
+    u32 thread = 0;
+    if (on && (dipo_taken || dipo_owned_input)) {
+      u32 inp[13], rect[4];
+      if (read_touch_rects(dipo_st.input, inp, rect) != 1) return DIPO_UNAVAILABLE;
+      thread = inp[0];
+    }
+    if (dipo_st.status == ~0u) return DIPO_UNAVAILABLE;
+    int confirmed = confirm_touch_state(thread);
+    if (confirmed != 1) return confirmed;
+  }
   int visible_full = on;
   if (on && dipo_st.session > 1 && dipo_st.told) {
     visible_full = carplay_w == FULL_W ? (carplay_h == FULL_H) : has;
@@ -464,13 +552,6 @@ static int write_rect_have(saved_rect *r, u32 addr, const u32 *cur, const u32 *r
   return dipo_write(addr, rect, sizeof v) && dipo_read(addr, v, sizeof v) && !memcmp(v, rect, sizeof v);
 }
 
-static int write_rect(saved_rect *r, u32 addr, const u32 *rect)
-{
-  u32 v[4];
-  if ((r->addr && r->addr != addr) || !dipo_read(addr, v, sizeof v)) return 0;
-  return write_rect_have(r, addr, v, rect);
-}
-
 static int restore_rect(saved_rect *r, u32 addr)
 {
   u32 v[4];
@@ -502,17 +583,31 @@ int dipo_restore_touch_rects(void)
   return ok;
 }
 
-int dipo_place_touch_rects(const u32 rect[4], int allow_now)
+int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
 {
-  u32 input = dipo_u32(DIPO_INPUT), inp[13];
-  if (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status) return -1;
-  if (!input || input != dipo_st.input || !dipo_read(input + 8, inp, sizeof inp)) return 0;
-  if ((input_rect.addr || thread_rect.addr) && input != dipo_owned_input) return 0;
-  dipo_owned_input = input;
+  u32 input, inp[13], cur[4];
+  if (!allow_now || carplay_busy) return -1;
+  int status = dipo_check_status(dipo_st.status, recheck);
+  if (status != 1) return status ? status : -1;
+  int got = read_touch_rects(dipo_st.input, inp, cur);
+  if (got != 1) return recheck ? DIPO_UNAVAILABLE : got;
   u32 thread = inp[0], en = inp[12];
-  if (!thread || !write_rect_have(&input_rect, input + 0xC, inp + 1, rect) || !write_rect(&thread_rect, thread + 0xF0, rect)) return 0;
+  if (recheck) {
+    int confirmed = confirm_touch_state(thread);
+    if (confirmed != 1) return confirmed;
+  }
+  input = dipo_st.input;
+  dipo_owned_input = input;
+  if (!write_rect_have(&input_rect, input + 0xC, inp + 1, rect) ||
+      !write_rect_have(&thread_rect, thread + 0xF0, cur, rect)) return 0;
   if (en) return 1;
-  if (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status) return -1;
+  if (!allow_now || carplay_busy) return -1;
+  status = dipo_check_status(dipo_st.status, recheck);
+  if (status != 1) return status ? status : -1;
+  if (recheck) {
+    int confirmed = confirm_touch_state(thread);
+    if (confirmed != 1) return confirmed;
+  }
   return dipo_write_u32(input + 0x38, 1) && dipo_u32(input + 0x38) == 1;
 }
 
