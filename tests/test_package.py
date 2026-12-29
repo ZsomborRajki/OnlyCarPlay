@@ -43,7 +43,11 @@ class PackageTests(unittest.TestCase):
                 files.add(path.relative_to(PACKAGE).as_posix())
         self.assertEqual(files, {EXE, "ManifestFile.ini", *ICONS, *COPIES})
         for target, source in COPIES.items():
-            self.assertEqual((PACKAGE / target).read_bytes(), (ROOT / source).read_bytes(), target)
+            expected = (ROOT / source).read_bytes()
+            if target == "qml/main.qml":
+                self.assertEqual(expected.count(b"@APP_VERSION@"), 1)
+                expected = expected.replace(b"@APP_VERSION@", VERSION.encode("ascii"))
+            self.assertEqual((PACKAGE / target).read_bytes(), expected, target)
 
     def test_manifest_identity(self):
         common = self.manifest["Common"]
