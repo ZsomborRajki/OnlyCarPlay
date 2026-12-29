@@ -231,12 +231,13 @@ public:
       return;
     }
     if (what == 5 && (unsigned)val < 4 && (fullView() || last.layoutState == 3)) {
-      cluster_set_mode(val);
+      cluster_set_crop(val, cluster_get_trim());
       setProp(P_CLUSTER_MODE, "clusterMode", cluster_get_mode());
       return;
     }
-    if (what == 7 && val >= 0 && val <= 140 && (fullView() || last.layoutState == 3)) {
-      cluster_set_trim(val);
+    if ((what == 7 || what == 9) && val >= 0 && val <= 140 && (fullView() || last.layoutState == 3)) {
+      cluster_set_crop(what == 9 ? 0 : cluster_get_mode(), val);
+      if (what == 9) setProp(P_CLUSTER_MODE, "clusterMode", cluster_get_mode());
       setProp(P_CLUSTER_TRIM, "clusterTrim", cluster_get_trim());
       return;
     }

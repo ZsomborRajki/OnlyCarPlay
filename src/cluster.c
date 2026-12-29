@@ -63,7 +63,10 @@ static u8 *buf_virt[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
-static volatile int enabled = 1, crop_mode = 0, crop_trim = 32;
+static volatile int enabled = 1;
+static u32 preferences = (1u << 16) | 32;
+static HANDLE save_event;
+static int save_started, save_pending, save_stop, save_result;
 static volatile u32 cfg_rev;
 static volatile int dev_state, held, worker_started, worker_done;
 static int buf_idx, uncovered, try_marked, own_marked;
@@ -83,12 +86,55 @@ static void set_try_marker(int on)
   else DeleteFileW(w);
 }
 
-static void save_config(void)
+static u32 config_snapshot(void)
+{
+  return __atomic_load_n(&preferences, __ATOMIC_ACQUIRE);
+}
+
+static DWORD save_thread(void *unused)
 {
   wchar_t w[320];
-  u8 cfg[3] = { (u8)(enabled ? 1 : 0), (u8)(crop_mode & 3), (u8)crop_trim };
+  u32 saved = ~0u;
+  (void)unused;
+  sys_touch_stack(3);
   path_cfg(w);
-  sys_write_file(w, cfg, sizeof cfg);
+  for (;;) {
+    WaitForSingleObject(save_event, INFINITE);
+    int final = __atomic_load_n(&save_stop, __ATOMIC_ACQUIRE);
+    if (!final) Sleep(100);
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (attempt) Sleep(100);
+      u32 value = config_snapshot();
+      if (value == saved) break;
+      u8 cfg[3] = { (u8)(value >> 16), (u8)(value >> 8), (u8)value };
+      if (sys_write_file(w, cfg, sizeof cfg)) {
+        saved = value;
+        break;
+      }
+      saved = ~0u;
+    }
+    if (final) {
+      __atomic_store_n(&save_result, saved == config_snapshot() ? 1 : -1, __ATOMIC_RELEASE);
+      return 0;
+    }
+  }
+}
+
+static void wake_writer(void)
+{
+  if (!save_event) save_event = CreateEventW(0, 0, 0, 0);
+  if (!save_event) return;
+  if (!save_started) save_started = sys_spawn_thread(save_thread, 0, 32 * 1024, 254);
+  if (save_started) SetEvent(save_event);
+}
+
+static void update_config(int mode, int trim)
+{
+  u32 next = ((u32)enabled << 16) | ((u32)mode << 8) | (u32)trim;
+  if (next == config_snapshot()) return;
+  __atomic_store_n(&preferences, next, __ATOMIC_RELEASE);
+  save_pending = 1;
+  wake_writer();
 }
 
 static void load_config(void)
@@ -101,10 +147,10 @@ static void load_config(void)
   if (raw) {
     if (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140) {
       enabled = raw[0];
-      crop_mode = raw[1];
-      crop_trim = raw[2];
+      preferences = ((u32)enabled << 16) | ((u32)raw[1] << 8) | (raw[2] & ~1u);
     } else if (n == 2 && raw[0] <= 1 && raw[1] < 4) {
       enabled = raw[0];
+      preferences = ((u32)enabled << 16) | 32;
     }
     ihu_free(raw);
   }
@@ -401,15 +447,15 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
   static int map_src_w;
-  int mode = crop_mode & 3;
+  u32 cfg = config_snapshot();
+  int mode = (cfg >> 8) & 3;
   int src_w = mode_w[mode];
   int src_h = mode_h[mode];
   if (src_w > w) src_w = w;
   if (src_h > h) src_h = h;
   int left = ((w - src_w) / 2) & ~1;
   int max_trim = h - src_h;
-  int trim = crop_trim;
-  if (trim < 0) trim = 0;
+  int trim = (u8)cfg;
   if (trim > max_trim) trim = max_trim;
   int top = (h - src_h - trim) & ~1;
   if (top < 0) top = 0;
@@ -621,7 +667,7 @@ void cluster_set_enabled(int on)
     enabled = 0;
     wake_cluster();
     if (dev_state < 0 && !owning) dev_state = 0;
-    save_config();
+    update_config(cluster_get_mode(), cluster_get_trim());
     return;
   }
   if (held) {
@@ -636,7 +682,7 @@ void cluster_set_enabled(int on)
   if (dev_state >= 0) {
     enabled = 1;
     wake_cluster();
-    save_config();
+    update_config(cluster_get_mode(), cluster_get_trim());
   }
 }
 
@@ -648,34 +694,24 @@ int cluster_status(void)
   return dev_state > 0 && owning ? 2 : 1;
 }
 
-void cluster_set_mode(int mode)
+void cluster_set_crop(int mode, int trim)
 {
-  if ((unsigned)mode < 4) {
-    crop_mode = mode;
-    cfg_rev++;
-    wake_cluster();
-    save_config();
-  }
+  if (stopping || (unsigned)mode >= 4 || (unsigned)trim > 140) return;
+  trim &= ~1;
+  if (mode == cluster_get_mode() && trim == cluster_get_trim()) return;
+  update_config(mode, trim);
+  cfg_rev++;
+  wake_cluster();
 }
 
 int cluster_get_mode(void)
 {
-  return crop_mode;
-}
-
-void cluster_set_trim(int trim)
-{
-  if (trim < 0) trim = 0;
-  if (trim > 140) trim = 140;
-  crop_trim = trim & ~1;
-  cfg_rev++;
-  wake_cluster();
-  save_config();
+  return (config_snapshot() >> 8) & 3;
 }
 
 int cluster_get_trim(void)
 {
-  return crop_trim;
+  return (u8)config_snapshot();
 }
 
 int cluster_shutdown(void)
@@ -683,12 +719,18 @@ int cluster_shutdown(void)
   enabled = 0;
   stopping = 1;
   __sync_synchronize();
-  if (!worker_started) return 1;
   wake_cluster();
-  for (u32 t = GetTickCount(); !worker_done && GetTickCount() - t < 4000; ) Sleep(20);
-  if (!worker_done) {
+  if (save_pending) {
+    __atomic_store_n(&save_stop, 1, __ATOMIC_RELEASE);
+    wake_writer();
+  }
+  u32 start = GetTickCount();
+  while (GetTickCount() - start < 4000 &&
+         ((worker_started && !worker_done) ||
+          (save_started && !__atomic_load_n(&save_result, __ATOMIC_ACQUIRE)))) Sleep(20);
+  if (worker_started && !worker_done) {
     cluster_emergency_restore();
     return 0;
   }
-  return !owning;
+  return !owning && (!save_pending || __atomic_load_n(&save_result, __ATOMIC_ACQUIRE) == 1);
 }

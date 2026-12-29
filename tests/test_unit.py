@@ -47,6 +47,10 @@ STORIES = [
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
+    "settingssaves",
+    "settingsslow",
+    "settingsfail",
+    "settingsstuck",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
@@ -255,6 +259,7 @@ class Cluster:
     pause_flip = False
     paused = False
     delays, flips = [], []
+    configs, flushes, flush_delay, flush_failures = [], 0, 0, 0
 
 
 class Decoder:
@@ -475,7 +480,10 @@ def on_call(_uc, at, _size, _):
         w32(arg(3), len(d))
         r = 1
     elif n == "WriteFile":
-        files[arg(0)].write(bytes(uc.mem_read(arg(1), arg(2))))
+        data = bytes(uc.mem_read(arg(1), arg(2)))
+        if files[arg(0)].name.endswith("cluster.cfg"):
+            Cluster.configs.append(data)
+        files[arg(0)].write(data)
         w32(arg(3), arg(2))
         r = 1
     elif n == "SetFilePointer":
@@ -489,6 +497,13 @@ def on_call(_uc, at, _size, _):
     elif n == "FlushFileBuffers":
         files[arg(0)].flush()
         r = 1
+        if files[arg(0)].name.endswith("cluster.cfg"):
+            Cluster.flushes += 1
+            if Cluster.flush_failures:
+                Cluster.flush_failures -= 1
+                r = 0
+            if Cluster.flush_delay:
+                return pause("preference flush", now + Cluster.flush_delay, then=lambda: r)
     elif n in ("CloseHandle", "CloseToolhelp32Snapshot", "FindClose"):
         f = files.pop(arg(0), None)
         r = 1
@@ -3205,6 +3220,102 @@ def settings_modal():
     Car.menu(0)
     advance(400)
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
+
+
+def settingssaves():
+    connected()
+    live()
+    press(8, 1)
+    press(5, 2)
+    Decoder.deaf = True
+    advance(300)
+    before = len(Cluster.flips)
+    press(9, 44)
+    check("preset changes both values before storage runs",
+          now_is("clusterMode", "clusterTrim") == (0, 44) and Cluster.flushes == 1, props)
+    advance(250)
+    check("preset refreshes a parked frame once and saves one complete snapshot",
+          len(Cluster.flips) == before + 1 and Cluster.configs == [bytes([1, 2, 32]), bytes([1, 0, 44])]
+          and Cluster.flushes == 2, (Cluster.flips, Cluster.configs))
+    press(9, 44)
+    press(5, 0)
+    press(7, 45)
+    advance(250)
+    check("equivalent settings skip refresh and storage",
+          len(Cluster.flips) == before + 1 and Cluster.flushes == len(Cluster.configs) == 2,
+          (Cluster.flips, Cluster.configs))
+    Decoder.deaf = False
+    for trim in range(48, 72, 4):
+        press(7, trim)
+        advance(10)
+    press(8, 0)
+    advance(300)
+    cfg = Path(real(HOME + "data\\cluster.cfg"))
+    check("rapid trim changes survive closing Settings with a single flush",
+          Cluster.flushes == 3 and cfg.read_bytes() == bytes([1, 0, 68]), Cluster.configs)
+    Cluster.flush_failures = 1
+    press(9, 32)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("exit retries a failed flush without saving shutdown's disabled state",
+          Cluster.flushes == 5 and cfg.read_bytes() == bytes([1, 0, 32]), Cluster.configs)
+
+
+def settingsslow():
+    connected()
+    live()
+    check("mirror active", until(lambda: props["cluster"] == 2, 1500), props)
+    press(8, 1)
+    Cluster.flush_delay = 2500
+    press(9, 44)
+    advance(200)
+    check("preference flush in progress", Cluster.flushes == 1, Cluster.configs)
+    press(7, 60)
+    Car.menu(0)
+    advance(400)
+    check("camera restores the display during a slow preference flush",
+          now_is("settingsOpen", "covered") == (0, 1) and not Cluster.reserved
+          and not os.path.exists(real(HOME + "data\\plane.own")), props)
+    Car.menu(6)
+    advance(500)
+    place(3)
+    advance(1000)
+    check("Home takes effect during the same flush",
+          now_is("live", "requested") == (0, 0) and Cluster.flushes == 1, props)
+    Cluster.flush_delay = 0
+    host_quit()
+    advance(5000)
+    check("exit drains the latest choice after the outstanding flush",
+          exit_state.get("rc") == 0 and Cluster.configs == [bytes([1, 0, 44]), bytes([1, 0, 60])],
+          (exit_state, Cluster.configs))
+
+
+def settingsfail():
+    connected()
+    live()
+    Cluster.flush_failures = 100
+    press(9, 44)
+    advance(900)
+    check("storage retries are bounded", Cluster.flushes == 3, Cluster.configs)
+    host_quit()
+    advance(5000)
+    check("a persistent flush failure is reported after restoring both displays",
+          Cluster.flushes == 6 and exit_state.get("rc") == 1 and exit_state["cluster"] == Cluster.CARS
+          and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
+
+
+def settingsstuck():
+    connected()
+    live()
+    Cluster.flush_delay = 30000
+    press(9, 44)
+    advance(200)
+    host_quit()
+    advance(6000)
+    check("a stuck preferences flush cannot block restoration or hold shutdown indefinitely",
+          Cluster.flushes == 1 and exit_state.get("rc") == 1 and exit_state["cluster"] == Cluster.CARS
+          and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
 
 
 def lateuiimport():
