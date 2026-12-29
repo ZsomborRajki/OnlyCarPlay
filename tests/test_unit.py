@@ -122,12 +122,14 @@ STORIES = [
 DIRECT_STORIES = [
     "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
     "direct_crash_once", "direct_crash_twice", "direct_small", "direct_cluster_crop",
-    "direct_no_finish", "direct_no_display", "direct_context", "direct_ambiguous", "direct_hidden", "direct_delayed_return",
-    "direct_delayed_resize", "direct_stuck_return",
+    "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context", "direct_ambiguous",
+    "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
+    "direct_delayed_resize", "direct_stuck_return", "direct_delayed_swap", "direct_no_fence",
+    "direct_delayed_release",
     "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
-    "direct_draw_failure", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
-    "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_import_failure",
-    "direct_overlay_teardown",
+    "direct_draw_failure", "direct_draw_host_error", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
+    "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_teardown_host_error",
+    "direct_import_failure", "direct_overlay_teardown",
 ]
 
 STORIES.extend(DIRECT_STORIES)
@@ -347,19 +349,25 @@ MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|
 
 class Direct:
     enabled = STORY.startswith("direct") or STORY == "speed"
-    next_id, next_tex, next_img = 5, 11, 0xE6000001
+    fence_enabled = STORY != "direct_no_fence"
+    no_display = STORY == "direct_no_display"
+    next_id, next_tex, next_img, next_sync = 5, 11, 0xE6000001, 0xE7000001
     shader_order, prog_order, cur_prog = {}, {}, 0
     uniforms = {}
     fbo, fbo_tex, fbo_prog = 0, 0, 0
-    images, textures = {}, {}
+    images, textures, syncs = {}, {}, {}
     seen, direct_draws, sub_after_direct, memcpy_after_direct = [], 0, 0, 0
     overwrite_errors = []
     pending_gpu = {}
+    last_drawn_addr = None
     in_render = False
     ambiguous = STORY == "direct_ambiguous"
     return_delay, returning = 0, None
+    gpu_delay = 80
+    withhold_swaps = 0
+    delay_render_until = 0
     reads = 0
-    imports = destroys = finishes = swap_seq = orphans_deleted = 0
+    imports = destroys = finishes = swap_seq = 0
     import_failure = False
     draw_failure = False
     gl_error = draw_errors = rejected_imports = context_losses = 0
@@ -384,6 +392,32 @@ class Direct:
             cls.is_gpu_pending(addr)
 
     @classmethod
+    def create_sync(cls, dpy):
+        assert cls.in_render and dpy == 0xE610
+        assert arg(1) == 0x30F9 and arg(2) == 0
+        snap = {}
+        for addr, entry in list(cls.pending_gpu.items()):
+            if cls.is_gpu_pending(addr):
+                snap[addr] = entry
+        handle = cls.next_sync
+        cls.next_sync += 4
+        cls.syncs[handle] = (dpy, snap)
+        return handle
+
+    @classmethod
+    def is_sync_signaled(cls, handle):
+        _dpy, snap = cls.syncs[handle]
+        for addr, (deadline, retire_swap) in snap.items():
+            if addr not in cls.pending_gpu:
+                continue
+            if retire_swap is not None and cls.swap_seq >= retire_swap:
+                continue
+            if now >= deadline:
+                continue
+            return False
+        return True
+
+    @classmethod
     def check_reusable(cls, addr):
         assert not cls.is_gpu_pending(addr), "output returned before GPU completion"
 
@@ -391,8 +425,7 @@ class Direct:
     def check_freeable(cls, addr):
         assert not cls.is_gpu_pending(addr), "output freed before GPU completion"
         assert all(info[0] != addr for info in cls.images.values()), "output has a live EGLImage"
-        if layout[-1] != 2 and not exiting:
-            assert all(info[0] != addr for info in cls.textures.values()), "output has a live texture sibling"
+        assert all(info[0] != addr for info in cls.textures.values()), "output has a live texture sibling"
 
     @classmethod
     def create_image(cls):
@@ -1351,8 +1384,6 @@ def on_call(_uc, at, _size, _):
             info = Direct.textures.pop(u32(arg(1) + 4 * i), None)
             if info:
                 assert Direct.in_render and not Direct.is_gpu_pending(info[0])
-                if all(img[0] != info[0] for img in Direct.images.values()):
-                    Direct.orphans_deleted += 1
     elif n == "glGenFramebuffers":
         w32(arg(1), 99)
     elif n == "glBindFramebuffer":
@@ -1371,11 +1402,21 @@ def on_call(_uc, at, _size, _):
             Direct.pending_gpu.pop(Direct.textures[Direct.fbo_tex][0], None)
     elif n == "eglGetCurrentDisplay":
         assert Direct.in_render
-        r = 0xE610 if Direct.enabled and STORY != "direct_no_display" else 0
+        r = 0xE610 if Direct.enabled and not Direct.no_display else 0
     elif n == "eglGetProcAddress":
         name = cstr(arg(0))
-        if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR"):
+        fence_sym = name in ("eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR")
+        if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR") and (Direct.fence_enabled or not fence_sym):
             r = stub(name)
+    elif n == "eglCreateSyncKHR":
+        r = Direct.create_sync(arg(0))
+    elif n == "eglClientWaitSyncKHR":
+        assert arg(0) == 0xE610 and arg(1) in Direct.syncs
+        r = 0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5
+    elif n == "eglDestroySyncKHR":
+        assert arg(0) == 0xE610 and arg(1) in Direct.syncs
+        Direct.syncs.pop(arg(1))
+        r = 1
     elif n == "eglCreateImageKHR":
         assert Direct.in_render
         if arg(4):
@@ -1496,9 +1537,11 @@ def on_call(_uc, at, _size, _):
                 assert not Direct.ambiguous
                 if STORY in ("direct_rgba", "direct_ambiguous"):
                     assert Direct.prog_order[Direct.cur_prog] == "rgba"
-                Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = (now + 80, Direct.swap_seq + 2)
+                addr = Direct.textures[drawn["bind"]][0]
+                Direct.pending_gpu[addr] = (now + Direct.gpu_delay, Direct.swap_seq + 2)
+                Direct.last_drawn_addr = addr
                 Direct.direct_draws += 1
-                Direct.seen.append(Direct.textures[drawn["bind"]][0])
+                Direct.seen.append(addr)
             if track_frames:
                 tex0 = frame_trace.bindings.get(0x84C0)
                 if tex0 in Direct.textures:
@@ -2092,16 +2135,20 @@ def advance(ms):
                 t[1] = now + t[0]
                 w32(SCRATCH + 128, i)
                 call(u32(u32(t[2]) + 24), t[2], SCRATCH + 128)
-        if updates and not exiting and layout[-1] != 2:
+        if updates and not exiting and layout[-1] != 2 and now >= Direct.delay_render_until:
             updates = 0
             emit("afterRendering()")
-            emit("frameSwapped()")
+            if Direct.withhold_swaps > 0:
+                Direct.withhold_swaps -= 1
+            else:
+                emit("frameSwapped()")
         if ran and any(t.wake <= now or (t.on and t.on()) for t in threads) or born or pending:
             continue
         if now >= end:
             return
         soon = [end] + [t.wake for t in threads if t.wake > now] + [t[1] for t in timers.values() if t[1] > now] + [x[0] for x in soon_done]
         soon += [Decoder.ready] * (Decoder.ready > now)
+        soon += [Direct.delay_render_until] * (Direct.delay_render_until > now)
         now = max(now + .01, min(soon))
 
 
@@ -6663,9 +6710,11 @@ def settingsquicktap():
 def lose_context():
     check("Qt invalidates on the render thread", links["sceneGraphInvalidated()"][2] == 1)
     drawn["vbo_sizes"].clear()
-    gl_calls.clear()
+    if gl_calls is not None:
+        gl_calls.clear()
     emit("sceneGraphInvalidated()")
-    check("lost context teardown makes no GLES calls", not gl_calls, gl_calls)
+    if gl_calls is not None:
+        check("lost context teardown makes no GLES calls", not gl_calls, gl_calls)
 
 
 def check_pipeline(lost):
@@ -7320,6 +7369,23 @@ def direct_no_display():
           not Direct.images and not Direct.direct_draws and not Direct.reads and drawn["n"] > 65)
 
 
+def direct_display_loss():
+    connected()
+    live()
+    check("four direct buffers are imported before display lookup fails",
+          until(lambda: len(Direct.images) >= 4, 1000) and len(Direct.images) < Decoder.ports[1][4],
+          (len(Direct.images), Decoder.ports[1][4]))
+    Direct.no_display = True
+    advance(1500)
+    check("EGL_NO_DISPLAY on a later cache miss destroys prior images using their retained display and resumes packed frames",
+          not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and Direct.sub_after_direct > 50 and props["live"] == 2,
+          (Direct.images, Direct.textures, Direct.syncs, Direct.sub_after_direct, props))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+
+
 def direct_no_egl():
     connected()
     live()
@@ -7355,6 +7421,7 @@ def direct_probe_loss():
           until(lambda: Direct.direct_draws > 10, 1800) and Direct.reads >= 2 and not drawn.get("enabled")
           and drawn.get("attrib") == (0, 4, 0x1406, 0, 0, 0), props)
     host_quit()
+    lose_context()
     advance(5000)
     check_clean_exit()
 
@@ -7418,6 +7485,26 @@ def direct_draw_failure():
     check_clean_exit()
 
 
+def direct_draw_host_error():
+    connected()
+    live()
+    check("direct rendering warms the cache", until(lambda: Direct.direct_draws >= 12 and len(Direct.images) >= Decoder.ports[1][4], 1500))
+    before = Direct.direct_draws
+    drawn["host_error"] = 0x0502
+    emit("afterRendering()")
+    emit("frameSwapped()")
+    advance(1500)
+    check("a stale Qt GL error on a cache hit does not disable zero-copy",
+          Direct.direct_draws > before + 50 and Direct.sub_after_direct == 0 and props["live"] == 2,
+          (Direct.direct_draws, before, Direct.sub_after_direct, props))
+    place(3)
+    check("clean Home teardown after host error",
+          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures and not Direct.syncs)
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+
+
 def direct_alloc_idle():
     connected()
     live()
@@ -7448,6 +7535,21 @@ def direct_destroy_failure():
     host_quit()
     advance(3000)
     check("failed release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+
+
+def direct_teardown_host_error():
+    connected()
+    live()
+    check("direct rendering starts before host-error teardown", until(lambda: Direct.direct_draws > 10, 1500))
+    drawn["host_error"] = 0x0502
+    press(2, 0)
+    check("a pre-existing Qt GL error does not fail direct teardown",
+          until(lambda: Decoder.freed == 1 and now_is("live", "stopping", "requested") == (0, 0, 0), 4000)
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu,
+          (Decoder.freed, props, Direct.images, Direct.textures, Direct.syncs))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
 
 
 def direct_ambiguous():
@@ -7486,19 +7588,127 @@ def direct_hidden():
           Direct.direct_draws == before + 5 and Direct.imports == imports_before and Direct.finishes == 0
           and len(Direct.images) == len(Direct.textures) > 0,
           (Direct.direct_draws, before, Direct.imports, imports_before, Direct.finishes))
+    Direct.gpu_delay = 160
+    emit("afterRendering()")
     place(2)
-    check("hiding without another render drains GPU and OMX",
-          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.pending_gpu,
-          (Decoder.freed, Direct.images, Direct.pending_gpu))
+    advance(120)
+    check("slow hidden teardown waits instead of destroying EGLImages while GPU work is pending",
+          Decoder.freed == 0 and Direct.images and Direct.textures and Direct.pending_gpu,
+          (Decoder.freed, len(Direct.images), len(Direct.textures), len(Direct.pending_gpu)))
+    lose_context()
+    check("scene invalidation while hidden releases EGLImages and frees OMX cleanly",
+          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures
+          and not Direct.syncs and not Direct.pending_gpu,
+          (Decoder.freed, Direct.images, Direct.textures, Direct.syncs, Direct.pending_gpu))
+    Direct.gpu_delay = 80
     place(4)
-    check("direct playback resumes after hiding and deletes orphaned textures",
-          until(lambda: Direct.direct_draws > before + 40, 5000) and Direct.orphans_deleted >= 1,
-          (Direct.direct_draws, Direct.orphans_deleted))
+    check("direct playback resumes after hidden invalidation",
+          until(lambda: Direct.direct_draws > before + 40, 5000), (Direct.direct_draws, before))
     host_quit()
+    lose_context()
     advance(5000)
-    check("exit without Qt rendering releases the second generation",
-          exit_state.get("rc") == 0 and Decoder.freed == 2 and not Direct.images and not Direct.pending_gpu,
-          (exit_state, Decoder.freed, Direct.images, Direct.pending_gpu))
+    check("clean exit after scene invalidation releases the second generation",
+          exit_state.get("rc") == 0 and Decoder.freed == 2 and not Direct.images and not Direct.textures
+          and not Direct.syncs and not Direct.pending_gpu,
+          (exit_state, Decoder.freed, Direct.images, Direct.textures, Direct.syncs))
+
+
+def direct_hidden_stalled():
+    connected()
+    live()
+    check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.gpu_delay = 160
+    emit("afterRendering()")
+    place(2)
+    advance(2000)
+    check("hiding without render or scene invalidation retains OMX storage and reports failure",
+          Decoder.freed == 0 and Direct.images and Direct.textures and props["live"] == -6,
+          (Decoder.freed, len(Direct.images), len(Direct.textures), props))
+    host_quit()
+    advance(3000)
+    check("retained hidden shutdown is bounded and reports failure",
+          exit_state.get("rc") == 1 and Decoder.freed == 0, exit_state)
+
+
+def direct_delayed_swap():
+    connected()
+    live()
+    check("direct rendering warms up", until(lambda: Direct.direct_draws >= 15 and len(Direct.images) >= Decoder.ports[1][4], 1500))
+    Direct.withhold_swaps = 3
+    before = Direct.direct_draws
+    advance(200)
+    check("withholding consecutive swaps keeps buffers pinned until GPU completion without overwriting",
+          Direct.direct_draws >= before + 3 and not Direct.overwrite_errors and Direct.finishes == 0,
+          (Direct.direct_draws, before, Direct.overwrite_errors, Direct.finishes))
+    # Redraw the same frame after one swap, then advance with another swap withheld so the refreshed fence still gates reuse.
+    emit("frameSwapped()")
+    emit("afterRendering()")
+    Direct.withhold_swaps = 2
+    advance(200)
+    for _ in range(4):
+        emit("afterRendering()")
+    advance(1000)
+    check("direct playback stays healthy after delayed swaps and redraws",
+          Direct.direct_draws > before + 40 and Direct.sub_after_direct == 0 and not Direct.overwrite_errors
+          and Direct.finishes == 0 and props["live"] == 2,
+          (Direct.direct_draws, Direct.sub_after_direct, Direct.overwrite_errors, Direct.finishes, props))
+    place(3)
+    check("Home teardown after delayed swaps releases all images and fences cleanly",
+          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures
+          and not Direct.syncs and not Direct.pending_gpu and Direct.finishes == 1,
+          (Decoder.freed, Direct.images, Direct.textures, Direct.syncs, Direct.finishes))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+
+
+def direct_no_fence():
+    connected()
+    live()
+    check("without fence sync, direct mode preserves texture caching with synchronized draws",
+          until(lambda: Direct.direct_draws >= 20, 1500)
+          and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0
+          and Direct.finishes >= Direct.direct_draws and Direct.sub_after_direct == 0,
+          (Direct.direct_draws, Direct.imports, Direct.destroys, Direct.finishes, Direct.sub_after_direct))
+    Direct.withhold_swaps = 3
+    advance(600)
+    check("synchronized cached fallback remains safe when swaps are withheld",
+          not Direct.overwrite_errors and props["live"] == 2, (Direct.overwrite_errors, props))
+    place(3)
+    check("Home teardown releases cached images cleanly without fence sync",
+          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures and not Direct.syncs)
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+
+
+def direct_delayed_release():
+    connected()
+    live()
+    check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.delay_render_until = now + 300
+    press(2, 0)
+    advance(260)
+    check("delayed visible render keeps OMX storage alive instead of timing out early",
+          Decoder.freed == 0 and Direct.images and Direct.textures and Direct.finishes == 0,
+          (Decoder.freed, len(Direct.images), len(Direct.textures), Direct.finishes))
+    check("once visible rendering resumes, render-thread release frees OMX cleanly",
+          until(lambda: Decoder.freed == 1 and now_is("live", "stopping", "requested") == (0, 0, 0), 2000)
+          and not Direct.images and not Direct.textures and not Direct.syncs and Direct.finishes == 1,
+          (Decoder.freed, props, Direct.images, Direct.textures, Direct.syncs, Direct.finishes))
+    press(2, 1)
+    live()
+    check("second generation starts", until(lambda: Direct.direct_draws > 30, 1500))
+    Direct.delay_render_until = now + 5000
+    press(2, 0)
+    advance(2000)
+    check("stalled visible render past timeout retains OMX storage and reports failure",
+          Decoder.freed == 1 and Direct.images and Direct.textures and props["live"] == -6,
+          (Decoder.freed, len(Direct.images), len(Direct.textures), props))
+    host_quit()
+    advance(3000)
+    check("stalled release exits boundedly with failure",
+          exit_state.get("rc") == 1 and Decoder.freed == 1, exit_state)
 
 
 def direct_overlay_teardown():
@@ -7586,10 +7796,12 @@ def direct():
     check("camera takeover and return keeps direct zero-copy healthy",
           props.get("live") == 2 and not Direct.overwrite_errors, (props, Direct.overwrite_errors))
     host_quit()
+    lose_context()
     advance(5000)
     check("clean exit destroys all EGLImages and keeps direct.good",
-          exit_state.get("rc") == 0 and not Direct.images and "direct.good" in data_files() and "direct.try" not in data_files(),
-          (exit_state, Direct.images, data_files()))
+          exit_state.get("rc") == 0 and not Direct.images and not Direct.textures and not Direct.syncs
+          and "direct.good" in data_files() and "direct.try" not in data_files(),
+          (exit_state, Direct.images, Direct.textures, Direct.syncs, data_files()))
 
 
 def direct_rgba():
@@ -8520,9 +8732,9 @@ def speed():
     check("speed benchmark ran cached zero-copy playback and released cleanly",
           Direct.direct_draws > 300 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0
           and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.finishes == 1
-          and not Direct.images and not Direct.textures,
+          and not Direct.images and not Direct.textures and not Direct.syncs,
           (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct,
-           Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures))
+           Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures, Direct.syncs))
 
 
 def refused():

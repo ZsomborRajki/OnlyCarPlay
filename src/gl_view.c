@@ -55,6 +55,9 @@ enum {
   GL_BLEND_SRC_ALPHA = 0x80CB,
   EGL_NATIVE_PIXMAP_KHR = 0x30B0,
   EGL_IMAGE_PRESERVED_KHR = 0x30D2,
+  EGL_SYNC_FENCE_KHR = 0x30F9,
+  EGL_TIMEOUT_EXPIRED_KHR = 0x30F5,
+  EGL_CONDITION_SATISFIED_KHR = 0x30F6,
   EGL_NONE = 0x3038,
   PIXMAP_BGRA8888 = 2,
   PILL_W = 84,
@@ -65,8 +68,7 @@ enum {
   DIRECT_POLICY_NO = 0,
   DIRECT_POLICY_NEW = 1,
   DIRECT_POLICY_GOOD = 2,
-  DIRECT_RELEASE_WAIT_MS = 250,
-  DIRECT_GPU_DRAIN_MS = 85
+  DIRECT_RELEASE_WAIT_MS = 1000
 };
 
 #define GL_FUNCS(X) \
@@ -136,9 +138,11 @@ typedef struct {
 
 static struct {
   void *(*get_display)(void);
-  void *display;
   void *(*create_image)(void *, void *, unsigned, void *, const int *);
   unsigned (*destroy_image)(void *, void *);
+  void *(*create_sync)(void *, unsigned, const int *);
+  unsigned (*destroy_sync)(void *, void *);
+  int (*client_wait_sync)(void *, void *, int, u64);
 } egl_api;
 
 static sys_lock view_lock, draw_lock;
@@ -160,7 +164,10 @@ static int direct_order = -1;
 static int direct_looks;
 static u32 direct_cur_gen, direct_frames;
 typedef struct {
+  void *display;
   void *handle;
+  void *sync_display;
+  void *sync;
   unsigned tex;
   const u8 *data;
 } direct_slot;
@@ -168,12 +175,10 @@ typedef struct {
 static direct_slot direct_cache[DECODER_MAX_DIRECT];
 static int direct_cache_count;
 static u32 direct_cache_gen;
-static unsigned orphan_tex[DECODER_MAX_DIRECT];
-static int orphan_count;
+static int direct_use_fence;
+static volatile u32 direct_sync_mask;
 static volatile int direct_release_req;
 static int direct_release_failed;
-static int direct_drawn;
-static u32 last_direct_draw_at;
 static HANDLE ev_direct_released;
 
 static u8 want_y[TEST_H][MAX_TEST_W] __attribute__((aligned(16)));
@@ -232,6 +237,10 @@ static int load_egl(void)
   if (!egl_api.get_display || !get_proc) return 0;
   egl_api.create_image = get_proc("eglCreateImageKHR");
   egl_api.destroy_image = get_proc("eglDestroyImageKHR");
+  egl_api.create_sync = get_proc("eglCreateSyncKHR");
+  egl_api.destroy_sync = get_proc("eglDestroySyncKHR");
+  egl_api.client_wait_sync = get_proc("eglClientWaitSyncKHR");
+  direct_use_fence = egl_api.create_sync && egl_api.destroy_sync && egl_api.client_wait_sync;
   return egl_api.create_image && egl_api.destroy_image;
 }
 
@@ -261,9 +270,26 @@ int gl_view_init(void)
 
 void gl_view_set_visible(int visible)
 {
-  int v = visible ? 1 : 0;
-  __atomic_store_n(&gl_visible, v, __ATOMIC_RELEASE);
-  if (!v && ev_direct_released) SetEvent(ev_direct_released);
+  __atomic_store_n(&gl_visible, visible ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+static int destroy_direct_syncs_locked(void)
+{
+  u32 mask = __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE), live = 0;
+  int ok = 1;
+  for (int i = 0; mask; i++, mask >>= 1) {
+    if (!(mask & 1u) || !direct_cache[i].sync) continue;
+    if (direct_cache[i].sync_display && egl_api.destroy_sync &&
+        egl_api.destroy_sync(direct_cache[i].sync_display, direct_cache[i].sync)) {
+      direct_cache[i].sync = 0;
+      direct_cache[i].sync_display = 0;
+    } else {
+      ok = 0;
+      live |= 1u << (unsigned)i;
+    }
+  }
+  __atomic_store_n(&direct_sync_mask, live, __ATOMIC_RELEASE);
+  return ok;
 }
 
 void gl_view_invalidate(void)
@@ -278,13 +304,13 @@ void gl_view_invalidate(void)
   memset(tex_h, 0, sizeof tex_h);
   tex_slot = 0;
   memset(direct_progs, 0, sizeof direct_progs);
-  orphan_count = 0;
-  int ok = 1, remaining = 0;
+  int ok = destroy_direct_syncs_locked(), remaining = 0;
   for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
     direct_cache[i].tex = 0;
     if (!direct_cache[i].handle) continue;
-    if (egl_api.display && egl_api.destroy_image(egl_api.display, direct_cache[i].handle)) {
+    if (direct_cache[i].display && egl_api.destroy_image(direct_cache[i].display, direct_cache[i].handle)) {
       direct_cache[i].handle = 0;
+      direct_cache[i].display = 0;
       direct_cache[i].data = 0;
     } else {
       ok = 0;
@@ -292,18 +318,19 @@ void gl_view_invalidate(void)
     }
   }
   direct_cache_count = remaining;
-  if (!remaining) {
+  if (!remaining && ok) {
     direct_cache_gen = 0;
-    direct_drawn = 0;
     set_try_mark(0);
   }
   if (!ok) direct_release_failed = 1;
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
   if (ev_direct_released) SetEvent(ev_direct_released);
-  egl_api.display = 0;
   direct_order = -1;
   direct_looks = 0;
-  if (direct_policy != DIRECT_POLICY_NO) decoder_release_gl(ok && !direct_release_failed ? DECODER_DIRECT_PROBE : -1);
+  if (direct_policy != DIRECT_POLICY_NO) {
+    decoder_release_gl(ok && !direct_release_failed ? DECODER_DIRECT_PROBE : -1,
+                       ok && !direct_release_failed ? -2 : -1);
+  }
   sys_lock_leave(&draw_lock);
 }
 
@@ -445,14 +472,12 @@ static int ensure_direct_prog(int order)
   return 1;
 }
 
-static void *make_egl_image(u32 addr, int stride, int total_rows)
+static void *make_egl_image(void *dpy, u32 addr, int stride, int total_rows)
 {
   static const int keep[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
   u32 pixmap[4] = { (u32)(stride / 4), (u32)total_rows, PIXMAP_BGRA8888, addr };
-  if (!addr || (addr & 15u)) return 0;
-  egl_api.display = egl_api.get_display();
-  if (!egl_api.display) return 0;
-  return egl_api.create_image(egl_api.display, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep);
+  if (!dpy || !addr || (addr & 15u)) return 0;
+  return egl_api.create_image(dpy, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep);
 }
 
 static void make_nearest_tex(unsigned *tex)
@@ -465,6 +490,42 @@ static void make_nearest_tex(unsigned *tex)
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+static void poll_direct_fences_locked(void)
+{
+  u32 mask = __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE);
+  if (!mask) return;
+  u32 done = 0, live = 0;
+  int failed = 0;
+  for (int i = 0; mask; i++, mask >>= 1) {
+    if (!(mask & 1u)) continue;
+    direct_slot *slot = &direct_cache[i];
+    if (!slot->sync) continue;
+    int st = (slot->sync_display && egl_api.client_wait_sync)
+      ? egl_api.client_wait_sync(slot->sync_display, slot->sync, 0, 0) : 0;
+    if (st == EGL_CONDITION_SATISFIED_KHR) {
+      if (egl_api.destroy_sync && egl_api.destroy_sync(slot->sync_display, slot->sync)) {
+        slot->sync = 0;
+        slot->sync_display = 0;
+        done |= 1u << (unsigned)i;
+      } else {
+        failed = 1;
+        live |= 1u << (unsigned)i;
+      }
+    } else if (st == EGL_TIMEOUT_EXPIRED_KHR) {
+      live |= 1u << (unsigned)i;
+    } else {
+      failed = 1;
+      live |= 1u << (unsigned)i;
+    }
+  }
+  __atomic_store_n(&direct_sync_mask, live, __ATOMIC_RELEASE);
+  if (done) decoder_direct_gpu_done(direct_cache_gen, done);
+  if (failed) {
+    direct_release_failed = 1;
+    decoder_release_gl(-1, -1);
+  }
+}
+
 static int release_direct_cache_gl(void)
 {
   if (!direct_cache_count) {
@@ -475,6 +536,10 @@ static int release_direct_cache_gl(void)
     direct_release_failed = 1;
     return 0;
   }
+  if (drain_errors() < 0) {
+    direct_release_failed = 1;
+    return 0;
+  }
   gl_finish();
   for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
     if (direct_cache[i].tex) {
@@ -482,50 +547,17 @@ static int release_direct_cache_gl(void)
       direct_cache[i].tex = 0;
     }
   }
-  int cleanup_error = drain_errors();
-  int ok = !cleanup_error;
-  int remaining = 0;
-  for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
-    if (!direct_cache[i].handle) continue;
-    if (egl_api.display && egl_api.destroy_image(egl_api.display, direct_cache[i].handle)) {
-      direct_cache[i].handle = 0;
-      direct_cache[i].data = 0;
-    } else {
-      ok = 0;
-      remaining++;
-    }
-  }
-  direct_cache_count = remaining;
-  if (!remaining) {
-    direct_cache_gen = 0;
-    direct_drawn = 0;
-    set_try_mark(0);
-  }
-  if (!ok) direct_release_failed = 1;
-  return ok;
-}
-
-static int release_direct_cache_offscreen(void)
-{
-  if (!direct_cache_count) {
-    set_try_mark(0);
-    return !direct_release_failed;
-  }
-  if (direct_release_failed || gl_ready < 0) {
+  if (drain_errors()) {
     direct_release_failed = 1;
     return 0;
   }
-  for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
-    if (direct_cache[i].tex) {
-      if (orphan_count < DECODER_MAX_DIRECT) orphan_tex[orphan_count++] = direct_cache[i].tex;
-      direct_cache[i].tex = 0;
-    }
-  }
-  int ok = 1, remaining = 0;
+  int ok = destroy_direct_syncs_locked();
+  int remaining = 0;
   for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
     if (!direct_cache[i].handle) continue;
-    if (egl_api.display && egl_api.destroy_image(egl_api.display, direct_cache[i].handle)) {
+    if (direct_cache[i].display && egl_api.destroy_image(direct_cache[i].display, direct_cache[i].handle)) {
       direct_cache[i].handle = 0;
+      direct_cache[i].display = 0;
       direct_cache[i].data = 0;
     } else {
       ok = 0;
@@ -533,9 +565,8 @@ static int release_direct_cache_offscreen(void)
     }
   }
   direct_cache_count = remaining;
-  if (!remaining) {
+  if (!remaining && ok) {
     direct_cache_gen = 0;
-    direct_drawn = 0;
     set_try_mark(0);
   }
   if (!ok) direct_release_failed = 1;
@@ -556,14 +587,18 @@ static direct_slot *ensure_cached_slot(const decoder_image *image)
   }
   if (direct_policy != DIRECT_POLICY_GOOD) set_try_mark(1);
   if (drain_errors() < 0) return 0;
-  void *handle = make_egl_image((u32)(size_t)image->data, image->stride, image->rows * 3 / 2);
+  void *dpy = egl_api.get_display();
+  void *handle = make_egl_image(dpy, (u32)(size_t)image->data, image->stride, image->rows * 3 / 2);
   unsigned tex = 0;
   if (handle) {
     make_nearest_tex(&tex);
     if (tex) glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, handle);
   }
   if (!drain_errors() && handle && tex) {
+    slot->display = dpy;
     slot->handle = handle;
+    slot->sync_display = 0;
+    slot->sync = 0;
     slot->tex = tex;
     slot->data = image->data;
     direct_cache_gen = image->gen;
@@ -573,8 +608,11 @@ static direct_slot *ensure_cached_slot(const decoder_image *image)
   if (gl_ready > 0) {
     if (tex) glDeleteTextures(1, &tex);
     int err = drain_errors();
-    if (handle && !egl_api.destroy_image(egl_api.display, handle)) {
+    if (handle && !egl_api.destroy_image(dpy, handle)) {
+      slot->display = dpy;
       slot->handle = handle;
+      slot->sync_display = 0;
+      slot->sync = 0;
       slot->tex = 0;
       slot->data = image->data;
       direct_cache_gen = image->gen;
@@ -590,7 +628,10 @@ static direct_slot *ensure_cached_slot(const decoder_image *image)
     direct_policy = DIRECT_POLICY_NO;
     decoder_set_direct_enabled(0);
   } else if (handle) {
+    slot->display = dpy;
     slot->handle = handle;
+    slot->sync_display = 0;
+    slot->sync = 0;
     slot->tex = tex;
     slot->data = image->data;
     direct_cache_gen = image->gen;
@@ -739,11 +780,6 @@ static int probe_image(const decoder_image *image, int cw, int ch)
 }
 static int service_direct_release_locked(void)
 {
-  if (orphan_count && gl_ready > 0) {
-    glDeleteTextures(orphan_count, orphan_tex);
-    orphan_count = 0;
-    drain_errors();
-  }
   if (!__atomic_load_n(&direct_release_req, __ATOMIC_ACQUIRE)) return 0;
   release_direct_cache_gl();
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
@@ -796,20 +832,21 @@ static void draw_locked(void)
   const u8 *uv = 0;
   decoder_image image;
   if (service_direct_release_locked()) return;
+  poll_direct_fences_locked();
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
   if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing() || carplay_overlay) return;
   const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &pitch, &fresh, &image);
   if (!luma || fw != w || fh != h) {
-    if (image.mode) decoder_release_gl(image.mode);
+    if (image.mode) decoder_release_gl(image.mode, -1);
     return;
   }
 
   int s = fresh ? tex_slot ^ 1 : tex_slot;
   int resized = pitch != tex_w[s] || fh != tex_h[s];
   if (resized && image.mode != DECODER_DIRECT_ALL && drain_errors() < 0) {
-    if (image.mode) decoder_release_gl(DECODER_DIRECT_OFF);
+    if (image.mode) decoder_release_gl(DECODER_DIRECT_OFF, -1);
     return;
   }
 
@@ -842,13 +879,20 @@ static void draw_locked(void)
   }
   int align_changed = 0;
   if (gl_ready > 0) {
-    int mode = image.mode, draw_error = 0;
+    int mode = image.mode, draw_error = 0, gpu_slot = -1;
     int use_direct = mode == DECODER_DIRECT_ALL;
+    direct_slot *slot = 0;
     if (use_direct) {
-      direct_slot *slot = direct_order >= 0 && direct_progs[direct_order].id ? ensure_cached_slot(&image) : 0;
+      if (drain_errors() < 0) {
+        if (direct_cache_count) direct_release_failed = 1;
+        mode = direct_cache_count || direct_release_failed ? -1 : DECODER_DIRECT_OFF;
+        goto release;
+      }
+      slot = direct_order >= 0 && direct_progs[direct_order].id ? ensure_cached_slot(&image) : 0;
       if (!slot) {
         if (!direct_release_failed && gl_ready > 0 && direct_cache_count) release_direct_cache_gl();
         mode = direct_release_failed ? -1 : DECODER_DIRECT_OFF;
+        gpu_slot = direct_release_failed ? -1 : -2;
         goto release;
       }
       const direct_prog_t *dp = &direct_progs[direct_order];
@@ -915,8 +959,34 @@ static void draw_locked(void)
     glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (use_direct) {
-      direct_drawn = 1;
-      last_direct_draw_at = GetTickCount();
+      if (direct_use_fence) {
+        if (slot->sync) {
+          if (slot->sync_display && egl_api.destroy_sync(slot->sync_display, slot->sync)) {
+            slot->sync = 0;
+            slot->sync_display = 0;
+            __atomic_and_fetch(&direct_sync_mask, ~(1u << (unsigned)image.idx), __ATOMIC_RELEASE);
+          } else {
+            direct_release_failed = 1;
+          }
+        }
+        if (!direct_release_failed) {
+          void *sync = slot->display ? egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0) : 0;
+          if (sync) {
+            slot->sync = sync;
+            slot->sync_display = slot->display;
+            __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image.idx, __ATOMIC_RELEASE);
+            gpu_slot = image.idx;
+          } else {
+            direct_use_fence = 0;
+            gl_finish();
+            if (!destroy_direct_syncs_locked()) direct_release_failed = 1;
+            else gpu_slot = -2;
+          }
+        }
+      } else {
+        gl_finish();
+        gpu_slot = -2;
+      }
     }
     if (gl_pill_prog) {
       int px = FULL_X + (FULL_W - PILL_W) / 2;
@@ -941,22 +1011,31 @@ release:
     if (gl_ready < 0 && !gl_view_state) {
       if (image.mode) {
         if (direct_cache_count) direct_release_failed = 1;
-        decoder_release_gl(direct_cache_count || direct_release_failed ? -1 : DECODER_DIRECT_OFF);
+        decoder_release_gl(direct_cache_count || direct_release_failed ? -1 : DECODER_DIRECT_OFF, -1);
       }
       return;
     }
     if (image.mode) {
       if (direct_release_failed) {
         mode = -1;
+        gpu_slot = -1;
       } else if (use_direct && draw_error) {
-        if (!release_direct_cache_gl()) mode = -1;
-        else {
+        if (!release_direct_cache_gl()) {
+          mode = -1;
+          gpu_slot = -1;
+        } else {
           mode = DECODER_DIRECT_OFF;
+          gpu_slot = -2;
           direct_policy = DIRECT_POLICY_NO;
           decoder_set_direct_enabled(0);
         }
       } else if (mode == DECODER_DIRECT_OFF && direct_cache_count) {
-        if (!release_direct_cache_gl()) mode = -1;
+        if (!release_direct_cache_gl()) {
+          mode = -1;
+          gpu_slot = -1;
+        } else {
+          gpu_slot = -2;
+        }
       }
       if (mode == DECODER_DIRECT_OFF) set_try_mark(0);
       if (use_direct && mode == DECODER_DIRECT_ALL && fresh && direct_policy != DIRECT_POLICY_GOOD && ++direct_frames >= 100) {
@@ -965,11 +1044,11 @@ release:
         set_mark(L"direct.try2", 0);
         set_try_mark(0);
       }
-      decoder_release_gl(mode);
+      decoder_release_gl(mode, gpu_slot);
       if (gl_ready < 0 && !gl_view_state) return;
     }
   } else if (image.mode) {
-    decoder_release_gl(DECODER_DIRECT_OFF);
+    decoder_release_gl(DECODER_DIRECT_OFF, -1);
   }
 
   if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
@@ -995,6 +1074,14 @@ void gl_view_draw(void)
   sys_lock_leave(&draw_lock);
 }
 
+void gl_view_poll_direct(void)
+{
+  if (!gl_inited || !__atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) return;
+  sys_lock_enter(&draw_lock);
+  poll_direct_fences_locked();
+  sys_lock_leave(&draw_lock);
+}
+
 void gl_view_release_gl(void)
 {
   if (!gl_inited) return;
@@ -1017,9 +1104,7 @@ int gl_view_release_direct(void)
   sys_lock_enter(&draw_lock);
   int failed = direct_release_failed;
   int any = direct_cache_count > 0;
-  int closed = __atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE);
-  int visible = __atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE);
-  if (any && !failed && !closed && visible) {
+  if (any && !failed) {
     if (ev_direct_released) ResetEvent(ev_direct_released);
     __atomic_store_n(&direct_release_req, 1, __ATOMIC_RELEASE);
   }
@@ -1029,37 +1114,32 @@ int gl_view_release_direct(void)
     set_try_mark(0);
     return 1;
   }
-  if (!closed && visible) {
-    if (decoder_on_frame) decoder_on_frame();
-    for (u32 t = GetTickCount(); __atomic_load_n(&direct_release_req, __ATOMIC_ACQUIRE) &&
-         !__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE) &&
-         __atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) &&
-         GetTickCount() - t < DIRECT_RELEASE_WAIT_MS; ) {
-      if (ev_direct_released) WaitForSingleObject(ev_direct_released, 20);
-      else Sleep(10);
+  u32 start = GetTickCount(), last_poke = start - 50u;
+  for (;;) {
+    if (!__atomic_load_n(&direct_release_req, __ATOMIC_ACQUIRE)) break;
+    u32 now = GetTickCount();
+    if (now - start >= DIRECT_RELEASE_WAIT_MS) break;
+    if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) &&
+        decoder_on_frame && now - last_poke >= 50u) {
+      last_poke = now;
+      decoder_on_frame();
     }
+    u32 rem = DIRECT_RELEASE_WAIT_MS - (now - start);
+    u32 step = rem < 20u ? rem : 20u;
+    if (ev_direct_released) WaitForSingleObject(ev_direct_released, step);
+    else Sleep(step);
   }
   sys_lock_enter(&draw_lock);
   int still_any = direct_cache_count > 0;
   int still_failed = direct_release_failed;
-  int has_drawn = direct_drawn;
-  u32 drawn_at = last_direct_draw_at;
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
+  if (still_any) direct_release_failed = 1;
   sys_lock_leave(&draw_lock);
-  if (still_failed) return 0;
-  if (!still_any) return 1;
-  if (has_drawn) {
-    u32 elapsed = GetTickCount() - drawn_at;
-    if (elapsed < DIRECT_GPU_DRAIN_MS) Sleep(DIRECT_GPU_DRAIN_MS - elapsed);
-  }
-  sys_lock_enter(&draw_lock);
-  int ok = release_direct_cache_offscreen();
-  sys_lock_leave(&draw_lock);
-  return ok;
+  return !still_any && !still_failed;
 }
 
 void gl_view_shutdown(void)
 {
   __atomic_store_n(&gl_closed, 1, __ATOMIC_RELEASE);
-  if (ev_direct_released) SetEvent(ev_direct_released);
 }

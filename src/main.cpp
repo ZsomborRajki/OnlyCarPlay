@@ -82,6 +82,7 @@ extern "C" int ihu_main(void)
   carplay_start();
   int rc = QGuiApplication::exec();
   u32 start = GetTickCount();
+  view->window()->hide();
   gl_view_shutdown();
   int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();

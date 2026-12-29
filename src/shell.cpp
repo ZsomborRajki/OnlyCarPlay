@@ -183,6 +183,7 @@ public:
 
   void onSwapped()
   {
+    gl_view_poll_direct();
     awaiting_frame = false;
     if (!frames++ && plain_surface) DeleteFileW(plain_marker);
   }

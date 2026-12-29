@@ -11,29 +11,29 @@
     "cluster_writes": 0
   },
   "full view": {
-    "code": 95067512,
+    "code": 95324840,
     "written": 38901260,
     "uploaded": 0,
-    "gl": 6480,
+    "gl": 6600,
     "redraws": 120,
-    "calls": 26427,
-    "wakes": 1475,
+    "calls": 27431,
+    "wakes": 1497,
     "looks": 778,
     "cluster_writes": 30
   },
   "full view (cluster off)": {
-    "code": 2186280,
+    "code": 2442360,
     "written": 2026460,
     "uploaded": 0,
-    "gl": 6480,
+    "gl": 6600,
     "redraws": 120,
-    "calls": 11796,
-    "wakes": 1465,
+    "calls": 12796,
+    "wakes": 1485,
     "looks": 778,
     "cluster_writes": 0
   },
   "hidden": {
-    "code": 95370,
+    "code": 95274,
     "written": 704,
     "uploaded": 0,
     "gl": 0,

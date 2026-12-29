@@ -84,7 +84,8 @@ static u32 frame_cap[4];
 static u32 frame_ts[DIRECT_BASE + MAX_BUFS];
 static mirror_generation frame_gen[DIRECT_BASE + MAX_BUFS];
 static int frame_w, frame_h, frame_pitch;
-static int slot_newest = -1, slot_gl = -1, slot_prev = -1, slot_mirror = -1;
+static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
+static u32 direct_gpu_busy;
 static enum { FLIP_IDLE, FLIP_RESERVED, FLIP_OBSOLETE } mirror_flip;
 static u8 *mirror_pixels;
 static size_t mirror_bytes;
@@ -216,22 +217,29 @@ static int close_core(void)
 static void direct_maybe_return(int slot)
 {
   if (!capture_on || slot < DIRECT_BASE) return;
-  if (slot == slot_newest || slot == slot_gl || slot == slot_prev || slot == slot_mirror) return;
+  if (slot == slot_newest || slot == slot_gl || slot == slot_mirror) return;
   int k = slot - DIRECT_BASE;
-  if (k == direct_held) return;
+  if (k < 0 || k >= MAX_BUFS || k == direct_held) return;
+  if (direct_gpu_busy & (1u << (unsigned)k)) return;
   direct_back[direct_back_in++ % OUT_QUEUE] = k;
   SetEvent(ev_filled);
 }
 
 static void forget_direct_gl(void)
 {
-  int a = slot_newest, b = slot_gl, c = slot_prev;
-  if (slot_newest >= DIRECT_BASE) slot_newest = -1;
-  if (slot_gl >= DIRECT_BASE) slot_gl = -1;
-  if (slot_prev >= DIRECT_BASE) slot_prev = -1;
-  direct_maybe_return(a);
-  if (b != a) direct_maybe_return(b);
-  if (c != a && c != b) direct_maybe_return(c);
+  u32 mask = direct_gpu_busy;
+  if (slot_newest >= DIRECT_BASE) {
+    mask |= 1u << (unsigned)(slot_newest - DIRECT_BASE);
+    slot_newest = -1;
+  }
+  if (slot_gl >= DIRECT_BASE) {
+    mask |= 1u << (unsigned)(slot_gl - DIRECT_BASE);
+    slot_gl = -1;
+  }
+  direct_gpu_busy = 0;
+  for (int k = 0; mask; k++, mask >>= 1) {
+    if (mask & 1u) direct_maybe_return(DIRECT_BASE + k);
+  }
 }
 
 static int find_out_buf(const omx_buf *b)
@@ -258,6 +266,7 @@ static void check_direct_ready(void)
   direct_ready = ok;
   direct_mode = ok ? DECODER_DIRECT_PROBE : DECODER_DIRECT_OFF;
   direct_held = -1;
+  direct_gpu_busy = 0;
   direct_back_in = direct_back_out = 0;
   direct_count = ok ? (int)count : 0;
   direct_stride = ok ? (int)stride : 0;
@@ -277,10 +286,10 @@ static int close_omx(void)
   direct_ready = 0;
   direct_mode = DECODER_DIRECT_OFF;
   direct_held = -1;
+  direct_gpu_busy = 0;
   direct_back_out = direct_back_in;
   if (slot_newest >= DIRECT_BASE) slot_newest = -1;
   if (slot_gl >= DIRECT_BASE) slot_gl = -1;
-  if (slot_prev >= DIRECT_BASE) slot_prev = -1;
   sys_lock_leave(&dec_lock);
   for (u32 t = GetTickCount(); ; Sleep(2)) {
     sys_lock_enter(&dec_lock);
@@ -753,16 +762,15 @@ static int capture_active_locked(void)
 
 static u32 direct_held_count_locked(void)
 {
-  int slots[5] = { slot_newest, slot_gl, slot_prev, slot_mirror,
-                   direct_held >= 0 ? DIRECT_BASE + direct_held : -1 };
+  u32 mask = direct_gpu_busy;
+  if (slot_newest >= DIRECT_BASE) mask |= 1u << (unsigned)(slot_newest - DIRECT_BASE);
+  if (slot_gl >= DIRECT_BASE) mask |= 1u << (unsigned)(slot_gl - DIRECT_BASE);
+  if (slot_mirror >= DIRECT_BASE) mask |= 1u << (unsigned)(slot_mirror - DIRECT_BASE);
+  if (direct_held >= 0) mask |= 1u << (unsigned)direct_held;
   u32 n = 0;
-  for (int i = 0; i < 5; i++) {
-    if (slots[i] < DIRECT_BASE) continue;
-    int dup = 0;
-    for (int j = 0; j < i; j++) {
-      if (slots[j] == slots[i]) dup = 1;
-    }
-    if (!dup) n++;
+  while (mask) {
+    mask &= mask - 1u;
+    n++;
   }
   return n;
 }
@@ -871,10 +879,12 @@ static DWORD capture_thread(void *unused)
   u32 wait = 250;
   for (;;) {
     WaitForSingleObject(ev_filled, wait);
+    int polled = 0;
     for (;;) {
       omx_buf *batch[MAX_BUFS];
       omx_buf *previous = 0;
       u32 count = 0, pictures = 0;
+      int need_poll = 0;
       wait = 250;
       sys_lock_enter(&dec_lock);
       if (capture_active_locked()) {
@@ -894,9 +904,18 @@ static DWORD capture_thread(void *unused)
           int k = direct_back[direct_back_out++ % OUT_QUEUE];
           batch[count++] = out_all[k];
         }
+        if (!count && direct_gpu_busy) {
+          if (!polled) need_poll = 1;
+          else if (wait > 16) wait = 16;
+        }
         copying = count != 0;
       }
       sys_lock_leave(&dec_lock);
+      if (need_poll) {
+        polled = 1;
+        gl_view_poll_direct();
+        continue;
+      }
       if (!count) break;
       u32 before = decoder_frames;
       if (pictures) publish_batch(batch, pictures, previous);
@@ -968,7 +987,7 @@ void decoder_set_direct_enabled(int on)
   __atomic_store_n(&direct_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
 }
 
-void decoder_release_gl(int mode)
+void decoder_release_gl(int mode, int gpu_slot)
 {
   if (!threads_ready) return;
   sys_lock_enter(&dec_lock);
@@ -985,6 +1004,15 @@ void decoder_release_gl(int mode)
   }
   rendering = 0;
   if (direct_ready) {
+    if (gpu_slot >= 0 && gpu_slot < MAX_BUFS) {
+      direct_gpu_busy |= 1u << (unsigned)gpu_slot;
+    } else if (gpu_slot == -2 && direct_gpu_busy) {
+      u32 cleared = direct_gpu_busy;
+      direct_gpu_busy = 0;
+      for (int k = 0; cleared; k++, cleared >>= 1) {
+        if (cleared & 1u) direct_maybe_return(DIRECT_BASE + k);
+      }
+    }
     if (direct_held >= 0) {
       int k = direct_held;
       direct_held = -1;
@@ -992,6 +1020,20 @@ void decoder_release_gl(int mode)
     }
     if (direct_mode == DECODER_DIRECT_ALL && mode != DECODER_DIRECT_ALL) forget_direct_gl();
     direct_mode = mode;
+  }
+  sys_lock_leave(&dec_lock);
+}
+
+void decoder_direct_gpu_done(u32 gen, u32 mask)
+{
+  if (!threads_ready || !mask) return;
+  sys_lock_enter(&dec_lock);
+  if (capture_on && direct_ready && gen == direct_gen) {
+    u32 cleared = direct_gpu_busy & mask;
+    direct_gpu_busy &= ~cleared;
+    for (int k = 0; cleared; k++, cleared >>= 1) {
+      if (cleared & 1u) direct_maybe_return(DIRECT_BASE + k);
+    }
   }
   sys_lock_leave(&dec_lock);
 }
@@ -1253,8 +1295,7 @@ const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh,
     *fresh = gl_fresh || slot_gl != slot_newest;
     gl_fresh = 0;
     if (slot_gl != slot_newest) {
-      int old = slot_prev;
-      slot_prev = slot_gl >= DIRECT_BASE ? slot_gl : -1;
+      int old = slot_gl;
       slot_gl = slot_newest;
       direct_maybe_return(old);
     }

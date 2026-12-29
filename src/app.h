@@ -103,7 +103,8 @@ typedef struct {
   int idx, count, stride, rows, mode;
   u32 gen;
 } decoder_image;
-void decoder_release_gl(int mode);
+void decoder_release_gl(int mode, int gpu_slot);
+void decoder_direct_gpu_done(u32 gen, u32 mask);
 void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_watch_output(void);
 void decoder_fallback_if_stalled(void);
@@ -125,6 +126,7 @@ void gl_view_place(int x, int y, int w, int h);
 void gl_view_set_visible(int visible);
 void gl_view_invalidate(void);
 void gl_view_draw(void);
+void gl_view_poll_direct(void);
 void gl_view_release_gl(void);
 int gl_view_needs_release(void);
 int gl_view_release_direct(void);
