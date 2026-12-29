@@ -44,6 +44,7 @@ STORIES = [
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
+    "clustercamerablx", "clustercovercommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
@@ -452,7 +453,7 @@ def on_call(_uc, at, _size, _):
             r = int(wstr(arg(2)) == "11.103")
         elif code == 0x8000000C:
             reg = u32(arg(2))
-            if STORY == "clusterprecommit" and Cluster.pause_flip and reg == 0x27D:
+            if STORY in ("clusterprecommit", "clustercovercommit") and Cluster.pause_flip and reg == 0x27D:
                 Cluster.paused = True
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             w32(arg(4), Cluster.regs[reg])
@@ -461,8 +462,11 @@ def on_call(_uc, at, _size, _):
         elif code == 0x80000008:
             assert u32(arg(2)) == 2
             r1, v1, r2, v2 = u32(arg(2) + 4), u32(arg(2) + 8), u32(arg(2) + 16), u32(arg(2) + 20)
-            if STORY == "clusterblx" and not Cluster.writes:
-                assert now_is("live", "pictureHeight") == (2, 480)
+            if STORY in ("clusterblx", "clustercamerablx") and not Cluster.writes:
+                if STORY == "clustercamerablx":
+                    assert now_is("live", "covered") == (3, 1)
+                else:
+                    assert now_is("live", "pictureHeight") == (2, 480)
                 assert bytes(uc.mem_read(arg(2), arg(3))) == Cluster.request
                 buf = Cluster.buffers[v1]
                 Cluster.retired = not any(uc.mem_read(buf, sizes[buf]))
@@ -1250,7 +1254,7 @@ def decode(d_):
         if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
-        if STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx"):
+        if STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx"):
             pixels = p[14] * p[15]
             uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
             if STORY == "clusterstatic":
@@ -2961,6 +2965,9 @@ def clusterblx():
         assert props["pictureHeight"] == 856 and u32(Cluster.buffers[phys])
         Cluster.request = bytes(uc.mem_read(arg(2), arg(3)))
         Cluster.paused = True
+        if STORY == "clustercamerablx":
+            Car.menu(0)
+            return pause("Retry", now + 200)
         units = settings(748, 480) + [b"\x25" + bytes(200)]
         Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
         pause("Retry", NEVER, on=lambda: now_is("live", "pictureHeight") == (2, 480))
@@ -2978,12 +2985,26 @@ def clusterblx():
     check("discovery starts before the first write", until(lambda: cluster_kind_reads, 1000))
     advance(250)
     Cluster.kind = 2
-    check("the center resizes during preemption at the write instruction",
-          until(lambda: Cluster.writes, 1000) and Cluster.paused and Decoder.freed == 1, props)
+    if STORY == "clustercamerablx":
+        check("the camera takes over promptly during preemption at the write instruction",
+              until(lambda: Cluster.paused, 500) and until(lambda: now_is("live", "covered") == (3, 1), 100)
+              and not Cluster.writes and not Decoder.freed, props)
+        check("the delayed call completes during camera takeover",
+              until(lambda: Cluster.writes, 500) and not Decoder.freed, props)
+    else:
+        check("the center resizes during preemption at the write instruction",
+              until(lambda: Cluster.writes, 1000) and Cluster.paused and Decoder.freed == 1, props)
     check("the late call cannot display the retired frame", Cluster.retired)
     check("the obsolete plane is immediately restored", Cluster.writes[1:] == [Cluster.CARS], Cluster.writes)
+    if STORY == "clustercamerablx":
+        check("the camera keeps the display after restoration",
+              until(lambda: not Cluster.reserved, 500) and len(Cluster.writes) == 2 and not Decoder.freed, props)
+        Car.menu(3)
     check("the mirror resumes on the current generation",
           until(lambda: len(Cluster.writes) > 2 and Cluster.writes[-1][0] in Cluster.buffers, 1000))
+
+
+clustercamerablx = clusterblx
 
 
 def clustercommit():
@@ -2994,6 +3015,17 @@ def clustercommit():
     Cluster.pause_flip = True
     Cluster.kind = 2
     check("the first flip is pending", until(lambda: Cluster.paused, 500) and not Cluster.writes)
+    if STORY == "clustercovercommit":
+        Car.menu(5)
+        check("a popup covers the converted frame", until(lambda: now_is("live", "covered") == (3, 1), 500))
+        Car.menu(3)
+        check("the same decoder resumes before register validation finishes",
+              until(lambda: now_is("live", "covered") == (2, 0), 500) and not Decoder.freed)
+        Cluster.pause_flip = False
+        advance(1)
+        check("the pre-popup frame is rejected", not Cluster.writes, Cluster.writes)
+        check("the mirror presents a new frame", until(lambda: Cluster.writes, 1000))
+        return
     if STORY == "clusterprecommit":
         for height in (480, 856):
             units = settings(748, height) + [b"\x25" + bytes(200)]
@@ -3051,7 +3083,7 @@ def clustercommit():
                     and len(Cluster.writes) > 2 and Cluster.writes[-1] != Cluster.CARS, 1000), props)
 
 
-clusterprecommit = clustercommitstop = clustercommitstuck = clustercommitlate = clustercommit
+clustercovercommit = clusterprecommit = clustercommitstop = clustercommitstuck = clustercommitlate = clustercommit
 
 
 def clustercamerastart():

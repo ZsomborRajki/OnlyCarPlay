@@ -473,7 +473,7 @@ static int mirror_visible(int w, int h)
   return !stopping && enabled && carplay_is_showing() && w == carplay_w && h == carplay_h;
 }
 
-static int submit_frame(int generation, int w, int h)
+static int submit_frame(mirror_generation generation, int w, int h)
 {
   u32 a = 0, b = 0, order = 0;
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
@@ -561,7 +561,7 @@ static DWORD cluster_thread(void *unused)
         if (frame_count && elapsed < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - elapsed);
         render_nv12(buf_virt[buf_idx], y, uv, w, h);
       }
-      int generation = decoder_release_mirror();
+      mirror_generation generation = decoder_release_mirror();
       if (stopping || !enabled) close_cluster();
       else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
       Sleep(CADENCE_MS);

@@ -89,6 +89,8 @@ enum {
   DECODER_CFG_PPS = 2
 };
 
+typedef struct { int decoder; u32 cover; } mirror_generation;
+
 int decoder_prepare(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
@@ -100,8 +102,8 @@ void decoder_stop(void);
 int decoder_stopped(void);
 const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
 const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
-int decoder_release_mirror(void);
-int decoder_begin_mirror_flip(int generation, u8 *pixels, size_t bytes);
+mirror_generation decoder_release_mirror(void);
+int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
 int decoder_end_mirror_flip(void);
 
 int gl_view_init(void);
