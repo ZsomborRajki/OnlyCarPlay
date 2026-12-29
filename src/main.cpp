@@ -86,7 +86,6 @@ extern "C" int ihu_main(void)
   gl_view_shutdown();
   int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();
-  int saved = cluster_await_save(start);
-  if (!rc && (!cluster_restored || !carplay_restored || !saved)) rc = 1;
+  if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
   return rc;
 }

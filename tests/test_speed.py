@@ -7,7 +7,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "speed.json")
 TIGHT = {"gl", "redraws", "uploaded", "written"}
-PHASES = {"waiting": (4, 0, 1), "full view": (2, 120, 2), "full view (cluster off)": (2, 120, 0), "hidden": (4, 0, 0)}
+PHASES = {"waiting": (4, 0, False), "full view": (2, 120, True), "hidden": (4, 0, False)}
 METRICS = {
     "code": "bytes of code run",
     "written": "bytes written to memory",
@@ -22,7 +22,7 @@ METRICS = {
 
 
 def validate(name, g):
-    seconds, frames, cluster = PHASES[name]
+    seconds, frames, mirroring = PHASES[name]
     if g["seconds"] != seconds or any(g[k] != frames for k in ("came", "decoded", "drawn")):
         raise ValueError(f"{name}: expected {frames} frames in {seconds}s, got "
                          "%(came)d sent, %(decoded)d decoded, %(drawn)d drawn in %(seconds)gs" % g)
@@ -43,9 +43,9 @@ def validate(name, g):
         if i and abs(sent - g["sent"][i - 1] - 1000 / 60) > 0.01:
             raise ValueError(f"{name}: frame {seq} outside 60 fps cadence")
 
-    if g["cluster"] != cluster or g["kind"] != 2 or g["cluster_writes"] != len(g["flips"]):
+    if g["mirroring"] != mirroring or g["kind"] != 2 or g["cluster_writes"] != len(g["flips"]):
         raise ValueError(f"{name}: unexpected 12.3-inch cluster state or write count")
-    if cluster != 2:
+    if not mirroring:
         if g["flips"] or g["buffers"]:
             raise ValueError(f"{name}: unexpected mirror activity")
         return

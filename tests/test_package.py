@@ -95,7 +95,11 @@ class PackageTests(unittest.TestCase):
         forbidden = ("CreateProcess", "TerminateProcess", "Reg", "RemoveDirectory", "MoveFile", "ShellExecute")
         self.assertFalse([name for name in imports["COREDLL.dll"] if name.startswith(forbidden)])
         exe = (PACKAGE / EXE).read_bytes()
-        for removed in (b"pairedTouch", b"pairHid", b"pairState", b"Removal", b"closeAsked()", b"Lysview", b"clusterMode", b"clusterTrim"):
+        for removed in (
+            b"pairedTouch", b"pairHid", b"pairState", b"Removal", b"closeAsked()",
+            b"Lysview", b"clusterMode", b"clusterTrim", b"settingsOpen",
+            b"cluster.cfg", b"cluster.next", b"cluster.bak", b"glBlendFuncSeparate",
+        ):
             self.assertNotIn(removed, exe)
 
     def test_qml_ascii_only(self):

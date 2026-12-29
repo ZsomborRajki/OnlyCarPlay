@@ -88,7 +88,7 @@ public:
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
       asked_back(false), auto_launch(true), auto_full_sent(false), auto_full_expired(false), rearm_on_open(false),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
-      frame_pending(0), overlay_state(0), close_started(0), covered(0), prev_state(0), auto_full_at(0), last()
+      frame_pending(0), covered(0), prev_state(0), auto_full_at(0), last()
   {
     for (int i = 0; i < P_COUNT; i++) cached[i] = 0x7FFFFFFF;
   }
@@ -114,8 +114,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_CLUSTER, P_LAUNCHING, P_CAN_RESTART,
-    P_SETTINGS_OPEN, P_COUNT
+    P_LAUNCHING, P_CAN_RESTART, P_COUNT
   };
 
   QObject *root() { return reinterpret_cast<QObject *>(view->rootObject()); }
@@ -131,7 +130,6 @@ public:
   void onWill()
   {
     changing = true;
-    setOverlay(false);
     carplay_set_layout_pending(1);
     described = 0;
     armWatch();
@@ -156,8 +154,7 @@ public:
 
   void onDraw()
   {
-    if (!__atomic_load_n(&overlay_state, __ATOMIC_ACQUIRE)) gl_view_draw();
-    else if (gl_view_needs_release()) gl_view_release_gl();
+    gl_view_draw();
   }
 
   void onFrame()
@@ -167,8 +164,7 @@ public:
       view->quickWindow()->update();
       return;
     }
-    if (handlePendingClose()) return;
-    if (shown_key && window_visible && !carplay_overlay && carplay_is_showing() && seen_frames != decoder_frames) {
+    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames) {
       seen_frames = decoder_frames;
       view->quickWindow()->update();
     }
@@ -210,15 +206,6 @@ public:
       carplay_set_wanted(0);
       return;
     }
-    if (what == 8 && !val) {
-      setOverlay(false);
-      return;
-    }
-    if (what == 4 && !val) {
-      cluster_set_enabled(0);
-      setProp(P_CLUSTER, "cluster", cluster_status());
-      return;
-    }
     if (what == 6 && val == 1) {
       if (changing || !carplay_can_reset()) return;
       carplay_reset();
@@ -234,22 +221,12 @@ public:
       }
       return;
     }
-    if (changing || carplay_link <= 0) return;
-    if (what == 8 && val == 1 && fullView()) {
-      setOverlay(true);
-      return;
-    }
-    if (what == 4 && val == 1 && (fullView() || last.layoutState == 3)) {
-      cluster_set_enabled(1);
-      setProp(P_CLUSTER, "cluster", cluster_status());
-      return;
-    }
-    if (!fullView()) return;
+    if (changing || carplay_link <= 0 || !fullView()) return;
     if (what == 2 && val == 1) {
       auto_launch = false;
       auto_full_sent = false;
       carplay_set_wanted(1);
-    } else if (what == 3 && (val == 1 || val >= 65536) && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
+    } else if (what == 3 && (val == 1 || val >= 65536) && carplay_live == CARPLAY_LIVE_ACTIVE) {
       carplay_touch_press((u32)val);
     }
   }
@@ -257,8 +234,6 @@ public:
   void begin()
   {
     loaded = true;
-    setProp(P_CLUSTER, "cluster", cluster_status());
-    setProp(P_SETTINGS_OPEN, "settingsOpen", 0);
     beat_timer = startTimer(decoder_on_frame ? 25 : 10, Qt::CoarseTimer);
     syncLayout();
     armWatch();
@@ -294,36 +269,6 @@ private:
   int pictureKey() const
   {
     return fullView() && carplay_is_showing() ? carplay_w * 4096 + carplay_h : 0;
-  }
-
-  enum { SettingsClosing = 2, CloseTimeoutMs = 100 };
-
-  bool handlePendingClose()
-  {
-    if (cached[P_SETTINGS_OPEN] != SettingsClosing) return false;
-    if (!changing && pictureKey() && GetTickCount() - close_started < CloseTimeoutMs && decoder_frame_pending()) return true;
-    setProp(P_SETTINGS_OPEN, "settingsOpen", 0);
-    __atomic_store_n(&overlay_state, 0, __ATOMIC_RELEASE);
-    view->quickWindow()->update();
-    return true;
-  }
-
-  void setOverlay(bool open)
-  {
-    int want = open && fullView() && !carplay_busy ? 1 : 0;
-    if (carplay_overlay == want) {
-      if (!want) handlePendingClose();
-      return;
-    }
-    carplay_set_overlay(want);
-    if (!want) cluster_settings_closed();
-    if (!want && !changing && pictureKey() && decoder_frame_pending()) {
-      close_started = GetTickCount();
-      want = SettingsClosing;
-    }
-    __atomic_store_n(&overlay_state, want, __ATOMIC_RELEASE);
-    setProp(P_SETTINGS_OPEN, "settingsOpen", want);
-    view->quickWindow()->update();
   }
 
   void syncPicture()
@@ -414,7 +359,6 @@ private:
       if (!fullView()) auto_launch = false;
       auto_full_expired = false;
     }
-    if (!fullView()) setOverlay(false);
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
     setProp(P_SAFE_X, "safeX", l.x);
     setProp(P_SAFE_Y, "safeY", l.y);
@@ -470,13 +414,9 @@ private:
 
   void onBeat()
   {
-    if (carplay_link == CARPLAY_LINK_RIVAL) setOverlay(false);
     if (covered != carplay_busy) {
       covered = carplay_busy;
-      if (covered) {
-        setOverlay(false);
-        carplay_set_layout_pending(1);
-      }
+      if (covered) carplay_set_layout_pending(1);
       setProp(P_COVERED, "covered", covered);
       if (!covered && !changing) {
         syncLayout();
@@ -495,14 +435,12 @@ private:
     }
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
-    else handlePendingClose();
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
     setProp(P_STOPPING, "stopping", carplay_stopping());
     setProp(P_REQUESTED, "requested", carplay_requested());
     setProp(P_CAR, "car", carplay_link);
     setProp(P_SIZE, "size", carplay_size);
     setProp(P_LIVE, "live", carplay_live);
-    setProp(P_CLUSTER, "cluster", cluster_status());
     setProp(P_LAUNCHING, "launching", auto_full_sent ? 1 : 0);
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
   }
@@ -520,8 +458,7 @@ private:
   unsigned frames, blank_ticks;
   int described;
   unsigned beats, seen_frames;
-  int shown_key, frame_pending, overlay_state;
-  u32 close_started;
+  int shown_key, frame_pending;
   int covered;
   unsigned prev_state;
   u32 auto_full_at;

@@ -1,44 +1,33 @@
 {
   "waiting": {
-    "code": 398116,
+    "code": 395392,
     "written": 704,
     "uploaded": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 1486,
+    "calls": 1466,
     "wakes": 160,
     "looks": 700,
     "cluster_writes": 0
   },
   "full view": {
-    "code": 95324840,
+    "code": 95041160,
     "written": 38901260,
     "uploaded": 0,
-    "gl": 6600,
+    "gl": 5160,
     "redraws": 120,
-    "calls": 27431,
-    "wakes": 1497,
+    "calls": 25097,
+    "wakes": 1475,
     "looks": 778,
     "cluster_writes": 30
   },
-  "full view (cluster off)": {
-    "code": 2442360,
-    "written": 2026460,
-    "uploaded": 0,
-    "gl": 6600,
-    "redraws": 120,
-    "calls": 12796,
-    "wakes": 1485,
-    "looks": 778,
-    "cluster_writes": 0
-  },
   "hidden": {
-    "code": 95274,
+    "code": 88928,
     "written": 704,
     "uploaded": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 863,
+    "calls": 843,
     "wakes": 332,
     "looks": 65,
     "cluster_writes": 0

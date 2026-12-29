@@ -66,31 +66,12 @@ static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
 static int surfaces_in_use;
-static volatile int enabled = 1;
-static u32 preferences = 1;
-static u32 saved_preferences;
-enum { CFG_PRIMARY, CFG_NEXT, CFG_BACKUP, CFG_SLOTS };
-static int saved_slot = -1;
-static HANDLE save_event;
-static int save_started, save_pending, save_stop, save_result;
-static volatile int dev_state, held, worker_started, worker_done;
+static volatile int dev_state, worker_started, worker_done;
 static int buf_idx, uncovered, try_marked, own_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
 static void path_own(wchar_t *w) { wsprintfW(w, L"%splane.own", g_data_dir); }
-
-static void path_cfg(wchar_t *w, int slot)
-{
-  const wchar_t *name = slot == CFG_PRIMARY ? L"cluster.cfg" :
-                        slot == CFG_NEXT ? L"cluster.next" : L"cluster.bak";
-  wsprintfW(w, L"%s%s", g_data_dir, name);
-}
-
-static int next_slot(int slot)
-{
-  return (slot + 1) % CFG_SLOTS;
-}
 
 static void set_try_marker(int on)
 {
@@ -100,110 +81,6 @@ static void set_try_marker(int on)
   path_try(w);
   if (on) sys_write_file(w, "1", 1);
   else DeleteFileW(w);
-}
-
-static u32 config_snapshot(void)
-{
-  return __atomic_load_n(&preferences, __ATOMIC_ACQUIRE);
-}
-
-static int write_config(u32 value)
-{
-  wchar_t path[320];
-  int target = saved_slot < 0 ? CFG_NEXT : next_slot(saved_slot);
-  u8 cfg = (u8)value;
-  path_cfg(path, target);
-  if (!sys_write_file(path, &cfg, sizeof cfg)) {
-    if (saved_slot < 0) DeleteFileW(path);
-    return 0;
-  }
-  if (saved_slot >= 0) {
-    path_cfg(path, saved_slot);
-    if (!DeleteFileW(path)) return 0;
-  }
-  saved_slot = target;
-  return 1;
-}
-
-static DWORD save_thread(void *unused)
-{
-  u32 saved = __atomic_load_n(&saved_preferences, __ATOMIC_ACQUIRE);
-  (void)unused;
-  sys_touch_stack(3);
-  for (;;) {
-    WaitForSingleObject(save_event, INFINITE);
-    int final = __atomic_load_n(&save_stop, __ATOMIC_ACQUIRE);
-    if (!final) Sleep(100);
-    for (int attempt = 0; attempt < 3; attempt++) {
-      if (attempt) Sleep(100);
-      u32 value = config_snapshot();
-      if (value == saved) break;
-      if (!write_config(value)) continue;
-      saved = value;
-      __atomic_store_n(&saved_preferences, saved, __ATOMIC_RELEASE);
-      break;
-    }
-    if (final) {
-      __atomic_store_n(&save_result, saved == config_snapshot() ? 1 : -1, __ATOMIC_RELEASE);
-      return 0;
-    }
-  }
-}
-
-static void wake_writer(void)
-{
-  if (!save_event) save_event = CreateEventW(0, 0, 0, 0);
-  if (!save_event) return;
-  if (!save_started) save_started = sys_spawn_thread(save_thread, 0, 32 * 1024, 254);
-  if (save_started) SetEvent(save_event);
-}
-
-void cluster_settings_closed(void)
-{
-  if (save_pending && config_snapshot() != __atomic_load_n(&saved_preferences, __ATOMIC_ACQUIRE))
-    wake_writer();
-}
-
-static void update_config(int on)
-{
-  u32 next = (u32)on;
-  if (next == config_snapshot()) return;
-  __atomic_store_n(&preferences, next, __ATOMIC_RELEASE);
-  save_pending = 1;
-  wake_writer();
-}
-
-static int read_config(int slot, u32 *value)
-{
-  wchar_t path[320];
-  path_cfg(path, slot);
-  DWORD n = 0;
-  if (!ihu_file_exists(path)) return 0;
-  u8 *raw = ihu_read_file(path, &n);
-  if (!raw) return 0;
-  int valid = (n == 1 && raw[0] <= 1) ||
-              (slot == CFG_PRIMARY && n == 2 && raw[0] <= 1 && raw[1] < 4) ||
-              (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140);
-  if (valid) *value = raw[0];
-  ihu_free(raw);
-  return valid;
-}
-
-static void load_config(void)
-{
-  u32 values[CFG_SLOTS];
-  int valid[CFG_SLOTS];
-  for (int i = 0; i < CFG_SLOTS; i++) valid[i] = read_config(i, &values[i]);
-  for (int i = 0; i < CFG_SLOTS; i++) {
-    if (!valid[i]) continue;
-    saved_slot = i;
-    if (valid[next_slot(i)]) break;
-  }
-  if (saved_slot >= 0) {
-    preferences = values[saved_slot];
-    enabled = (int)preferences;
-  }
-  saved_preferences = preferences;
 }
 
 static int reg_read(u32 reg, u32 *val)
@@ -435,12 +312,12 @@ static int supported_cluster(void)
   ctor(setting);
   int k = kind(setting) & 0xFF;
   if (!k) set_try_marker(0);
-  for (int i = 0; !k && i < 300 && !stopping && enabled; i++) {
+  for (int i = 0; !k && i < 300 && !stopping; i++) {
     Sleep(10);
     k = kind(setting) & 0xFF;
   }
   dtor(setting);
-  if (stopping || !enabled) return 0;
+  if (stopping) return 0;
   set_try_marker(1);
   return k == 2;
 }
@@ -455,7 +332,7 @@ static int open_cluster(void)
     release_surface();
     return 0;
   }
-  if (stopping || !enabled || !open_dtd()) return 0;
+  if (stopping || !open_dtd()) return 0;
   if (!read_car_surface(&car_phys[0], &car_phys[1], 0)) {
     release_surface();
     return 0;
@@ -553,7 +430,7 @@ static int fail_cluster(void)
 
 static int mirror_visible(int w, int h)
 {
-  return !stopping && enabled && carplay_is_showing() && w == carplay_w && h == carplay_h;
+  return !stopping && carplay_is_showing() && w == carplay_w && h == carplay_h;
 }
 
 static int submit_frame(mirror_generation generation, int w, int h)
@@ -618,8 +495,9 @@ static DWORD cluster_thread(void *unused)
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
-    if (!enabled || !carplay_is_showing() || held || dev_state < 0) {
+    if (!carplay_is_showing() || dev_state < 0) {
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
+      if (dev_state < 0 && !owning) break;
       seq = 0;
       wait_cluster(100);
       deadline = GetTickCount();
@@ -637,7 +515,7 @@ static DWORD cluster_thread(void *unused)
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
       __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
-      if (stopping || !enabled || !carplay_is_showing()) {
+      if (stopping || !carplay_is_showing()) {
         __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
         continue;
       }
@@ -647,20 +525,17 @@ static DWORD cluster_thread(void *unused)
       } else {
         __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
         set_try_marker(0);
-        if (enabled && !stopping) {
-          dev_state = -1;
-          enabled = 0;
-        }
+        if (!stopping) dev_state = -1;
       }
       continue;
     }
     seq = next_seq;
     if (y) {
-      int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
+      int render = dev_state > 0 && !stopping && w >= DISP_W && h >= DISP_H;
       if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, uncached, direct_bgra[buf_idx]);
       mirror_generation generation = decoder_release_mirror();
-      if (stopping || !enabled) close_cluster();
-      else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
+      if (stopping) close_cluster();
+      else if (render) submit_frame(generation, w, h);
       u32 end = GetTickCount();
       deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
       if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
@@ -682,82 +557,25 @@ static DWORD cluster_thread(void *unused)
   return 0;
 }
 
-static void ensure_worker(void)
-{
-  if (worker_started) return;
-  if (!worker_event) worker_event = CreateEventW(0, 0, 0, 0);
-  if (!sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) {
-    dev_state = -1;
-    return;
-  }
-  worker_started = 1;
-}
-
 void cluster_init(void)
 {
   wchar_t w[320];
-  path_try(w);
-  if (ihu_file_exists(w)) held = try_marked = 1;
   repair_leftover();
-  load_config();
-  if (enabled && !held) ensure_worker();
-}
-
-void cluster_set_enabled(int on)
-{
-  if (stopping) return;
-  if (!on) {
-    enabled = 0;
-    cluster_wake();
-    if (dev_state < 0 && !owning) dev_state = 0;
-    update_config(0);
-    return;
-  }
-  if (held) {
-    wchar_t w[320];
-    path_try(w);
-    DeleteFileW(w);
-    try_marked = 0;
-    held = 0;
-  }
-  if (dev_state < 0 && !owning) dev_state = 0;
-  ensure_worker();
-  if (dev_state >= 0) {
-    enabled = 1;
-    cluster_wake();
-    update_config(1);
-  }
-}
-
-int cluster_status(void)
-{
-  if (held) return -2;
-  if (dev_state < 0) return -1;
-  if (!enabled) return 0;
-  return dev_state > 0 && owning ? 2 : 1;
+  path_try(w);
+  if (ihu_file_exists(w)) return;
+  worker_event = CreateEventW(0, 0, 0, 0);
+  if (sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) worker_started = 1;
 }
 
 int cluster_shutdown(u32 start)
 {
-  enabled = 0;
   stopping = 1;
   __sync_synchronize();
   cluster_wake();
-  if (save_pending) {
-    __atomic_store_n(&save_stop, 1, __ATOMIC_RELEASE);
-    wake_writer();
-  }
   while (worker_started && !worker_done && GetTickCount() - start < 4000) Sleep(20);
   if (worker_started && !worker_done) {
     cluster_emergency_restore();
     return 0;
   }
   return !owning;
-}
-
-int cluster_await_save(u32 start)
-{
-  while (save_started && !__atomic_load_n(&save_result, __ATOMIC_ACQUIRE) &&
-         GetTickCount() - start < 4000) Sleep(20);
-  return !save_pending || __atomic_load_n(&save_result, __ATOMIC_ACQUIRE) == 1;
 }
