@@ -35,6 +35,7 @@ STORIES = [
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
+    "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
 ]
 
@@ -2431,6 +2432,19 @@ def cluster8():
     press(4, 0)
     advance(300)
     check("clearing unavailable state returns toggle to OFF", props.get("cluster") == 0, props)
+
+
+def clusterunknown():
+    Cluster.kind = 0
+    connected()
+    live()
+    advance(4100)
+    check("an unknown driver display never opens DTD1 while center CarPlay stays live",
+          not Cluster.opened_dtd and not Cluster.writes and now_is("cluster", "live") == (-1, 2), props)
+    Cluster.kind = 2
+    press(4, 1)
+    check("mirroring can be retried after the cluster type becomes known",
+          until(lambda: props["cluster"] == 2, 1500), props)
 
 
 def clusterrepair():
