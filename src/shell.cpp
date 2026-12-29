@@ -4,35 +4,37 @@
 static_assert(sizeof(QByteArrayData) == 16, "");
 
 static const struct {
-  QByteArrayData data[10];
-  char chars[73];
+  QByteArrayData data[11];
+  char chars[87];
 } shell_strings = {
   {
-    { -1, 5, 0, 10 * 16 - 0 * 16 + 0 },
-    { -1, 6, 0, 10 * 16 - 1 * 16 + 6 },
-    { -1, 0, 0, 10 * 16 - 2 * 16 + 13 },
-    { -1, 5, 0, 10 * 16 - 3 * 16 + 14 },
-    { -1, 9, 0, 10 * 16 - 4 * 16 + 20 },
-    { -1, 6, 0, 10 * 16 - 5 * 16 + 30 },
-    { -1, 9, 0, 10 * 16 - 6 * 16 + 37 },
-    { -1, 6, 0, 10 * 16 - 7 * 16 + 47 },
-    { -1, 10, 0, 10 * 16 - 8 * 16 + 54 },
-    { -1, 7, 0, 10 * 16 - 9 * 16 + 65 },
+    { -1, 5, 0, 11 * 16 - 0 * 16 + 0 },
+    { -1, 6, 0, 11 * 16 - 1 * 16 + 6 },
+    { -1, 0, 0, 11 * 16 - 2 * 16 + 13 },
+    { -1, 5, 0, 11 * 16 - 3 * 16 + 14 },
+    { -1, 9, 0, 11 * 16 - 4 * 16 + 20 },
+    { -1, 6, 0, 11 * 16 - 5 * 16 + 30 },
+    { -1, 9, 0, 11 * 16 - 6 * 16 + 37 },
+    { -1, 6, 0, 11 * 16 - 7 * 16 + 47 },
+    { -1, 10, 0, 11 * 16 - 8 * 16 + 54 },
+    { -1, 7, 0, 11 * 16 - 9 * 16 + 65 },
+    { -1, 13, 0, 11 * 16 - 10 * 16 + 73 },
   },
-  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame"
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated"
 };
 
 static const unsigned shell_meta_data[] = {
-  7, 0, 0, 0, 8, 14, 0, 0, 0, 0, 0, 0, 0, 1,
-  8, 0, 54, 2, 0x06,
-  1, 0, 55, 2, 0x0a,
-  3, 0, 56, 2, 0x0a,
-  4, 0, 57, 2, 0x0a,
-  5, 0, 58, 2, 0x0a,
-  6, 0, 59, 2, 0x0a,
-  7, 0, 60, 2, 0x0a,
-  9, 0, 61, 2, 0x0a,
-  43, 43, 43, 43, 43, 43, 43, 43,
+  7, 0, 0, 0, 9, 14, 0, 0, 0, 0, 0, 0, 0, 1,
+  8, 0, 59, 2, 0x06,
+  1, 0, 60, 2, 0x0a,
+  3, 0, 61, 2, 0x0a,
+  4, 0, 62, 2, 0x0a,
+  5, 0, 63, 2, 0x0a,
+  6, 0, 64, 2, 0x0a,
+  7, 0, 65, 2, 0x0a,
+  9, 0, 66, 2, 0x0a,
+  10, 0, 67, 2, 0x0a,
+  43, 43, 43, 43, 43, 43, 43, 43, 43,
   0
 };
 
@@ -103,8 +105,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 8) shell_metacall(this, c, id, a);
-      id -= 8;
+      if (id < 9) shell_metacall(this, c, id, a);
+      id -= 9;
     }
     return id;
   }
@@ -245,8 +247,8 @@ public:
       auto_launch = false;
       auto_full_sent = false;
       carplay_set_wanted(1);
-    } else if (what == 3 && val == 1 && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
-      carplay_touch_press();
+    } else if (what == 3 && (val == 1 || val >= 65536) && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
+      carplay_touch_press((u32)val);
     }
   }
 
@@ -515,6 +517,7 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 5) s->onCommand(a);
   else if (id == 6) gl_view_draw();
   else if (id == 7) s->onFrame();
+  else if (id == 8) gl_view_invalidate();
 }
 
 static Shell *active_shell;
@@ -555,7 +558,9 @@ Shell *shell_create(QQuickView *view)
   active_shell = s;
   if (connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection)) decoder_on_frame = dispatch_frame;
   bool ok = connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
-  ok &= gl_view_init() && connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
+  ok &= gl_view_init() &&
+        connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&
+        connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
   if (sysui) {
     ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
     ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
