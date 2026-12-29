@@ -114,6 +114,12 @@ def label():
 
 check("no removal help or close or two-finger elements",
       not part("help") and not part("removal") and not part("close") and not part("pairDiag") and not hasattr(root, "closeAsked"))
+check("no framing or trim properties or controls remain",
+      not hasattr(root, "clusterMode") and not hasattr(root, "clusterTrim") and
+      not part("clusterView") and not part("settingsSummary") and
+      not part("preset0") and not part("preset32") and
+      not part("trimMinus") and not part("trimPlus") and not part("trimValue") and
+      not part("frame0") and not part("frame2"))
 
 place(3)
 look("checking")
@@ -124,8 +130,7 @@ tell(car=1, launching=1)
 look("launching-tile")
 check("launching state disables tile button and shows Opening", label() == "Opening..." and not part("action").isEnabled())
 check("cluster toggle is visible on compact tile and defaults ON",
-      part("cluster").isVisible() and part("clusterState").property("text") == "ON" and
-      part("clusterView").isVisible() and part("clusterViewLabel").property("text") == "Full +32")
+      part("cluster").isVisible() and part("clusterState").property("text") == "ON")
 
 tell(launching=0)
 look("tile")
@@ -133,15 +138,10 @@ check("compact tile offers Open full screen", label() == "Open full screen" and 
 tap("cluster")
 did("cluster toggle works on compact tile", (4, 0))
 tell(cluster=0)
-check("cluster shows OFF when disabled", part("clusterState").property("text") == "OFF" and not part("clusterView").isVisible())
+check("cluster shows OFF when disabled", part("clusterState").property("text") == "OFF")
 tap("cluster")
 did("cluster re-enable works on compact tile", (4, 1))
 tell(cluster=1)
-for nxt, name in ((1, "Mid +32"), (2, "1:1 +32"), (3, "Tall +32"), (0, "Full +32")):
-    tap("clusterView")
-    did("cycling cluster mode on tile selects " + name, (5, nxt))
-    tell(clusterMode=nxt)
-    check("view pill displays " + name, part("clusterViewLabel").property("text") == name)
 
 tell(covered=1)
 check("overlay hides launcher", not part("box").isVisible())
@@ -183,7 +183,7 @@ check("stock picture keeps black letterbox and reconnect hint",
 tap("reconnect")
 did("reconnect text does not forward touch")
 tap("touch")
-did("touch inside stock picture sends single press", (3, 1))
+did("touch inside stock picture sends single press", (3, (375 << 16) | 240))
 
 tell(size=2, pictureHeight=856)
 look("live")
@@ -192,28 +192,31 @@ check("full picture uses transparent box with no overlays",
 check("touch covers full 748x856 picture",
       part("touch").property("enabled") and part("touch").width() == 748 and part("touch").height() == 856)
 tap("touch")
-did("touch inside full picture sends single press", (3, 1))
+did("touch inside full picture sends single press", (3, (375 << 16) | 428))
 tap("settingsButton")
 did("top-center overlay pill opens settings without forwarding CarPlay touch", (8, 1))
 tell(settingsOpen=1)
 look("settings")
 check("settings modal hides CarPlay touch area and pill",
-      part("settings").isVisible() and not part("touch").property("enabled") and not part("settingsButton").isVisible())
-tap("preset44")
-did("tapping Full +44 preset selects Full mode and 44 px trim", (5, 0), (7, 44))
-tell(clusterMode=0, clusterTrim=44)
-tap("trimPlus")
-did("trim +4 px increases trim", (7, 48))
-tell(clusterTrim=48)
-tap("trimMinus")
-did("trim -4 px decreases trim", (7, 44))
-tell(clusterTrim=44)
-tap("frame2")
-did("tapping 1:1 framing selects mode 2", (5, 2))
-tell(clusterMode=2)
+      part("settings").isVisible() and part("modalCluster").isVisible() and
+      part("modalClusterState").property("text") == "ON" and
+      not part("touch").property("enabled") and not part("settingsButton").isVisible())
+tap("modalCluster")
+did("settings toggle turns driver display map off", (4, 0))
+tell(cluster=0)
+check("settings toggle shows OFF when disabled", part("modalClusterState").property("text") == "OFF")
+tap("modalCluster")
+did("settings toggle turns driver display map back on", (4, 1))
+tell(cluster=1)
+check("settings toggle shows ON when re-enabled", part("modalClusterState").property("text") == "ON")
 tap("settingsDone")
 did("Done closes settings modal", (8, 0))
-tell(settingsOpen=0, clusterMode=0, clusterTrim=32)
+tell(settingsOpen=2)
+check("the closing modal still covers video and releases touch",
+      part("settings").isVisible() and not part("settings").property("enabled") and part("touch").property("enabled"))
+tap("touch")
+did("touch during the final copy goes to CarPlay", (3, (375 << 16) | 428))
+tell(settingsOpen=0)
 
 tell(covered=1)
 check("overlay disables touch immediately", not part("box").isVisible() and not part("touch").property("enabled"))

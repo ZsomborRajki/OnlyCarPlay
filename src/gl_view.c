@@ -1,6 +1,7 @@
 #include "app.h"
 
 enum {
+  GL_CONTEXT_LOST = 0x0507,
   GL_TRIANGLE_STRIP = 5,
   GL_UNSIGNED_BYTE = 0x1401,
   GL_FLOAT = 0x1406,
@@ -30,6 +31,12 @@ enum {
   GL_ACTIVE_TEXTURE = 0x84E0,
   GL_TEXTURE_BINDING_2D = 0x8069,
   GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622,
+  GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623,
+  GL_VERTEX_ATTRIB_ARRAY_STRIDE = 0x8624,
+  GL_VERTEX_ATTRIB_ARRAY_TYPE = 0x8625,
+  GL_VERTEX_ATTRIB_ARRAY_POINTER = 0x8645,
+  GL_VERTEX_ATTRIB_ARRAY_NORMALIZED = 0x886A,
+  GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F,
   GL_FRAGMENT_SHADER = 0x8B30,
   GL_VERTEX_SHADER = 0x8B31,
   GL_COMPILE_STATUS = 0x8B81,
@@ -61,6 +68,7 @@ enum {
 };
 
 #define GL_FUNCS(X) \
+  X(unsigned, GetError, (void)) \
   X(unsigned, CreateShader, (unsigned)) \
   X(void, ShaderSource, (unsigned, int, const char *const *, const int *)) \
   X(void, CompileShader, (unsigned)) \
@@ -73,6 +81,7 @@ enum {
   X(void, UseProgram, (unsigned)) \
   X(int, GetUniformLocation, (unsigned, const char *)) \
   X(void, Uniform1i, (int, int)) \
+  X(void, DeleteTextures, (int, const unsigned *)) \
   X(void, GenTextures, (int, unsigned *)) \
   X(void, BindTexture, (unsigned, unsigned)) \
   X(void, ActiveTexture, (unsigned)) \
@@ -92,6 +101,7 @@ enum {
   X(void, GetBufferParameteriv, (unsigned, unsigned, int *)) \
   X(void, BindBuffer, (unsigned, unsigned)) \
   X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) \
+  X(void, GetVertexAttribPointerv, (unsigned, unsigned, void **)) \
   X(void, EnableVertexAttribArray, (unsigned)) \
   X(void, DisableVertexAttribArray, (unsigned)) \
   X(void, VertexAttribPointer, (unsigned, int, unsigned, unsigned char, int, const void *)) \
@@ -106,8 +116,6 @@ enum {
   X(void, FramebufferTexture2D, (unsigned, unsigned, unsigned, unsigned, int)) \
   X(unsigned, CheckFramebufferStatus, (unsigned)) \
   X(void, ReadPixels, (int, int, int, int, unsigned, unsigned, void *)) \
-  X(void, DeleteTextures, (int, const unsigned *)) \
-  X(unsigned, GetError, (void)) \
   X(void, EGLImageTargetTexture2DOES, (unsigned, void *))
 
 #define DECL_GL(ret, name, args) static ret (*gl##name) args;
@@ -135,6 +143,9 @@ static sys_lock view_lock, draw_lock;
 static int vx, vy, vw, vh;
 static int gl_inited, gl_ready, gl_closed;
 static unsigned gl_prog;
+#if IPLAYVIEW_PITCHED_NV12
+static int sample_bounds;
+#endif
 static unsigned gl_pill_prog;
 static unsigned gl_vbo;
 static unsigned gl_tex[4];
@@ -215,6 +226,9 @@ int gl_view_init(void)
   gl_inited = 1;
   HANDLE dll = sys_load_dll("libGLESv2.dll");
   if (!dll) return 0;
+#if IPLAYVIEW_PITCHED_NV12
+  if (!(glUniform3fv = sys_sym(dll, "glUniform3fv"))) return 0;
+#endif
 #define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) return 0;
   GL_FUNCS(LOAD_GL)
 #undef LOAD_GL
@@ -230,6 +244,24 @@ int gl_view_init(void)
 #endif
   decoder_set_direct_enabled(direct_policy != DIRECT_POLICY_NO);
   return 1;
+}
+
+void gl_view_invalidate(void)
+{
+  if (!gl_inited) return;
+  sys_lock_enter(&draw_lock);
+  gl_view_state = 0;
+  gl_ready = 0;
+  gl_prog = gl_pill_prog = gl_vbo = 0;
+  memset(gl_tex, 0, sizeof gl_tex);
+  memset(tex_w, 0, sizeof tex_w);
+  memset(tex_h, 0, sizeof tex_h);
+  tex_slot = 0;
+  memset(direct_progs, 0, sizeof direct_progs);
+  egl_api.display = 0;
+  direct_looks = 0;
+  if (direct_policy != DIRECT_POLICY_NO) decoder_release_gl(DECODER_DIRECT_PROBE);
+  sys_lock_leave(&draw_lock);
 }
 
 void gl_view_place(int x, int y, int w, int h)
@@ -255,9 +287,17 @@ static const char direct_vert_src[] =
 
 static const char frag_src[] =
   "uniform sampler2D y; uniform sampler2D c; varying highp vec2 v;"
+#if IPLAYVIEW_PITCHED_NV12
+  "uniform highp vec3 bounds;"
+  "void main() {"
+  "  highp float x = v.x * bounds.x;"
+  "  mediump float l = texture2D(y, vec2(min(x, bounds.y), v.y)).r;"
+  "  mediump vec2 u = texture2D(c, vec2(min(x, bounds.z), v.y)).ra;"
+#else
   "void main() {"
   "  mediump float l = texture2D(y, v).r;"
   "  mediump vec2 u = texture2D(c, v).ra;"
+#endif
   "  mediump vec3 rgb = vec3(l) * 1.1644 + vec3(-0.8742, 0.5318, -1.0856);"
   "  gl_FragColor = vec4(rgb.r + 1.596 * u.y, rgb.g - 0.3918 * u.x - 0.813 * u.y, rgb.b + 2.0172 * u.x, 1.0);"
   "}";
@@ -348,14 +388,6 @@ static int ensure_direct_prog(int order)
   return 1;
 }
 
-static void draw_quad(void)
-{
-  glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
-  glEnableVertexAttribArray(0);
-  glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-}
-
 static void *make_egl_image(u32 addr, int stride, int total_rows)
 {
   static const int keep[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
@@ -432,7 +464,7 @@ static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, 
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, tex);
   glViewport(0, 0, cw, TEST_H);
-  draw_quad();
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   memset(got, 0, (size_t)cw * TEST_H * 4u);
   glReadPixels(0, 0, cw, TEST_H, GL_RGBA, GL_UNSIGNED_BYTE, got);
   if (drain_gl_errors()) return -1;
@@ -531,6 +563,10 @@ static int setup_pipeline(void)
   glUseProgram(prog);
   glUniform1i(glGetUniformLocation(prog, "y"), 0);
   glUniform1i(glGetUniformLocation(prog, "c"), 1);
+#if IPLAYVIEW_PITCHED_NV12
+  sample_bounds = glGetUniformLocation(prog, "bounds");
+  if (sample_bounds < 0) return -1;
+#endif
   gl_pill_prog = link_program(pill_frag_src);
   glGenTextures(4, gl_tex);
   for (int i = 0; i < 4; i++) {
@@ -558,23 +594,44 @@ static int setup_pipeline(void)
   return 1;
 }
 
+static int drain_errors(void)
+{
+  for (int i = 0; i < 8; i++) {
+    unsigned error = glGetError();
+    if (!error) return i;
+    if (error == GL_CONTEXT_LOST) {
+      gl_view_state = 0;
+      gl_ready = -1;
+      return -1;
+    }
+  }
+  return 8;
+}
+
 static void draw_locked(void)
 {
   static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
-  int x, y, w, h, fw = 0, fh = 0, fresh = 0;
+  int x, y, w, h, fw = 0, fh = 0, pitch = 0, fresh = 0;
   const u8 *uv = 0;
   decoder_image image;
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
   if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing() || carplay_overlay) return;
-  const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &fresh, &image);
+  const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &pitch, &fresh, &image);
   if (!luma || fw != w || fh != h) {
     if (image.mode) decoder_release_gl(image.mode);
     return;
   }
 
-  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_attrib, prev_align = 4;
+  int s = fresh ? tex_slot ^ 1 : tex_slot;
+  int resized = pitch != tex_w[s] || fh != tex_h[s];
+  if (resized && image.mode != DECODER_DIRECT_ALL && drain_errors() < 0) {
+    if (image.mode) decoder_release_gl(DECODER_DIRECT_OFF);
+    return;
+  }
+
+  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_align = 4;
   int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0;
   int save_blend = !gl_ready || gl_pill_prog;
   unsigned char prev_caps[5];
@@ -592,7 +649,6 @@ static void draw_locked(void)
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex1);
   glActiveTexture(GL_TEXTURE0);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prev_attrib);
   for (int i = 0; i < 5; i++) {
     prev_caps[i] = glIsEnabled(caps[i]);
     if (prev_caps[i]) glDisable(caps[i]);
@@ -634,9 +690,10 @@ static void draw_locked(void)
       glUniform3fv(dp->layout, 1, layout);
     } else {
       glUseProgram(gl_prog);
-      if (fresh) tex_slot ^= 1;
-      int s = tex_slot;
-      int resized = fw != tex_w[s] || fh != tex_h[s];
+#if IPLAYVIEW_PITCHED_NV12
+      float bounds[] = { (float)fw / pitch, (fw - 0.5f) / pitch, (fw - 1.0f) / pitch };
+      glUniform3fv(sample_bounds, 1, bounds);
+#endif
       if (resized || fresh) {
         glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
         if (prev_align != 4) {
@@ -644,21 +701,46 @@ static void draw_locked(void)
           align_changed = 1;
         }
       }
-      glActiveTexture(GL_TEXTURE0 + 1);
-      glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
-      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-      glActiveTexture(GL_TEXTURE0);
-      glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
-      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, fw, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
-      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      if (resized && drain_errors() < 0) goto release;
+      for (int attempt = 0; ; attempt++) {
+        glActiveTexture(GL_TEXTURE0 + 1);
+        glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
+        if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, pitch / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+        else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pitch / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
+        if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, pitch, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+        else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pitch, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+        int errors = resized ? drain_errors() : 0;
+        if (!errors) break;
+        if (errors < 0) goto release;
+        gl_view_state = 0;
+        if (attempt) {
+          gl_ready = gl_view_state = -1;
+          glDeleteTextures(4, gl_tex);
+          goto release;
+        }
+      }
+      tex_slot = s;
       if (resized) {
-        tex_w[s] = fw;
+        tex_w[s] = pitch;
         tex_h[s] = fh;
       }
     }
+    int enabled, buf, size, type, normalized, stride;
+    void *ptr;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buf);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &normalized);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &ptr);
     glViewport(x, vp[3] - y - h, w, h);
-    draw_quad();
+    glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
+    if (!enabled) glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (gl_pill_prog) {
       int px = FULL_X + (FULL_W - PILL_W) / 2;
       int py = FULL_Y + PILL_Y_OFFSET;
@@ -669,9 +751,19 @@ static void draw_locked(void)
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
       glDisable(GL_BLEND);
     }
-    gl_view_state = 1;
     if (mode == DECODER_DIRECT_PROBE) mode = probe_image(tex, &image, fw, fh);
+    if (!enabled) glDisableVertexAttribArray(0);
+    if ((unsigned)buf != gl_vbo) glBindBuffer(GL_ARRAY_BUFFER, (unsigned)buf);
+    glVertexAttribPointer(0, size, (unsigned)type, (unsigned char)normalized, stride, ptr);
+    gl_view_state = 1;
 release:
+    if (gl_ready < 0 && !gl_view_state) {
+      if (image.mode) {
+        int released = !egl_image || egl_api.destroy_image(egl_api.display, egl_image);
+        decoder_release_gl(released ? DECODER_DIRECT_OFF : -1);
+      }
+      return;
+    }
     if (image.mode) {
       unsigned draw_error = drain_gl_errors();
       if (!release_image(egl_image, tex)) mode = -1;
@@ -693,7 +785,6 @@ release:
     decoder_release_gl(DECODER_DIRECT_OFF);
   }
 
-  if (!prev_attrib) glDisableVertexAttribArray(0);
   if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
     if (prev_caps[i]) glEnable(caps[i]);
