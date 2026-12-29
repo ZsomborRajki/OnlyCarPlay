@@ -589,9 +589,16 @@ static int read_identity(dipo_state *out, const dipo_state *expected)
   return 1;
 }
 
-static int read_display(dipo_state *out, int require_status)
+static int read_owner(dipo_state *out)
 {
   if (out->screen && !dipo_read(out->screen + 0x1C, &out->owner, 4)) return 0;
+  out->owner_pending = 0;
+  return 1;
+}
+
+static int read_display(dipo_state *out, int require_status)
+{
+  if (!out->owner_pending && !read_owner(out)) return 0;
   if (!dipo_read(DIPO_STATUS, &out->status, 4)) {
     if (require_status) return 0;
     out->status = ~0u;
@@ -646,7 +653,10 @@ int dipo_poll(int refused, int recheck)
   dipo_state next = {0};
   int rival = 0;
   if (recheck && find_dipo_pid(&rival) != dipo_pid) return DIPO_POLL_FAILED;
-  if (!read_identity(&next, recheck ? &dipo_st : 0) || !read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
+  if (!read_identity(&next, recheck ? &dipo_st : 0)) return DIPO_POLL_FAILED;
+  next.owner_pending = !recheck && dipo_resized && !dipo_taken && !dipo_release_pending && !handoff_screen &&
+                       next.session <= 1 && !next.stream && next.screen == dipo_st.screen;
+  if (!read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
   if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
   dipo_st = next;
   update_pending_echo();
@@ -709,10 +719,8 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
   const u32 *visible = visible_full ? full_geom : stock_geom;
   int update_told = dipo_st.told && (next != on || rate != FRAME_RATE);
   int update_settings = has != visible_full || cur[5] != FRAME_RATE;
-  // A disconnected poll already read status. Always check again before a write or during recovery.
-  int waiting = dipo_st.session <= 1 && !dipo_st.stream && !dipo_taken && !dipo_release_pending;
-  if (on && (recheck || update_told || update_settings ||
-             (!waiting && (!dipo_taken || dipo_st.status != dipo_prev_status)))) {
+  if ((update_told || update_settings) && dipo_st.owner_pending && !read_owner(&dipo_st)) return DIPO_UNAVAILABLE;
+  if (on && (recheck || !dipo_taken || dipo_st.status != dipo_prev_status || update_told || update_settings)) {
     int status = dipo_check_status(dipo_st.status, recheck);
     if (status != 1) return status ? status : DIPO_SIZE_RETRY;
   }

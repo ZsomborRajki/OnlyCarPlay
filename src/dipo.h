@@ -62,6 +62,7 @@ enum {
 
 typedef struct {
   u32 client, settings, told, screen, input, session, status, owner, stream;
+  int owner_pending;
 } dipo_state;
 
 extern dipo_state dipo_st;

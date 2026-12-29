@@ -45,7 +45,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
-    "inactivewait", "waitingpoll",
+    "inactivewait", "waitingpoll", "waitingconnect",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -1670,7 +1670,7 @@ class Car:
             soon_done.append((now + 300, lambda: c.put(c.SESSION, 3)))
             soon_done.append((now + 4500, lambda: c.put(c.SESSION, 4)))
             soon_done.append((now + 7400, lambda: c.put(c.INPUT + 0x40, 0)))
-        elif STORY == "lateword" or (STORY.startswith("word") and STORY != "wordzero"):
+        elif STORY in ("lateword", "waitingconnect") or (STORY.startswith("word") and STORY != "wordzero"):
             soon_done.append((now + 300, lambda: c.put(c.SESSION, 4)))
             if STORY in ("lateword", "wordread"):
                 soon_done.append((now + 1800, lambda: c.put(c.INPUT + 0x40, 0)))
@@ -4531,6 +4531,32 @@ def readverify():
           not Car.failed_reads and now_is("car", "requested", "pictureHeight") == (-1, 0, 0), props)
 
 
+def waitingconnect():
+    start()
+    place(4)
+    advance(600)
+    samples = []
+    word = Car.INPUT + 0x40
+
+    def connect_during_read(addr):
+        if addr == Car.CLIENT + 0x160:
+            Car.on_read = sample
+            Car.connect()
+            Car.put(Car.STATUS, 2)
+            soon_done.append((now + 20, lambda: Car.put(word, 1)))
+
+    def sample(addr):
+        if addr == word and not samples:
+            samples.append(Car.get(word))
+
+    Car.on_read = connect_during_read
+    advance(1200)
+    check("a status change during unchanged sizing triggers a retry before ownership changes",
+          samples and samples[0] == 0 and Car.get(word) == 1, samples)
+    check("a phone connecting mid-poll starts without waiting for the ownership timeout",
+          props["live"] == 2 and props["pictureHeight"] == 856, props)
+
+
 def waitingpoll():
     start()
     place(4)
@@ -4539,8 +4565,9 @@ def waitingpoll():
     Car.on_read = lambda addr: reads.append((addr, now))
     advance(1000)
     counts = Counter(addr for addr, _ in reads)
-    check("waiting checks status, ownership and geometry once per 40 ms poll",
-          all(counts[a] == 25 for a in (Car.CLIENT_PTR, Car.STATUS, Car.SCREEN + 0x1C, Car.CLIENT + 0x160)),
+    check("waiting checks status before and after sizing without reading the display owner",
+          counts[Car.CLIENT_PTR] == counts[Car.CLIENT + 0x160] == 25 and
+          counts[Car.STATUS] == 50 and not counts[Car.SCREEN + 0x1C],
           counts)
 
     for offset in (39, 40, 41):
@@ -4555,6 +4582,12 @@ def waitingpoll():
         advance(40)
 
     Car.on_read = None
+    Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    advance(40)
+    check("a pending resize still checks the display owner", not Car.failed_reads)
+    advance(200)
+    check("a missed owner read recovers before resizing", picture_size() == Car.OURS, props)
     before = len(Car.written)
     Car.put(Car.CLIENT + 0x160, *Car.UNIT)
     camera_on_read[0] = True
