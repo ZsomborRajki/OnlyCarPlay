@@ -9,6 +9,7 @@ typedef struct {
   int valid;
   int has_idr;
   int has_vcl;
+  int has_pps;
   const u8 *sps;
   u32 sps_len;
 } h264_frame;
