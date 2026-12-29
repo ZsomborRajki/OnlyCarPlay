@@ -12,6 +12,7 @@ static int collect_nal(h264_frame *out, const u8 *p, u32 from, u32 to)
   int type = p[from] & 31;
   if (type >= 1 && type <= 5) out->has_vcl = 1;
   if (type == 5) out->has_idr = 1;
+  if (type == 8) out->has_pps = 1;
   if (type == 7 && !out->sps) {
     out->sps = p + from;
     out->sps_len = to - from;

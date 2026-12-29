@@ -40,7 +40,9 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
+    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
+    "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
+    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
@@ -785,6 +787,8 @@ def on_call(_uc, at, _size, _):
         drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
+        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
+            drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
@@ -802,6 +806,10 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
+            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
+                seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
+                if seq < len(Car.sent_at):
+                    drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -823,7 +831,8 @@ class Car:
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
-    mem, lives, written, says, asked_menu, asked_phone, fingers, sent, lost = bytearray(HIGH), True, [], [], [], [], [], [], 0
+    mem, lives, written, says, asked_menu, asked_phone, fingers, sent, sent_at, lost = bytearray(HIGH), True, [], [], [], [], [], [], [], 0
+    wrapped_key = False
     signalled, woken, locked, waits, todo, busy, slow = False, False, False, False, [], 0, 0
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
@@ -977,11 +986,40 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or (STORY == "backlog" and n % 30 == 0)
-            units = (settings(*c.size) if key else []) + [(b"\x25" if key else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * (n % 7 * 9 + 1 if not key else 150) + b"\7" * (n % 4)]
-            wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))
-            if not wait:
-                c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
+            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg") and n % 30 == 0)
+            if STORY == "backlog_splitcfg" and key:
+                sps_u, pps_u = settings(*c.size)
+                pps_u = pps_u + b"\x80"
+                idr_u = b"\x25" + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * 150 + b"\7" * (n % 4)
+                if n % 60 == 0:
+                    recs = [struct.pack("<Q", 0), struct.pack(">I", len(sps_u)) + sps_u + struct.pack(">I", len(pps_u)) + pps_u,
+                            struct.pack("<Q", 0), struct.pack(">I", len(idr_u)) + idr_u]
+                else:
+                    recs = [struct.pack("<Q", 0), struct.pack(">I", len(sps_u)) + sps_u,
+                            struct.pack("<Q", 0), struct.pack(">I", len(pps_u)) + pps_u,
+                            struct.pack("<Q", 0), struct.pack(">I", len(idr_u)) + idr_u]
+                wait = c.write(*recs)
+                if not wait:
+                    c.sent.append(b"\0\0\0\1" + sps_u + b"\0\0\0\1" + pps_u + b"\0\0\0\1" + idr_u)
+                    c.sent_at.append(now)
+            else:
+                units = (settings(*c.size) if key else []) + [(b"\x25" if key else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * (n % 7 * 9 + 1 if not key else 150) + b"\7" * (n % 4)]
+                if STORY == "backlog_wrap" and key and Decoder.delay and not c.wrapped_key:
+                    cur_p = u32(c.DATA + 4)
+                    if cur_p < c.RING - 0x4000:
+                        pad_need = (c.RING - 16 - cur_p) - 16
+                        if pad_need > 20:
+                            pad_u = b"\x21" + b"\x33" * (pad_need - 5)
+                            if not c.write(struct.pack("<Q", 0), struct.pack(">I", len(pad_u)) + pad_u):
+                                c.sent.append(b"\0\0\0\1" + pad_u)
+                                c.sent_at.append(now)
+                before_put = u32(c.DATA + 4)
+                wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))
+                if not wait:
+                    if key and Decoder.delay and u32(c.DATA + 4) < before_put:
+                        c.wrapped_key = True
+                    c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
+                    c.sent_at.append(now)
             soon_done.append((now + (wait or (1000 / c.get(c.TOLD + 0x10))), picture))
         soon_done.append((now + (0 if STORY == "camerakey" else 200), picture))
 
@@ -1116,6 +1154,8 @@ def decode(d_):
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
         for i in range(0, p[14] * p[13], p[14] * 100):
             uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
+        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
+            uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
         w32(out + 0x40, 0x10)
@@ -2629,13 +2669,170 @@ def backlog():
           drawn.get("tex") == {11, 12, 13, 14} and drawn.get("sub") == {11, 12, 13, 14},
           (drawn.get("tex"), drawn.get("sub")))
     Decoder.delay = 80
+    drawn.pop("ages", None)
     advance(2500)
-    check("IDR keyframe flushes stale backlog without restarting the stream",
-          props["live"] == 2 and Car.says == [3] and len(Decoder.given) < len(Car.sent) - 10,
-          (props["live"], Car.says, len(Decoder.given), len(Car.sent)))
+    first_half = list(drawn.get("ages", []))
+    first_peak = max((a for _, _, a in first_half), default=0)
+    first_last = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
+    first_total = len(Car.sent)
+    check("backlog stays bounded after 2.5 s of slow decoding",
+          props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
+          first_last > first_total - 45 and first_peak < 900,
+          (first_last, first_total, round(first_peak, 1), Car.says, Car.lost))
+    advance(2500)
+    all_slow = list(drawn.get("ages", []))
+    second_half = all_slow[len(first_half):]
+    second_peak = max((a for _, _, a in second_half), default=0)
+    max_gap = max((all_slow[i][0] - all_slow[i - 1][0] for i in range(1, len(all_slow))), default=0)
+    last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
+    total_sent = len(Car.sent)
+    check("5 s slowdown does not grow lag across keyframe intervals or cycle the display",
+          props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
+          len(Decoder.given) < total_sent - 10 and last_seq > total_sent - 45 and
+          second_peak <= first_peak + 80 and max_gap <= 120,
+          (last_seq, total_sent, round(first_peak, 1), round(second_peak, 1), round(max_gap, 1), Car.says, Car.lost))
+    Decoder.delay = 0
+    drawn.pop("ages", None)
+    advance(600)
+    rec = list(drawn.get("ages", []))
+    rec_tail = rec[-5:]
+    rec_peak = max((a for _, _, a in rec_tail), default=999)
+    rec_gap = max((rec_tail[i][0] - rec_tail[i - 1][0] for i in range(1, len(rec_tail))), default=999)
+    check("playback recovers to live frame age and cadence after backlog clears",
+          props["live"] == 2 and Decoder.given[-1] in Car.sent[-3:] and rec_peak < 100 and rec_gap <= 40,
+          (round(rec_peak, 1), round(rec_gap, 1)))
+
+
+def backlog_wrap():
+    connected()
+    live()
+    advance(120)
+    Decoder.delay = 80
+    drawn.pop("ages", None)
+    advance(3500)
+    ages = [a for _, _, a in drawn.get("ages", [])]
+    last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
+    check("wrapped keyframe record is found and decoded during ring saturation",
+          Car.wrapped_key and props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
+          last_seq > len(Car.sent) - 45 and max(ages, default=9999) < 900,
+          (Car.wrapped_key, last_seq, len(Car.sent), round(max(ages, default=-1), 1), Car.says, Car.lost))
     Decoder.delay = 0
     advance(600)
-    check("playback stays live after backlog clears", props["live"] == 2 and Decoder.given[-1] in Car.sent[-3:])
+    check("playback stays live after wrapped backlog recovery",
+          props["live"] == 2 and Decoder.given[-1] in Car.sent[-3:])
+
+
+def backlog_splitcfg():
+    connected()
+    live()
+    advance(120)
+    Decoder.delay = 80
+    drawn.pop("ages", None)
+    advance(3500)
+    ages = [a for _, _, a in drawn.get("ages", [])]
+    last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
+    sps_b, pps_b = settings(748, 856)
+    cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\x80\0\0\0\1\x25"
+    split_keys_fed = [d for d in Decoder.given if d.startswith(cfg_prefix)]
+    check("split SPS/PPS + IDR records preserve codec config and bound lag during saturation",
+          props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
+          len(split_keys_fed) >= 5 and all(d in Car.sent for d in Decoder.given) and
+          last_seq > len(Car.sent) - 45 and max(ages, default=9999) < 900,
+          (len(split_keys_fed), last_seq, len(Car.sent), round(max(ages, default=-1), 1), Car.says, Car.lost))
+    Decoder.delay = 0
+    advance(600)
+    check("split-config stream recovers cleanly to live playback",
+          props["live"] == 2 and Decoder.given[-1] in Car.sent[-3:])
+
+
+def backlog_nokey():
+    connected()
+    live()
+    advance(120)
+    Decoder.delay = 80
+    advance(1500)
+    n_slow = len(Decoder.given)
+    check("slow decoder with no new keyframe never skips reference P-frames",
+          props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
+          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 30,
+          (n_slow, len(Car.sent), Car.says, Car.lost))
+    Decoder.delay = 0
+    advance(1200)
+    n_end = len(Decoder.given)
+    check("queued P-frames drain in exact order and return to live once decoder catches up",
+          props["live"] == 2 and Decoder.given == Car.sent[:n_end] and len(Car.sent) - n_end < 4,
+          (n_end, len(Car.sent)))
+
+
+def backlog_splitcfg_multi_idr():
+    connected()
+    live()
+    advance(120)
+    orig_write = Car.write
+    Car.write = lambda *_: 20
+    Decoder.delay = 5000
+    Decoder.ready = now + 5000
+    for i in range(30):
+        p = b"\x21" + bytes([1 + (i * 13 + j) % 250 for j in range(600)])
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
+    advance(80)
+    sps480, pps_base = settings(748, 480)
+    pps_new = pps_base + b"\x55"
+    idr_a = b"\x25" + b"\xAA" * 600
+    idr_b = b"\x25" + b"\xBB" * 600
+    for u in (sps480, pps_new, idr_a, idr_b):
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(u)) + u)
+    advance(40)
+    Decoder.delay = 0
+    Decoder.ready = now
+    advance(500)
+    expected_b = b"\0\0\0\1" + sps480 + b"\0\0\0\1" + pps_new + b"\0\0\0\1" + idr_b
+    fed_a = any(b"\xAA" * 600 in d for d in Decoder.given)
+    fed_b = any(d == expected_b for d in Decoder.given)
+    check("saturated scan carries split SPS/PPS forward past IDR A to IDR B and switches to 480 lines",
+          fed_b and not fed_a and props["pictureHeight"] == 480 and
+          drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
+          (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_inline_cfg_trim():
+    connected()
+    live()
+    advance(120)
+    orig_write = Car.write
+    Car.write = lambda *_: 20
+    Decoder.delay = 5000
+    Decoder.ready = now + 5000
+    for i in range(6):
+        p = b"\x21" + bytes([10 + i]) * 400
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
+    advance(40)
+    sps856, pps_base = settings(748, 856)
+    pps_new = pps_base + b"\x77"
+    idr1 = b"\x25" + b"\xD1" * 600
+    inline_rec = b"".join(struct.pack(">I", len(u)) + u for u in (sps856, pps_new, idr1))
+    orig_write(struct.pack("<Q", 0), inline_rec)
+    mid_ps = []
+    for i in range(3):
+        p = b"\x21" + bytes([0xE0 + i]) * 400
+        mid_ps.append(p)
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
+    advance(30)
+    idr2 = b"\x25" + b"\xCC" * 600
+    orig_write(struct.pack("<Q", 0), struct.pack(">I", len(idr2)) + idr2)
+    advance(30)
+    Decoder.delay = 0
+    Decoder.ready = now
+    advance(400)
+    expected_idr1 = b"\0\0\0\1" + sps856 + b"\0\0\0\1" + pps_new + b"\0\0\0\1" + idr1
+    expected_idr2 = b"\0\0\0\1" + idr2
+    idx1 = next((i for i, d in enumerate(Decoder.given) if d == expected_idr1), -1)
+    idx2 = next((i for i, d in enumerate(Decoder.given) if d == expected_idr2), -1)
+    dropped_mid = all(not any(p in d for d in Decoder.given) for p in mid_ps)
+    check("trimming for a bare IDR preserves queued inline SPS/PPS while dropping stale P-frames",
+          idx1 >= 0 and idx2 > idx1 and dropped_mid and
+          props["live"] == 2 and Car.says == [3] and Car.lost == 0,
+          (idx1, idx2, dropped_mid, props["live"], Car.says, Car.lost))
 
 
 def swipes():

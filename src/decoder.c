@@ -68,7 +68,8 @@ volatile unsigned decoder_frames;
 volatile int decoder_failed;
 void (*volatile decoder_on_frame)(void);
 
-static struct { u8 *buf; u32 len, cap, ts; int kind; } queue[QUEUE_SLOTS];
+typedef struct { u8 *buf; u32 len, cap, ts; int kind; u8 cfg_mask; } dec_item;
+static dec_item queue[QUEUE_SLOTS];
 static volatile u32 q_in, q_out;
 
 static u8 *frame_buf[4];
@@ -362,9 +363,14 @@ static DWORD decoder_thread(void *unused)
         }
       }
       if (queue[idx].kind == 1) {
-        if (queue[idx].len <= sizeof cfg) {
-          memcpy(cfg, queue[idx].buf, queue[idx].len);
-          cfg_len = cfg_saved = queue[idx].len;
+        if (!cfg_len || (queue[idx].cfg_mask & DECODER_CFG_SPS)) {
+          if (queue[idx].len <= sizeof cfg) {
+            memcpy(cfg, queue[idx].buf, queue[idx].len);
+            cfg_len = cfg_saved = queue[idx].len;
+          }
+        } else if (cfg_len + queue[idx].len <= sizeof cfg) {
+          memcpy(cfg + cfg_len, queue[idx].buf, queue[idx].len);
+          cfg_len = cfg_saved = cfg_len + queue[idx].len;
         }
       } else if (opened > 0) {
         if (queue[idx].kind == 2) cfg_len = 0;
@@ -638,17 +644,130 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   SetEvent(ev_work);
 }
 
-void decoder_push(const u8 *data, u32 len, u32 ts, int kind)
+static u8 *stage_slot_buf(u8 *buf, u32 *cap, const u8 *data, u32 len)
 {
-  u8 *buf;
-  u32 idx, cap;
+  if (*cap < len) {
+    u32 want = (len + 65536u) & ~65535u;
+    if (buf) ihu_free(buf);
+    buf = LocalAlloc(LMEM_FIXED, want);
+    *cap = buf ? want : 0;
+  }
+  if (*cap >= len) sys_copy(buf, data, len);
+  return buf;
+}
+
+void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask)
+{
+  u32 need_slots = cfg_len ? 2u : 1u;
+  u32 idx0, idx1 = 0, cap0, cap1 = 0;
+  u8 *buf0, *buf1 = 0;
+  int supplied = (cfg_len ? cfg_mask : 0) | idr_cfg_mask;
+  int need_cfg = (DECODER_CFG_SPS | DECODER_CFG_PPS) & ~supplied;
   sys_lock_enter(&dec_lock);
   if (!running) {
     sys_lock_leave(&dec_lock);
     return;
   }
-  if (kind == 2 && q_in - q_out >= 3) q_in = q_out + 1;
-  if (q_in - q_out >= QUEUE_SLOTS) {
+  if (q_in - q_out >= 3 || q_in - q_out + need_slots > QUEUE_SLOTS) {
+    if (need_cfg && q_in > q_out) {
+      u32 last_sps = 0, last_pps = 0, keep_pos[2];
+      int has_sps = 0, has_pps = 0, keep_n = 0;
+      for (u32 p = q_out + 1u; p < q_in; p++) {
+        u8 m = queue[p % QUEUE_SLOTS].cfg_mask;
+        if (m & DECODER_CFG_SPS) {
+          last_sps = p;
+          has_sps = 1;
+        }
+        if (m & DECODER_CFG_PPS) {
+          last_pps = p;
+          has_pps = 1;
+        }
+      }
+      if ((need_cfg & DECODER_CFG_SPS) && has_sps) keep_pos[keep_n++] = last_sps;
+      if ((need_cfg & DECODER_CFG_PPS) && has_pps && (!keep_n || keep_pos[0] != last_pps)) {
+        keep_pos[keep_n++] = last_pps;
+      }
+      if (keep_n == 2 && keep_pos[0] > keep_pos[1]) {
+        u32 t = keep_pos[0];
+        keep_pos[0] = keep_pos[1];
+        keep_pos[1] = t;
+      }
+      for (int k = 0; k < keep_n; k++) {
+        u32 dst_i = (q_out + 1u + (u32)k) % QUEUE_SLOTS;
+        u32 src_i = keep_pos[k] % QUEUE_SLOTS;
+        if (dst_i != src_i) {
+          dec_item tmp = queue[dst_i];
+          queue[dst_i] = queue[src_i];
+          queue[src_i] = tmp;
+        }
+      }
+      q_in = q_out + 1u + (u32)keep_n;
+    } else if (q_in > q_out) {
+      q_in = q_out + 1u;
+    }
+  }
+  if (q_in - q_out + need_slots > QUEUE_SLOTS) {
+    sys_lock_leave(&dec_lock);
+    return;
+  }
+  idx0 = q_in % QUEUE_SLOTS;
+  buf0 = queue[idx0].buf;
+  cap0 = queue[idx0].cap;
+  if (need_slots == 2u) {
+    idx1 = (q_in + 1u) % QUEUE_SLOTS;
+    buf1 = queue[idx1].buf;
+    cap1 = queue[idx1].cap;
+  }
+  sys_lock_leave(&dec_lock);
+
+  if (need_slots == 2u) {
+    buf0 = stage_slot_buf(buf0, &cap0, cfg, cfg_len);
+    buf1 = stage_slot_buf(buf1, &cap1, idr, idr_len);
+  } else {
+    buf0 = stage_slot_buf(buf0, &cap0, idr, idr_len);
+  }
+
+  int pushed = 0;
+  sys_lock_enter(&dec_lock);
+  queue[idx0].buf = buf0;
+  queue[idx0].cap = cap0;
+  if (need_slots == 2u) {
+    queue[idx1].buf = buf1;
+    queue[idx1].cap = cap1;
+    if (running && cap0 >= cfg_len && cap1 >= idr_len) {
+      queue[idx0].len = cfg_len;
+      queue[idx0].ts = ts;
+      queue[idx0].kind = 1;
+      queue[idx0].cfg_mask = (u8)cfg_mask;
+      queue[idx1].len = idr_len;
+      queue[idx1].ts = ts;
+      queue[idx1].kind = 0;
+      queue[idx1].cfg_mask = (u8)idr_cfg_mask;
+      q_in += 2u;
+      pushed = 1;
+    }
+  } else if (running && cap0 >= idr_len) {
+    queue[idx0].len = idr_len;
+    queue[idx0].ts = ts;
+    queue[idx0].kind = idr_cfg_mask == (DECODER_CFG_SPS | DECODER_CFG_PPS) ? 2 : 0;
+    queue[idx0].cfg_mask = (u8)idr_cfg_mask;
+    q_in++;
+    pushed = 1;
+  }
+  sys_lock_leave(&dec_lock);
+  if (pushed) SetEvent(ev_work);
+}
+
+void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask)
+{
+  if (kind == 2) {
+    decoder_push_key(0, 0, data, len, ts, 0, cfg_mask);
+    return;
+  }
+  u8 *buf;
+  u32 idx, cap;
+  sys_lock_enter(&dec_lock);
+  if (!running || q_in - q_out >= QUEUE_SLOTS) {
     sys_lock_leave(&dec_lock);
     return;
   }
@@ -657,14 +776,9 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int kind)
   cap = queue[idx].cap;
   sys_lock_leave(&dec_lock);
 
-  if (cap < len) {
-    u32 want = (len + 65536u) & ~65535u;
-    if (buf) ihu_free(buf);
-    buf = LocalAlloc(LMEM_FIXED, want);
-    cap = buf ? want : 0;
-  }
-  if (cap >= len) sys_copy(buf, data, len);
+  buf = stage_slot_buf(buf, &cap, data, len);
 
+  int pushed = 0;
   sys_lock_enter(&dec_lock);
   queue[idx].buf = buf;
   queue[idx].cap = cap;
@@ -672,10 +786,12 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int kind)
     queue[idx].len = len;
     queue[idx].ts = ts;
     queue[idx].kind = kind;
+    queue[idx].cfg_mask = (u8)cfg_mask;
     q_in++;
+    pushed = 1;
   }
   sys_lock_leave(&dec_lock);
-  if (cap >= len) SetEvent(ev_work);
+  if (pushed) SetEvent(ev_work);
 }
 
 int decoder_room(void)
