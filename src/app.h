@@ -81,7 +81,9 @@ enum {
 };
 
 extern volatile int decoder_failed;
-extern volatile unsigned decoder_frames;
+extern volatile unsigned decoder_frames, decoder_deferred;
+void decoder_request_frame(void);
+int decoder_frame_pending(void);
 extern void (*volatile decoder_on_frame)(void);
 
 enum {
@@ -99,7 +101,7 @@ int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
 const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq, HANDLE wake);
 void decoder_release_mirror(void);
 
 int gl_view_init(void);

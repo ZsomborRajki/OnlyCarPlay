@@ -42,6 +42,8 @@ STORIES = [
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "frameburst", "framebounds", "framealloc", "frameresize",
+    "submitstop", "submitresize", "submitstuck",
+    "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
@@ -56,6 +58,8 @@ STORIES = [
     "clusterscale", "clusterscalestock",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
+    "settingsframes",
+    "settingsminimum", "settingscapacity", "settingslast", "settingsclose",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
@@ -75,7 +79,7 @@ if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
@@ -280,10 +284,12 @@ class Decoder:
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
                "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
+    submit = preempt = None
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
     refill = None
     burst, notifications = [], 0
+    copied = 0
 
     @classmethod
     def fail_once(cls, resource):
@@ -351,6 +357,9 @@ def on_call(_uc, at, _size, _):
         o = locks[arg(0)]
         assert o[0] is current
         locks[arg(0)] = (current, o[1] - 1) if o[1] > 1 else None
+        if Decoder.preempt is current:
+            Decoder.preempt = None
+            return pause("before submission", NEVER)
         return
     if n == "GetTickCount":
         r = int(now)
@@ -364,6 +373,8 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
+        if STORY == "settingsframes" and count == 748:
+            Decoder.copied += count
         if count == 640 * 4:
             for phys, buf in Cluster.buffers.items():
                 if buf <= dst < buf + 640 * 480 * 4:
@@ -721,6 +732,8 @@ def on_call(_uc, at, _size, _):
         dec.free_out = []
         dec.buffers = {0: [], 1: []}
         dec.ports = {0: [0x60, 0, 0, 0, 4, 2, 0x80000] + [0] * 17, 1: [0x60, 0, 1, 1, 6, 4, 1 << 20] + [0] * 17}
+        if STORY == "settingsminimum":
+            dec.ports[1][5] = dec.ports[1][4]
         for off, f in ((0x14, "omx.command"), (0x18, "omx.get"), (0x1C, "omx.set"), (0x38, "omx.allocate"), (0x3C, "omx.free"), (0x40, "omx.empty"), (0x44, "omx.fill")):
             w32(c + off, stub(f))
         w32(arg(0), c)
@@ -766,9 +779,14 @@ def on_call(_uc, at, _size, _):
         if STORY == "guardspslimit":
             dec.submitted_at.append(now)
         b = arg(1)
-        assert dec.state == 3
-        dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
-        assert u32(b + 0x40) == 0x10
+        assert dec.state == 3 and b in dec.buffers[0] and all(x != b for _, x in dec.inputs)
+        assert not any(lock and lock[0] is current for lock in locks.values())
+        if dec.submit:
+            r = dec.submit(b)
+        else:
+            assert u32(b + 0x40) == 0x10
+        if not r:
+            dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
     elif n == "?fromWCharArray@QString@@SA?AV1@PBGH@Z":
         t = wstr(arg(1), arg(2))
         a = alloc(2 * len(t) + 2)
@@ -898,6 +916,8 @@ def on_call(_uc, at, _size, _):
         if track_textures:
             assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
+        if STORY in ("settingsframes", "settingsclose") and arg(6) == 0x1909:
+            drawn["sample"] = uc.mem_read(arg(8), 1)[0]
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays" and STORY == "glvertices" and arg(0) == 4:
@@ -921,6 +941,8 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
+            if STORY == "settingsclose":
+                drawn.setdefault("samples", []).append(drawn.get("sample"))
             if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
@@ -1295,6 +1317,8 @@ def decode(d_):
     if len(d_.inputs) < len(d_.burst):
         return
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
+        if STORY == "settingscapacity" and len(d_.free_out) < d_.ports[1][5]:
+            return
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
@@ -2629,6 +2653,152 @@ def starttimeout():
 
 
 bufferfail = handlefail = deinitfail = starttimeout
+
+
+def interrupt_input(resize):
+    if resize:
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    else:
+        press(2, 0)
+
+
+def inputstop():
+    connected()
+    live()
+    advance(600)
+    comp, calls = Decoder.comp, []
+    retry = STORY.startswith("retry")
+    resize = STORY.endswith("resize")
+    stuck = STORY == "inputstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            assert u32(b + 0x40) == 0x10
+            return 0
+        calls.append((b, current))
+        if stuck:
+            return 0x80001011
+        assert u32(b + 0x40) == 0
+        return 0x80001011 if retry and len(calls) > 1 else 0
+
+    Decoder.submit = inject
+    if stuck:
+        advance(600)
+        check("a busy component still receives 500 retries before the next input",
+              len(calls) > 501 and len(set(b for b, _ in calls[:501])) == 1
+              and calls[501][0] != calls[0][0] and not Decoder.freed)
+        return
+    assert not Decoder.inputs
+    for b in Decoder.buffers[0]:
+        w32(b + 12, 32)
+    Decoder.ready = now + 2500
+    advance(50)
+    worker = calls[0][1]
+    check("a split frame stalls with distinct buffers owned by OMX",
+          len(Decoder.inputs) == (1 if retry else 4) and
+          (len(calls) > 10 if retry else len(calls) == 4 and worker.on))
+    attempts = len(calls)
+    worker.wake = now + (30 if retry else 500)
+    interrupt_input(resize)
+    advance(60)
+    check("the old component closes promptly without further submissions",
+          Decoder.freed == 1 and len(calls) == attempts, (Decoder.freed, attempts, len(calls)))
+    Decoder.ready = now
+    advance(600)
+    if resize:
+        check("replacement playback resumes", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480), props)
+    else:
+        check("cancellation releases the pool without a decoder error", not Decoder.buffers[0] and props["live"] == 0, props)
+
+
+inputresize = retrystop = retryresize = inputstuck = inputstop
+
+
+def submitstop():
+    connected()
+    live()
+    advance(600)
+    comp, attempts, generation_candidates = Decoder.comp, [], set()
+    assert not Decoder.inputs
+    Decoder.ready = NEVER
+    resize = STORY == "submitresize"
+    stuck = STORY == "submitstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            return 0
+        attempts.append((current, b))
+        if len(attempts) == 1:
+            return 0
+        if generation_candidates:
+            pause("inside submission", NEVER)
+            if resize:
+                return 0
+        return 0x80001011
+
+    Decoder.submit = inject
+    advance(50)
+    worker = attempts[0][0]
+    assert len(attempts) > 3 and len(Decoder.inputs) == 1
+    prior = len(attempts)
+    Decoder.preempt = worker
+
+    def observe(_uc, _access, addr, size, _value, _):
+        if current is Decoder.preempt and size == 4 and u32(addr) == 1:
+            generation_candidates.add(addr)
+
+    image_size = struct.unpack_from("<I", exe, opt + 56)[0]
+    hook = uc.hook_add(UC_HOOK_MEM_READ, observe, begin=base, end=base + image_size - 1)
+    uc.ctl_flush_tb()
+    advance(2)
+    uc.hook_del(hook)
+    check("retry pauses after checking the stream",
+          Decoder.preempt is None and worker.wake == NEVER and generation_candidates)
+    interrupt_input(resize)
+    advance(30)
+    worker.wake = now
+    advance(1)
+    check("the reserved attempt enters OMX before the generation advances",
+          len(attempts) == prior + 1 and attempts[-1] == attempts[1] and worker.wake == NEVER
+          and not any(u32(addr) == 2 for addr in generation_candidates))
+    if resize:
+        notifications, draws = Decoder.notifications, drawn["n"]
+        old_inputs, outputs = len(Decoder.inputs), len(Decoder.free_out)
+        check("resize waits for a new picture", now_is("live", "pictureHeight") == (1, 0), props)
+    Decoder.ready = now
+    advance(20)
+    check("callbacks run while submission is blocked",
+          not Decoder.inputs and not pending and not Decoder.freed and worker.wake == NEVER)
+    if resize:
+        advance(60)
+        check("old output stays out of the refill queue during resize",
+              old_inputs and len(Decoder.free_out) == outputs - old_inputs and worker.wake == NEVER and not Decoder.freed)
+        check("old output cannot publish or activate the replacement stream",
+              Decoder.notifications == notifications and drawn["n"] == draws
+              and now_is("live", "pictureHeight") == (1, 0), props)
+    if stuck:
+        advance(9000)
+        check("a hung submission times out without freeing the component",
+              now_is("live", "requested", "stopping") == (-6, 0, 0) and not Decoder.freed, props)
+        host_quit()
+        advance(2000)
+        check("shutdown reports the timeout", exit_state.get("rc") == 1 and not exit_state["freed"], exit_state)
+        return
+    worker.wake = now
+    advance(60)
+    check("publication follows the call and prevents another retry",
+          any(u32(addr) == 2 for addr in generation_candidates)
+          and len(attempts) == prior + 1 and Decoder.freed == 1)
+    advance(600)
+    if resize:
+        check("the new stream plays", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480)
+              and Decoder.notifications > notifications and drawn["n"] > draws and drawn[0x1909][:2] == (748, 480), props)
+    else:
+        check("stop finishes normally", props["live"] == 0 and not Decoder.buffers[0], props)
+
+
+submitresize = submitstuck = submitstop
 
 
 def slowcopy():
@@ -3998,6 +4168,158 @@ def settings_modal():
     Car.menu(0)
     advance(400)
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
+
+
+def settingsframes():
+    connected()
+    live()
+    advance(1300)
+    press(8, 1)
+    advance(100)
+    size = 748 * 856 * 3 // 2
+    signals, copied, flips = Decoder.notifications, Decoder.copied, len(Cluster.writes)
+    advance(1000)
+    shown = len(Cluster.writes) - flips
+    check("Settings copies only for the driver display without queuing center updates",
+          14 <= shown <= 16 and (shown - 1) * size <= Decoder.copied - copied <= (shown + 1) * size
+          and Decoder.notifications == signals, (shown, Decoder.copied - copied, Decoder.notifications - signals))
+    press(4, 0)
+    advance(150)
+    copied, made = Decoder.copied, Decoder.made
+    advance(3400)
+    check("hidden decode stays healthy without copies, GUI wakeups or a reconnect",
+          Decoder.made - made >= 200 and Decoder.copied == copied and Decoder.notifications == signals
+          and len(Decoder.free_out) == 5 and Car.says == [3] and props["live"] == 2,
+          (Decoder.made - made, Decoder.copied - copied, Decoder.notifications - signals, Car.says))
+    Decoder.burst = [(193, 768 * 864 * 3 // 2, 0)]
+    advance(25)
+    check("one final picture is pending", Decoder.deaf and len(Decoder.free_out) == 5)
+    press(8, 0)
+    advance(2)
+    check("closing between frames immediately uploads the final still and returns the output",
+          drawn.get("sample") == 193 and len(Decoder.free_out) == 6 and Decoder.copied == copied + size, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    Decoder.burst = [(165, 768 * 864 * 3 // 2, 0)]
+    signals = Decoder.notifications
+    advance(150)
+    check("an idle stream gives the last output back without a center wakeup",
+          len(Decoder.free_out) == 6 and Decoder.copied == copied + 2 * size
+          and drawn.get("sample") == 193 and Decoder.notifications == signals)
+    press(8, 0)
+    advance(2)
+    check("a parked frame remains available on close", drawn.get("sample") == 165, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    advance(50)
+    check("resize starts with a pending output", len(Decoder.free_out) == 5)
+    units = settings(748, 480) + [b"\x25" + bytes(200)]
+    Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    advance(350)
+    check("the new size activates under Settings and owns its own pending output",
+          Decoder.freed == 1 and now_is("live", "pictureHeight", "settingsOpen") == (2, 480, 1)
+          and len(Decoder.free_out) == 5, (props, Decoder.freed, len(Decoder.free_out)))
+    press(2, 0)
+    advance(600)
+    check("stop reclaims the pending output with its pool", Decoder.freed == 2 and not Decoder.buffers[1])
+
+
+def settingsclose():
+    connected()
+    live()
+    advance(1500)
+    press(4, 0)
+    advance(200)
+
+    def close_on_still(value, delay):
+        press(8, 1)
+        Decoder.deaf = False
+        Decoder.burst = [(value, 768 * 864 * 3 // 2, 0)]
+        advance(25)
+        assert Decoder.deaf and len(Decoder.free_out) == 5
+        Decoder.copy_delay = delay
+        drawn["samples"].clear()
+        press(8, 0)
+        advance(2)
+        emit("afterRendering()")
+        check("even a forced draw stays covered during the copy",
+              Decoder.copying and props["settingsOpen"] and not drawn["samples"], drawn["samples"])
+
+    close_on_still(193, 18)
+    advance(18)
+    check("first draw on close uses the final still",
+          not props["settingsOpen"] and drawn["samples"][:1] == [193] and len(Decoder.free_out) == 6,
+          drawn["samples"])
+    close_on_still(167, 30)
+    press(8, 1)
+    advance(50)
+    check("the previous close cannot uncover reopened Settings",
+          props["settingsOpen"] == 1 and not drawn["samples"])
+    press(8, 0)
+    check("a completed copy needs no wait", not props["settingsOpen"])
+    advance(2)
+    check("reopening preserves the still", drawn["samples"][:1] == [167])
+    close_on_still(156, 250)
+    advance(140)
+    check("a stalled capture cannot trap the user in Settings", Decoder.copying and not props["settingsOpen"])
+    advance(130)
+    check("a late copy still refreshes the picture", drawn["sample"] == 156)
+    close_on_still(143, 250)
+    Car.menu(0)
+    advance(300)
+    emit("afterRendering()")
+    check("camera takeover cancels the pending reveal",
+          now_is("covered", "settingsOpen") == (1, 0) and not drawn["samples"], drawn["samples"])
+
+
+def settingscapacity():
+    connected()
+    live()
+    press(4, 0)
+    advance(200)
+    rejected = []
+    limit = 1 if STORY == "settingscapacity" else 5
+
+    def reject(buf):
+        if len(rejected) < limit:
+            rejected.append(buf)
+            return 0x80001005
+        return 0
+
+    Decoder.refill = reject
+    advance(150)
+    assert len(Decoder.free_out) == 6 - limit
+    made = Decoder.made
+    advance(1000)
+    check("visible playback keeps up after hard refill failures", Decoder.made - made == 60)
+    press(8, 1)
+    if STORY == "settingscapacity":
+        advance(40)
+        check("one spare is still available for Settings", len(Decoder.free_out) == 4)
+        limit = 2
+        advance(25)
+        check("losing the spare returns the deferred buffer in the same cycle",
+              len(rejected) == 2 and len(Decoder.free_out) == 4)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(1000)
+    check("Settings maintains 60 fps without withholding any remaining outputs",
+          Decoder.made - made == 60 and len(Decoder.free_out) == 6 - limit
+          and Decoder.notifications == signals and Car.says == [3],
+          (Decoder.made - made, len(Decoder.free_out), Car.says))
+
+
+settingslast = settingscapacity
+
+
+def settingsminimum():
+    connected()
+    live()
+    press(4, 0)
+    press(8, 1)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(400)
+    check("Settings returns all outputs when the component has no spare capacity",
+          Decoder.made - made >= 22 and Decoder.notifications == signals and len(Decoder.free_out) == 6)
 
 
 def lateuiimport():
