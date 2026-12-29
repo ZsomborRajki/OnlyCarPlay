@@ -98,9 +98,12 @@ enum {
 
 int decoder_prepare(void);
 void decoder_set_direct_enabled(int on);
-int decoder_direct_buffers(u8 **data, int *stride, int *rows, u32 *gen);
-void decoder_set_direct_mode(int mode, u32 gen);
-int decoder_direct_held(void);
+typedef struct {
+  const u8 *data;
+  int stride, rows, mode;
+  u32 gen;
+} decoder_image;
+void decoder_release_gl(int mode);
 void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
@@ -110,14 +113,13 @@ int decoder_frame_since(u32 since);
 void decoder_set_cover_ts(u32 ts);
 void decoder_stop(void);
 int decoder_stopped(void);
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh, int *direct_idx);
+const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh, decoder_image *image);
 const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *stride, u32 *seq);
 void decoder_release_mirror(void);
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_draw(void);
-int gl_view_needs_release(void);
 void gl_view_release_direct(void);
 void gl_view_shutdown(void);
 extern volatile int gl_view_state;

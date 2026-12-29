@@ -155,10 +155,6 @@ public:
   void onFrame()
   {
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
-    if (gl_view_needs_release() && window_visible) {
-      view->quickWindow()->update();
-      return;
-    }
     if (shown_key && window_visible && !carplay_overlay && carplay_is_showing() && seen_frames != decoder_frames) {
       seen_frames = decoder_frames;
       view->quickWindow()->update();

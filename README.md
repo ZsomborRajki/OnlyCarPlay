@@ -66,6 +66,17 @@ build/tools/bin/python tests/test_page.py build/iplayview/screens
 build/tools/bin/python tests/test_unit.py
 ```
 
+The default build uses packed video uploads. To test experimental zero-copy EGLImage rendering, rebuild and rerun the tests. The unit runner selects the stories for the last build automatically.
+
+```sh
+IPLAYVIEW_DIRECT_VIDEO=1 build/tools/bin/python build.py
+build/tools/bin/python tests/test_package.py
+build/tools/bin/python tests/test_page.py build/iplayview/screens
+build/tools/bin/python tests/test_unit.py
+```
+
+Direct playback requires a unique byte order in the pixel test and a working `glFinish`. Each draw imports one decoder buffer, waits for GPU completion and releases its texture and EGLImage while Qt still owns the context. Measure frame timing and decoder reuse on the target hardware before enabling this for distribution.
+
 ## License
 
 `iPlayView` application source is licensed under GNU GPL v2 ([LICENSE](LICENSE)). See [NOTICE.txt](NOTICE.txt), [ihu/LICENSE.md](ihu/LICENSE.md), and [ihu/openihu/LICENSE](ihu/openihu/LICENSE) for third-party tooling licenses.
