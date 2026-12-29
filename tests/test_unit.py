@@ -49,7 +49,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "glhome", "glcamera",
-    "gltextures",
+    "gltextures", "glpartial",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -305,7 +305,8 @@ def omx_state(d, new):
         pending.append(change)
 
 
-gl_calls = [] if STORY in ("glhome", "glcamera", "vbofail", "gltextures") else None
+track_textures = STORY in ("gltextures", "glpartial")
+gl_calls = [] if track_textures or STORY in ("glhome", "glcamera", "vbofail") else None
 
 
 def on_call(_uc, at, _size, _):
@@ -775,6 +776,14 @@ def on_call(_uc, at, _size, _):
     elif n == "glGenTextures":
         assert arg(0) == 4
         w32(arg(1), 11, 12, 13, 14)
+    elif n == "glDeleteTextures" and track_textures:
+        names_to_delete = tuple(u32(arg(1) + 4 * i) for i in range(arg(0)))
+        drawn["deleted"] = (names_to_delete, len(drawn["storage"]))
+        for name in names_to_delete:
+            drawn["storage"].pop(name, None)
+            for unit in (0x84C0, 0x84C1):
+                if drawn[unit] == name:
+                    drawn[unit] = 0
     elif n == "glGenBuffers":
         w32(arg(1), 21)
     elif n == "glBufferData":
@@ -790,18 +799,18 @@ def on_call(_uc, at, _size, _):
         drawn["vptr"] = (drawn.get("abuf", 0), arg(5))
     elif n == "glGetError":
         r = drawn.pop("host_error", 0) or drawn.pop("error", 0)
-    elif n == "glActiveTexture" and STORY == "gltextures":
+    elif n == "glActiveTexture" and track_textures:
         drawn["unit"] = arg(0)
     elif n == "glBindTexture":
-        if STORY == "gltextures":
+        if track_textures:
             drawn[drawn["unit"]] = arg(1)
         drawn["bind"] = arg(1)
     elif n == "glTexImage2D":
-        if STORY == "gltextures":
+        if track_textures:
             name = drawn["bind"]
-            if drawn.get("exhausted") or name in drawn["fail_once"]:
+            if drawn.get("exhausted") or name in drawn["fail_once"] or drawn.get("fail_format") == arg(6):
                 drawn["fail_once"].discard(name)
-                drawn["error"] = 0x0505
+                drawn["error"] = drawn.get("allocation_error", 0x0505)
                 drawn["storage"].pop(name, None)
                 return
             drawn["storage"][name] = (arg(3), arg(4), arg(6))
@@ -810,7 +819,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glTexSubImage2D":
         if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
-        if STORY == "gltextures":
+        if track_textures:
             assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
     elif n == "glViewport":
@@ -825,7 +834,7 @@ def on_call(_uc, at, _size, _):
             drawn["pill"] = drawn["last"]
             drawn["pill_vptr"] = (abuf, ptr)
         else:
-            if STORY == "gltextures":
+            if track_textures:
                 w, h = drawn["last"][2:]
                 assert drawn["storage"].get(drawn[0x84C0]) == (w, h, 0x1909), "invalid luma at draw"
                 assert drawn["storage"].get(drawn[0x84C1]) == (w // 2, h // 2, 0x190A), "invalid chroma at draw"
@@ -3224,6 +3233,30 @@ def glhome():
 glcamera = glhome
 
 
+def glpartial():
+    drawn.update(storage={}, fail_once=set())
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    lose_context()
+    drawn["storage"].clear()
+    drawn["host_error"] = 0x0502
+    emit("afterRendering()")
+    check("a pending Qt error needs only one upload per plane",
+          gl_calls.count("glTexImage2D") == 2 and "glDrawArrays" in gl_calls and
+          sorted(drawn["storage"].values()) == [(374, 240, 0x190A), (748, 480, 0x1909)], drawn)
+    gl_calls.clear()
+    drawn["fail_format"] = 0x1909
+    advance(500)
+    check("persistent luma failure releases both pairs including the partial slot",
+          gl_calls.count("glTexImage2D") == 4 and gl_calls.count("glDeleteTextures") == 1 and
+          drawn.get("deleted") == ((11, 12, 13, 14), 3) and not drawn["storage"] and
+          "glDrawArrays" not in gl_calls and gl_calls[gl_calls.index("glDeleteTextures"):].count("glBindTexture") == 2, drawn)
+    check("Qt bindings survive terminal texture cleanup",
+          drawn["last"] == (0, 0, 768, 1024) and drawn["abuf"] == 7 and
+          drawn["unit"] == drawn[0x84C0] == drawn[0x84C1] == 7, drawn)
+    check("partial allocation failure closes playback", now_is("car", "requested", "live") == (-1, 0, 0), props)
+
+
 def gltextures():
     drawn.update(storage={}, fail_once={13, 12}, host_error=0x0502)
     connected(first_size=False)
@@ -3246,7 +3279,18 @@ def gltextures():
           drawn["sub"] == {11, 12, 13, 14} and "glTexImage2D" not in gl_calls and "glGetError" not in gl_calls)
     lose_context()
     drawn["storage"].clear()
+    drawn["error"] = 0x0507
+    emit("afterRendering()")
+    check("context loss stops GL work immediately", gl_calls == ["glGetError"], gl_calls)
+    lose_context()
     drawn["exhausted"] = True
+    drawn["allocation_error"] = 0x0507
+    emit("afterRendering()")
+    check("context loss during upload skips retry, deletion and restoration",
+          gl_calls.count("glTexImage2D") == 2 and gl_calls[-2:] == ["glTexImage2D", "glGetError"]
+          and "glDeleteTextures" not in gl_calls and "glDrawArrays" not in gl_calls, gl_calls)
+    lose_context()
+    del drawn["allocation_error"]
     emit("afterRendering()")
     check("failed allocation restores the host viewport, buffer and texture bindings",
           drawn["last"] == (0, 0, 768, 1024) and drawn["abuf"] == 7 and
