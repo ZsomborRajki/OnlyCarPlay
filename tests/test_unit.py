@@ -30,6 +30,7 @@ STORIES = [
     "guardretry", "cameratouch",
     "readcovered", "readidle", "readfinish", "readstatus", "readclientrace", "readthreadrace",
     "readsettingsrace", "readtoldrace", "readownerrace",
+    "readnewclient", "readlateclient", "readcamerarace", "readcallrace", "readfinishgeometry", "readfinishverify",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -1086,7 +1087,7 @@ class Car:
             if not c.stream:
                 return
             if STORY in ("readstill", "readstatus", "readclientrace", "readthreadrace",
-                          "readsettingsrace", "readtoldrace", "readownerrace") and sent[0] >= 10:
+                          "readsettingsrace", "readtoldrace", "readownerrace", "readnewclient", "readlateclient") and sent[0] >= 10:
                 return
             if STORY == "camerastill" and len(c.asked_phone) > 1 and sent[0]:
                 return
@@ -3079,20 +3080,27 @@ def readidle():
     live()
     advance(2000)
     covered = STORY == "readcovered"
+    finish = {"readfinish": Car.SCREEN + 0x1C, "readfinishgeometry": Car.TOLD + 0x10,
+              "readfinishverify": Car.TOLD + 0x18}
     if covered:
         Car.said(0)
     else:
         def miss_finish(address):
             if address == 0xD038C:
                 Car.on_read = None
-                Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+                Car.blocked_read, Car.failed_reads = finish[STORY], 1
 
-        if STORY == "readfinish":
+        if STORY in finish:
             Car.on_read = miss_finish
         press(2, 0)
     advance(1500)
-    if STORY == "readfinish":
-        check("a missed owner read during finish still restores both sizes",
+    if STORY == "readfinishverify":
+        check("a missed verification read after writing the size cannot be retried",
+              not Car.on_read and not Car.failed_reads and now_is("car", "live", "requested", "canRestart") == (-1, -6, 0, 1)
+              and Car.says == [3, 6], props)
+        return
+    if STORY in finish:
+        check("a missed observation during finish still restores both sizes",
               not Car.on_read and not Car.failed_reads and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
               and now_is("car", "live", "requested", "canRestart") == (2, 0, 0, 0) and Car.says == [3, 6], props)
         return
@@ -3106,7 +3114,7 @@ def readidle():
               and not props["pictureHeight"] and (not covered or props["covered"]), props)
 
 
-readcovered = readfinish = readidle
+readcovered = readfinish = readfinishgeometry = readfinishverify = readidle
 
 
 def readclientrace():
@@ -3144,6 +3152,73 @@ def readclientrace():
 
 
 readthreadrace = readsettingsrace = readtoldrace = readownerrace = readclientrace
+
+
+def readnewclient():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    client = Car.CLIENT + 0x400
+    late = STORY == "readlateclient"
+    guards = 0
+
+    def replace(address):
+        nonlocal guards
+        if late:
+            if address != 0xC2ADC or Car.failed_reads:
+                return
+            guards += 1
+            if guards != 4:
+                return
+        elif address != 0xD038C:
+            return
+        Car.on_read = None
+        Car.put(0xD038C, client)
+        Car.mem[client:client + 0x200] = Car.mem[Car.CLIENT:Car.CLIENT + 0x200]
+        Car.put(client + 0x3C, client + 0x100)
+        Car.put(client + 0x160, *Car.UNIT)
+        if not late:
+            Car.blocked_read, Car.failed_reads = client + 0x160, 1
+
+    if late:
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    Car.on_read = replace
+    advance(1000)
+    check("neither client receives writes or the previous static picture after replacement",
+          not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and len(Car.written) == before
+          and Car.says == [3] and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+
+
+readlateclient = readnewclient
+
+
+def readcamerarace():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    owner = Car.SCREEN + 0x1C
+    reads = 0
+
+    def cover(address):
+        nonlocal reads
+        if address == owner:
+            reads += 1
+            if reads == 3:
+                Car.on_read = None
+                Car.said(0 if STORY == "readcamerarace" else 1)
+
+    Car.blocked_read, Car.failed_reads = owner, 1
+    Car.on_read = cover
+    advance(1000)
+    check("a system view arriving during confirmation keeps the request covered",
+          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
+          and now_is("car", "live", "requested", "covered", "pictureHeight") == (2, 3, 1, 1, 0), props)
+
+
+readcallrace = readcamerarace
 
 
 def readresize():
