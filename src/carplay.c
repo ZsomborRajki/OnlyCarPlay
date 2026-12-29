@@ -104,6 +104,7 @@ static void end_session(int reason)
   int released = dipo_release_display(reason == CARPLAY_LIVE_NO_PICTURE ? DIPO_EXHAUSTED : DIPO_HANDOFF);
   if (!restored || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
   else carplay_live = reason;
+  diag_session_end(carplay_live);
   carplay_w = 0;
   ring_reset_stream();
 }
@@ -342,9 +343,12 @@ static DWORD carplay_worker(void *unused)
       if (done > 0 && wait_cluster) done = 0;
       if (done < 0 || (!done && GetTickCount() - drain_started >= DECODER_STOP_MS)) {
         mark_restore_failed();
+        diag_session_end(CARPLAY_LIVE_RESTORE_FAILED);
         draining = 0;
+        diag_flush();
       } else if (done) {
         draining = 0;
+        diag_flush();
       }
     }
     if (release_after_loss) {
@@ -507,6 +511,7 @@ observed:
       changed = now - 1000;
       dipo_taken = 0;
       leave_active(CARPLAY_LIVE_ASKING);
+      diag_session_begin();
       if (!ring_open()) {
         wanted = 0;
         end_session(CARPLAY_LIVE_NO_RING);

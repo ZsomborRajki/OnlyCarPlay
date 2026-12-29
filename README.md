@@ -59,6 +59,24 @@ To turn it off, use the same control or tap **Starts with car** on iPlayView in 
 - If iPlayView reports that it could not confirm recovery, disconnect the iPhone. Use **Restart** if the launcher offers it. If the warning persists, leave iPlayView closed and check that Sensus and factory wired CarPlay work normally. Seek service if Sensus controls or the reversing camera remain affected.
 - For an installation managed by Homebrew, open **Installed**, select **iPlayView**, and choose **Remove**. Confirm that the tile is gone, then check factory wired CarPlay again.
 
+## Benchmark the 1:1 driver display conversion
+
+After setting up the local build environment below, run `build/tools/bin/python tests/test_nv12.py --bench`. Add `--exhaustive` to compare all 16,777,216 YUV triplets. The tests check both kernels against a scalar reference on individual rows and compare complete 640 × 480 frames byte for byte.
+
+Each timed frame runs 240 row pairs in ARM Unicorn. The staged cases reuse three 64-byte-aligned source buffers and one output pair, just as the default mirror does. A 748-pixel image starts at column 54, leaving a two-byte offset after staging. The other cases walk synthetic pitched planes directly to vary alignment. Timings exclude staging copies and display flips. Host milliseconds and instruction counts cannot predict IHU 3.2 latency.
+
+For a matched on-device comparison, use distinct USB software versions (here AN and AO). Each build replaces the USB output, so save each VBF outside `build/iplayview` before rebuilding.
+
+```sh
+mkdir -p build/nv12-comparison &&
+IPLAYVIEW_NV12_PIPELINED=0 build/tools/bin/python build.py usb AN &&
+cp build/iplayview/usb/*.vbf build/nv12-comparison/baseline-AN.vbf &&
+IPLAYVIEW_NV12_PIPELINED=1 build/tools/bin/python build.py usb AO &&
+cp build/iplayview/usb/*.vbf build/nv12-comparison/pipelined-AO.vbf
+```
+
+Only AO selects the experimental loop in `tests/`. When [playback diagnostics](https://github.com/ZsomborRajki/iPlayView/issues/70) are available, enable them for both builds and alternate runs while parked with the same phone, content and mirror settings. Compare median and p95 `mirror_convert` alongside center playback pacing and frame drops. This diagnostic measures total mirror conversion time including staging copies. Keep the default loop until device measurements show a repeatable gain without a playback regression.
+
 ## Build and test locally
 
 Requires Python 3.13 (the `build/tools` virtual environment is local and gitignored):
@@ -72,11 +90,15 @@ build/tools/bin/python build.py usb AE
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_page.py build/iplayview/screens
 build/tools/bin/python tests/test_unit.py
+build/tools/bin/python tests/test_nv12.py
 build/tools/bin/python tests/test_speed_checks.py
 build/tools/bin/python tests/test_speed.py
+build/tools/bin/python tests/test_diag.py
 ```
 
 The Unicorn speed test reports work per second while idle and per frame during playback. It compares exact totals in `tests/speed.json` over four seconds of idle time or two seconds of 60 fps playback. The limits allow 2% more memory writes, uploads, OpenGL calls and redraws, and 10% more work for the other counters. To record an intentional change, run `build/tools/bin/python tests/test_speed.py --accept` and review the baseline diff.
+
+For on-device playback timing and dropped-frame diagnostics on IHU 3.2, build with `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py` (or `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb <AA-ZZ>`). Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Center playback stages (frame arrival, decoder feed/output, draw submission), superseded frames, failures, and cluster mirror conversion/flips are reported separately with median (`p50`) and `p95` timings in microseconds. For matched runs with cluster mirroring disabled on a 12.3-inch unit, either create `\HDD3\Qt\0x000000E5\data\diag.nomirror` between runs or build with `IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1`. Disabled builds compile out all diagnostic code and retain the default speed baseline; run `build/tools/bin/python tests/test_diag.py` to verify both modes and restore the default build.
 
 Video playback uses zero-copy OMX-to-EGLImage rendering exclusively. Each OMX output buffer is imported once into a cached `EGLImage` and texture after a one-frame byte-order and fence verification, gated for decoder reuse via per-buffer `EGL_KHR_fence_sync` fences (with zero per-frame `glFinish`), and released on Qt's render thread or scene graph invalidation before freeing OMX storage.
 

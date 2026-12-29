@@ -59,6 +59,7 @@ extern "C" int ihu_main(void)
   wsprintfW(data_dir, L"%sdata\\", g_base_dir);
   g_data_dir = data_dir;
   sys_init();
+  diag_init();
   build_args(&args);
 
   wsprintfW(path, L"%sqml\\main.qml", app_dir);
@@ -86,6 +87,7 @@ extern "C" int ihu_main(void)
   gl_view_shutdown();
   int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();
+  diag_flush();
   if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
   return rc;
 }

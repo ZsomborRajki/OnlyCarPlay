@@ -101,6 +101,10 @@ class PackageTests(unittest.TestCase):
             b"cluster.cfg", b"cluster.next", b"cluster.bak", b"glBlendFuncSeparate",
         ):
             self.assertNotIn(removed, exe)
+        diag_flag = OUT / "diag"
+        if not (diag_flag.exists() and diag_flag.read_text() == "1"):
+            for diag_str in (b"diag.txt", b"diag.nomirror", b"iPlayView diag"):
+                self.assertNotIn(diag_str, exe)
 
     def test_qml_ascii_only(self):
         qml = (PACKAGE / "qml" / "main.qml").read_text(encoding="utf-8")

@@ -1,6 +1,7 @@
 #pragma once
 #include <ihu/ihu.h>
 #include "types.h"
+#include "diag.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -98,6 +99,11 @@ typedef struct {
   const u8 *data;
   int idx, count, stride, rows;
   u32 gen;
+#if IPLAYVIEW_DIAG
+  u64 arrive_t;
+  u64 dec_out_t;
+  int is_fresh;
+#endif
 } decoder_image;
 void decoder_release_gl(int ok, int gpu_slot);
 void decoder_direct_gpu_done(u32 gen, u32 mask);
@@ -105,14 +111,19 @@ void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_watch_output(void);
 void decoder_fallback_if_stalled(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
+#if IPLAYVIEW_DIAG
+void decoder_push_at(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len, u64 arrive_t);
+const u8 *decoder_take_mirror_timed(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake, u64 *arrive_t, u64 *dec_out_t);
+#else
 void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake);
+#endif
 int decoder_room(void);
 void decoder_set_cover_ts(u32 ts);
 int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
 int decoder_take_gl(int *w, int *h, decoder_image *image);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake);
 mirror_generation decoder_release_mirror(void);
 int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
 int decoder_end_mirror_flip(void);
