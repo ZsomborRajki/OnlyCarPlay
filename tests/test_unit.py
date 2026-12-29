@@ -97,7 +97,7 @@ STORIES = [
     "glvertices",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck", "reorder_raw_output",
-    "unsorted_input_error",
+    "unsorted_input_error", "reorder_short_output",
     "late_unsorted_executing", "config_only", "home_during_open_retry", "short_unsorted_stream",
 ]
 
@@ -1597,6 +1597,8 @@ def decode(d_):
             if value:
                 uc.mem_write(u32(out + 8) + offset, bytes([value]) * 8)
             d_.deaf = not d_.burst
+        if STORY == "reorder_short_output" and not d_.reorder:
+            filled = 748 * 856 * 3 // 2 - 1
         w32(out + 0x10, filled, offset)
         w32(out + 0x40, 0x10)
         d_.made += 1
@@ -6739,6 +6741,17 @@ def reorder_partial_stuck():
           now_is("live", "car", "requested") == (-6, -1, 0) and Decoder.allocation_failures == 2 and
           not Decoder.freed and [len(Decoder.buffers[i]) for i in (0, 1)] == [4, 2],
           (props, Decoder.allocation_failures, Decoder.freed, Decoder.buffers))
+
+
+def reorder_short_output():
+    connected()
+    check("incomplete NV12 callbacks cannot publish a picture",
+          until(lambda: Car.says == [3, 6], 6000) and Decoder.made > 20 and not drawn.get("n", 0),
+          (Decoder.made, drawn, Car.says))
+    check("the next display claim recovers with complete stock output",
+          until(lambda: props["live"] == 2 and drawn.get("n", 0) > 5, 6000) and
+          Decoder.reorder == 1 and Decoder.reorder_sets == [0] and Car.says == [3, 6, 3],
+          (Decoder.reorder, Decoder.reorder_sets, Car.says, props))
 
 
 def reorder_raw_output():

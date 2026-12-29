@@ -109,6 +109,8 @@ static volatile u32 cur_state;
 static volatile int omx_errors;
 static u32 port_def[2][PORT_WORDS];
 static u32 base_port;
+static u32 output_stride, output_rows, output_payload;
+static u64 output_span;
 static omx_buf *in_all[MAX_BUFS], *out_all[MAX_BUFS];
 static omx_buf *in_free[MAX_BUFS], *out_ready[OUT_QUEUE];
 static omx_buf *deferred;
@@ -139,11 +141,30 @@ static int on_empty_done(omx_comp *h, void *app, omx_buf *b)
   return 0;
 }
 
+static void configure_output_layout(void)
+{
+  const u32 *p = port_def[1];
+  output_stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
+  output_rows = p[15] ? p[15] : p[13];
+  u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
+  u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
+  output_payload = w * h * 3u / 2u;
+  output_span = 0;
+  if (output_stride >= right && output_rows >= bottom)
+    output_span = ((u64)output_rows + bottom / 2u - 1u) * output_stride + right;
+}
+
+static int complete_picture(const omx_buf *b)
+{
+  return b && b->data && output_span && b->offset <= b->room && b->filled >= output_payload &&
+         b->filled >= output_span && b->filled <= b->room - b->offset;
+}
+
 static int on_fill_done(omx_comp *h, void *app, omx_buf *b)
 {
   (void)h; (void)app;
   sys_lock_enter(&dec_lock);
-  if (capture_on && b->filled) raw_output = 1;
+  if (capture_on && !raw_output && complete_picture(b)) raw_output = 1;
   out_ready[out_put++ % OUT_QUEUE] = b;
   sys_lock_leave(&dec_lock);
   SetEvent(ev_filled);
@@ -300,6 +321,7 @@ static int open_omx(int w, int h)
   if (allocation_failed || !wait_omx_state(OMX_IDLE)) return 0;
   if (set_omx_state(OMX_RUN) || !wait_omx_state(OMX_RUN)) return 0;
   sys_lock_enter(&dec_lock);
+  configure_output_layout();
   rejected_outputs = 0;
   capture_on = 1;
   sys_lock_leave(&dec_lock);
@@ -644,24 +666,19 @@ static int spare_output_locked(void)
 
 static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
 {
-  const u32 *p = port_def[1];
-  u32 stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
-  u32 rows = p[15] ? p[15] : p[13];
+  u32 stride = output_stride, rows = output_rows;
   u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
-  u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
-  if (stride < right || rows < bottom) return;
-  u64 span = ((u64)rows + bottom / 2u - 1u) * stride + right;
-  u32 payload = w * h * 3u / 2u;
+  u64 span = output_span;
+  if (!span) return;
   u32 start_gen = __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
   omx_buf **latest = 0;
   for (u32 i = 0; i < count; i++) {
     const omx_buf *out = batch[i];
     if (!out || !out->filled) continue;
     if (out != previous) omx_errors = 0;
-    if (!out->data || out->offset > out->room || out->filled < payload) continue;
-    u32 available = out->room - out->offset;
+    if (!complete_picture(out)) continue;
     if (out == previous && deferred_gen != start_gen) continue;
-    if (span <= out->filled && out->filled <= available && !is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
+    if (!is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
   }
   if (!latest) return;
   omx_buf *b = *latest;
