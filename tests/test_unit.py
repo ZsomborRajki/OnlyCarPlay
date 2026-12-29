@@ -352,6 +352,7 @@ work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "r
 track_frames = STORY in ("speed", "speed8", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
 frame_trace = FrameTrace()
+frame_trace.unit = 0x84C1
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -381,6 +382,7 @@ class Direct:
     next_id, next_tex, next_img, next_sync = 5, 11, 0xE6000001, 0xE7000001
     shader_order, prog_order, cur_prog = {}, {}, 0
     uniforms = {}
+    caps = set()
     fbo, fbo_tex, fbo_prog = 0, 0, 0
     images, textures, syncs = {}, {}, {}
     seen, direct_draws, sub_after_direct, memcpy_after_direct = [], 0, 0, 0
@@ -474,9 +476,9 @@ class Direct:
         cls.reads += 1
         assert cls.fbo != 0
         addr, stride, total_h = cls.textures[cls.fbo_tex]
-        part = cls.uniforms[3]
-        size = cls.uniforms[4]
-        layout = cls.uniforms[5]
+        part = cls.uniforms[cls.fbo_prog, 3]
+        size = cls.uniforms[cls.fbo_prog, 4]
+        layout = cls.uniforms[cls.fbo_prog, 5]
         rows = round(layout[1])
         assert round(layout[0]) == stride // 4 and round(layout[2]) == total_h == rows * 3 // 2
         ch = round(size[1])
@@ -1341,10 +1343,21 @@ def on_call(_uc, at, _size, _):
         r = arg(0)
     elif n in ("glGetShaderiv", "glGetProgramiv"):
         w32(arg(2), int(STORY != "noshader"))
-    elif n == "glGetIntegerv" and arg(0) == 0x8894:
-        w32(arg(1), drawn.get("abuf", 7))
     elif n == "glGetIntegerv":
-        w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (Direct.fbo,) if arg(0) == 0x8CA6 else (7,)))
+        w32(arg(1), *{
+            0x0BA2: drawn.get("last", (0, 0, 768, 1024)),
+            0x8894: (drawn.get("abuf", 7),),
+            0x8B8D: (Direct.cur_prog,),
+            0x8CA6: (Direct.fbo,),
+            0x84E0: (frame_trace.unit,),
+            0x8069: (frame_trace.bindings.get(frame_trace.unit, 0),),
+        }[arg(0)])
+    elif n == "glIsEnabled":
+        r = arg(0) in Direct.caps
+    elif n == "glEnable":
+        Direct.caps.add(arg(0))
+    elif n == "glDisable":
+        Direct.caps.discard(arg(0))
     elif n in ("glGetVertexAttribiv", "glGetVertexAttribPointerv"):
         assert arg(0) == 0
         buf, size, kind, norm, stride, ptr = drawn.get("attrib", (0, 4, 0x1406, 0, 0, 0))
@@ -1374,9 +1387,9 @@ def on_call(_uc, at, _size, _):
     elif n == "glGetUniformLocation":
         r = {"y": 1, "c": 2, "part": 3, "size": 4, "layout": 5, "bounds": 6}.get(cstr(arg(1)), -1)
     elif n == "glUniform2fv":
-        Direct.uniforms[arg(0)] = struct.unpack("<2f", uc.mem_read(arg(2), 8))
+        Direct.uniforms[Direct.cur_prog, arg(0)] = struct.unpack("<2f", uc.mem_read(arg(2), 8))
     elif n == "glUniform3fv" and arg(0) != 6:
-        Direct.uniforms[arg(0)] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
+        Direct.uniforms[Direct.cur_prog, arg(0)] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
     elif n == "glGenTextures":
         if track_textures:
             assert arg(0) == 4
@@ -1525,6 +1538,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glDrawArrays" and STORY == "glvertices" and arg(0) == 4:
         drawn["qt_draw"] = drawn["attrib"] if drawn["enabled"] else None
     elif n == "glDrawArrays":
+        assert not Direct.caps and frame_trace.bindings[0x84C0] == drawn["bind"]
         abuf, size, kind, norm, stride, ptr = drawn["attrib"]
         assert drawn["enabled"] and (size, kind, norm, stride) == (2, 0x1406, 0, 0)
         if abuf:
@@ -1553,7 +1567,10 @@ def on_call(_uc, at, _size, _):
                 assert not Direct.ambiguous
                 if STORY in ("direct_rgba", "direct_ambiguous"):
                     assert Direct.prog_order[Direct.cur_prog] == "rgba"
-                addr = Direct.textures[drawn["bind"]][0]
+                addr, pitch, total = Direct.textures[drawn["bind"]]
+                assert Direct.uniforms[Direct.cur_prog, 3] == (0, 1)
+                assert Direct.uniforms[Direct.cur_prog, 4] == drawn["at"][2:]
+                assert Direct.uniforms[Direct.cur_prog, 5] == (pitch // 4, total * 2 // 3, total)
                 Direct.pending_gpu[addr] = (now + Direct.gpu_delay, Direct.swap_seq + 2)
                 Direct.last_drawn_addr = addr
                 Direct.direct_draws += 1
@@ -6382,7 +6399,13 @@ def glvertices():
         for layout in ((39, 3, 0x1406, 0, 20, 8), (0, 4, 0x1401, 1, 12, client)):
             for enabled in (True, False):
                 general = 7 if enabled else 0
-                drawn.update(abuf=general, attrib=layout, enabled=enabled)
+                viewport = (3, 5, 800, 1024) if enabled else (0, 0, 768, 1024)
+                drawn.update(abuf=general, attrib=layout, enabled=enabled, last=viewport)
+                unit = 0x84C3 if enabled else 0x84C0
+                textures = {0x84C0: 41 + enabled, 0x84C3: 43}
+                frame_trace.unit, frame_trace.bindings = unit, textures.copy()
+                caps = {0x0BE2, 0x0B71} if enabled else {0x0C11, 0x0B44, 0x0B90}
+                Direct.caps, Direct.cur_prog = caps.copy(), 81 + enabled
                 gl_calls.clear()
                 emit("afterRendering()")
                 check("video draw uses the expected vertex source",
@@ -6390,6 +6413,11 @@ def glvertices():
                       drawn["quad_vptr"][0] == (0 if fallback else 21))
                 check("Qt retains its general binding, layout and enable flag",
                       drawn["abuf"] == general and drawn["attrib"] == layout and drawn["enabled"] == enabled, drawn)
+                check("Qt retains its texture bindings, program, viewport and enabled capabilities",
+                      frame_trace.unit == unit and frame_trace.bindings == textures and
+                      Direct.cur_prog == 81 + enabled and drawn["last"] == viewport and Direct.caps == caps)
+                check("only switch texture units when necessary",
+                      gl_calls.count("glActiveTexture") == (2 if unit != 0x84C0 else 0))
                 check("save the layout once per render",
                       gl_calls.count("glGetVertexAttribiv") == 6 and gl_calls.count("glGetVertexAttribPointerv") == 1)
                 if not enabled:

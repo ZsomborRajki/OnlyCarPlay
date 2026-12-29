@@ -111,6 +111,7 @@ typedef struct {
   int part;
   int size;
   int layout;
+  int width, height, stride, rows;
 } direct_prog_t;
 
 static struct {
@@ -527,7 +528,6 @@ static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, 
   glUniform2fv(dp->part, 1, part);
   glUniform2fv(dp->size, 1, size);
   glUniform3fv(dp->layout, 1, layout);
-  glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, tex);
   glViewport(0, 0, cw, TEST_H);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -590,7 +590,6 @@ static int direct_verify(const decoder_image *image, direct_slot *slot, int cw, 
   int prev_fbo = 0, result = -2;
   unsigned fbo = 0, fbo_tex = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-  glActiveTexture(GL_TEXTURE0);
   make_nearest_tex(&fbo_tex);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, TEST_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
   glGenFramebuffers(1, &fbo);
@@ -682,7 +681,7 @@ static void draw_locked(void)
   glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_buf);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_unit);
-  glActiveTexture(GL_TEXTURE0);
+  if ((unsigned)prev_unit != GL_TEXTURE0) glActiveTexture(GL_TEXTURE0);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
   for (int i = 0; i < 5; i++) {
     prev_caps[i] = glIsEnabled(caps[i]);
@@ -741,15 +740,20 @@ static void draw_locked(void)
     direct_looks = 0;
   }
 
-  const direct_prog_t *dp = &direct_progs[direct_order];
-  const float part[2] = { 0.0f, 1.0f };
-  const float size_u[2] = { (float)fw, (float)fh };
-  const float layout[3] = { (float)(image.stride / 4), (float)image.rows, (float)(image.rows * 3 / 2) };
+  direct_prog_t *dp = &direct_progs[direct_order];
   glUseProgram(dp->id);
-  glUniform2fv(dp->part, 1, part);
-  glUniform2fv(dp->size, 1, size_u);
-  glUniform3fv(dp->layout, 1, layout);
-  glActiveTexture(GL_TEXTURE0);
+  if (dp->width != fw || dp->height != fh || dp->stride != image.stride || dp->rows != image.rows) {
+    const float part[2] = { 0.0f, 1.0f };
+    const float size_u[2] = { (float)fw, (float)fh };
+    const float layout[3] = { (float)(image.stride / 4), (float)image.rows, (float)(image.rows * 3 / 2) };
+    glUniform2fv(dp->part, 1, part);
+    glUniform2fv(dp->size, 1, size_u);
+    glUniform3fv(dp->layout, 1, layout);
+    dp->width = fw;
+    dp->height = fh;
+    dp->stride = image.stride;
+    dp->rows = image.rows;
+  }
   glBindTexture(GL_TEXTURE_2D, slot->tex);
   glViewport(x, vp[3] - y - h, w, h);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -810,7 +814,6 @@ release:
   for (int i = 0; i < 5; i++) {
     if (prev_caps[i]) glEnable(caps[i]);
   }
-  glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, (unsigned)prev_tex0);
   if ((unsigned)prev_unit != GL_TEXTURE0) glActiveTexture((unsigned)prev_unit);
   glBindBuffer(GL_ARRAY_BUFFER, (unsigned)prev_buf);
