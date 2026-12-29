@@ -91,11 +91,18 @@ static void mark_restore_failed(void)
   carplay_live = CARPLAY_LIVE_RESTORE_FAILED;
 }
 
+static void leave_active(int state)
+{
+  int was_active = carplay_live == CARPLAY_LIVE_ACTIVE;
+  carplay_live = state;
+  if (was_active) cluster_wake();
+}
+
 static void end_session(int reason)
 {
   draining = 1;
   drain_started = GetTickCount();
-  carplay_live = CARPLAY_LIVE_IDLE;
+  leave_active(CARPLAY_LIVE_IDLE);
   decoder_stop();
   int restored = dipo_restore_touch_rects();
   int released = dipo_release_display(reason == CARPLAY_LIVE_NO_PICTURE ? DIPO_EXHAUSTED : DIPO_HANDOFF);
@@ -192,7 +199,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
   int status = dipo_check_status(dipo_prev_status, recheck);
   if (status < 0) return status;
   if (!status) {
-    carplay_live = CARPLAY_LIVE_PAUSED;
+    leave_active(CARPLAY_LIVE_PAUSED);
     *looked = now - 250;
     return 0;
   }
@@ -200,7 +207,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
     int sz = dipo_apply_sizes(1, is_requested(), recheck);
     if (sz == DIPO_UNAVAILABLE || sz == DIPO_COVERED) return sz;
     if (sz == DIPO_SIZE_RETRY) {
-      if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
+      if (is_requested()) leave_active(CARPLAY_LIVE_PAUSED);
       *looked = now - 250;
       return 0;
     }
@@ -215,7 +222,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
   int placed = dipo_place_touch_rects(rect, is_requested(), recheck);
   if (placed == DIPO_UNAVAILABLE || placed == DIPO_COVERED) return placed;
   if (placed == -1) {
-    if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
+    if (is_requested()) leave_active(CARPLAY_LIVE_PAUSED);
     *looked = now - 250;
     return 0;
   }
@@ -357,7 +364,7 @@ observed:
       dipo_taken = 0;
       changed = now;
       tries = 0;
-      carplay_live = CARPLAY_LIVE_PAUSED;
+      leave_active(CARPLAY_LIVE_PAUSED);
       wait_for_poll = carplay_busy && !dipo_pending_echo &&
                       (dipo_st.status == SAID_CAMERA || dipo_st.status == SAID_CALL ||
                        dipo_st.status == SAID_OFF || dipo_st.status == SAID_POPUP);
@@ -403,7 +410,7 @@ observed:
       tries = 0;
       changed = now - 1000;
       dipo_taken = 0;
-      carplay_live = CARPLAY_LIVE_ASKING;
+      leave_active(CARPLAY_LIVE_ASKING);
       if (!ring_open()) {
         wanted = 0;
         end_session(CARPLAY_LIVE_NO_RING);
@@ -420,7 +427,7 @@ observed:
       dipo_taken = 0;
       tries = 0;
       changed = now;
-      carplay_live = CARPLAY_LIVE_ASKING;
+      leave_active(CARPLAY_LIVE_ASKING);
     }
     if (try_resume_after_pause(&lent, changed, &since, &decoded, &decoded_at, &given)) resuming = 1;
     int due = (dipo_st.status == SAID_MEDIA || dipo_st.status == SAID_OTHER)
@@ -436,7 +443,7 @@ observed:
         if (dipo_read(DIPO_STATUS, &cur_st, 4) && !dipo_status_available(cur_st)) {
           lent = 1;
           tries = 0;
-          carplay_live = CARPLAY_LIVE_PAUSED;
+          leave_active(CARPLAY_LIVE_PAUSED);
           looked = now - 250;
           continue;
         }
@@ -449,7 +456,7 @@ observed:
           lent = 1;
           changed = now;
           tries = 0;
-          carplay_live = CARPLAY_LIVE_PAUSED;
+          leave_active(CARPLAY_LIVE_PAUSED);
           looked = now - 250;
           continue;
         }
@@ -527,7 +534,7 @@ observed:
       }
       changed = now;
       carplay_w = 0;
-      carplay_live = CARPLAY_LIVE_ASKING;
+      leave_active(CARPLAY_LIVE_ASKING);
     }
     continue;
 
@@ -562,6 +569,7 @@ void carplay_set_wanted(int on)
   if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending)) return;
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
   wanted = on;
+  if (!on) cluster_wake();
   ring_wake();
 }
 
@@ -573,7 +581,9 @@ void carplay_set_layout(int full_view, int tile_or_hidden)
     int interrupted = cam_state || (in_full && carplay_live == CARPLAY_LIVE_ACTIVE && dipo_read(DIPO_STATUS, &st, 4) && st == SAID_CAMERA);
     if (!tile_or_hidden || !interrupted) wanted = 0;
   }
+  int leaving = in_full && !full_view;
   in_full = full_view;
+  if (leaving) cluster_wake();
   ring_wake();
 }
 

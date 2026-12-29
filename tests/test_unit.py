@@ -63,6 +63,7 @@ STORIES = [
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
     "clusterstaged", "clustermixed", "clustershortmap",
+    "clustercadence",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
@@ -290,6 +291,8 @@ class Cluster:
     nocache = set()
     pause_flip = False
     paused = False
+    delays, flips = [], []
+    worker, wait_late = None, 0
 
 
 class Decoder:
@@ -378,7 +381,7 @@ def on_call(_uc, at, _size, _):
             return pause("before submission", NEVER)
         return
     if n == "GetTickCount":
-        r = int(now)
+        r = int(now) & 0xFFFFFFFF
     elif n == "LocalAlloc":
         size = arg(1)
         if size == 748 * 856 * 3 // 2 and Decoder.fail_once("full frame"):
@@ -458,6 +461,8 @@ def on_call(_uc, at, _size, _):
         if STORY == "inactivewait" and current is Car.poll_worker:
             Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
+        if current is Cluster.worker and ms != 0xFFFFFFFF:
+            ms += Cluster.wait_late
         return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: events.get(e), end)
     elif n in ("GetLocalTime", "GetSystemTime"):
         uc.mem_write(arg(0), struct.pack("<8H", 2026, 12, 6, 26, 12, 30, 15, 0))
@@ -505,6 +510,10 @@ def on_call(_uc, at, _size, _):
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             w32(arg(4), Cluster.regs[reg])
             w32(arg(6), 4)
+            if reg == 0x1B6 and Cluster.flips and Cluster.delays:
+                delay = Cluster.delays.pop(0)
+                if delay:
+                    return pause("cluster work", now + delay, then=lambda: 1)
             r = 1
         elif code == 0x80000008:
             assert u32(arg(2)) == 2
@@ -526,6 +535,9 @@ def on_call(_uc, at, _size, _):
             else:
                 Cluster.regs[r1], Cluster.regs[r2] = v1, v2
                 Cluster.writes.append((v1, v2))
+                if v1 in Cluster.buffers:
+                    Cluster.worker = current
+                    Cluster.flips.append(now)
                 w32(arg(6), 0)
                 r = 1
     elif n == "VirtualQuery":
@@ -3940,6 +3952,73 @@ def clusterheld():
     advance(1500)
     check("Home cleanly closes driver display mirror",
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved)
+
+
+def clustercadence():
+    global now
+    now = 2**32 - 2300
+    Cluster.delays = [8, 8, 16, 16, 60, 0, 150, 0, 0]
+    connected()
+    live()
+    before = drawn["n"]
+    advance(1000)
+    flips = Cluster.flips
+    intervals = [round(b - a) for a, b in zip(flips, flips[1:])]
+    check("the frame budget spans tick counter rollover", flips and flips[0] < 2**32 < flips[-1], flips)
+    check("conversion time is part of each 66 ms period",
+          intervals[:4] == [74, 66, 74, 66], flips)
+    check("a slow frame still leaves at least 20 ms before the next flip",
+          len(intervals) > 5 and min(intervals) >= 20, intervals)
+    check("a multi-period stall skips missed frames without a catch-up burst",
+          intervals[4:9] == [110, 72, 216, 48, 66], intervals)
+    check("center draws continue during mirror work", drawn["n"] - before >= 55, drawn)
+    count = len(flips)
+    Cluster.delays = [95] * 8
+    advance(1250)
+    gaps = [round(b - a) for a, b in zip(flips[count:], flips[count + 1:])]
+    check("sustained 95 ms work skips exactly one tick per frame", gaps[:7] == [132] * 7, gaps)
+    count = len(flips)
+    Cluster.wait_late = 4
+    advance(550)
+    Cluster.wait_late = 0
+    gaps = [round(b - a) for a, b in zip(flips[count:], flips[count + 1:])]
+    check("late timer dispatch does not accumulate", gaps[:6] == [70] + [66] * 5, gaps)
+    Decoder.deaf = True
+    advance(250)
+    count = len(flips)
+    press(5, 2)
+    advance(2)
+    check("a settings change wakes the static mirror", len(flips) == count + 1, flips)
+    advance(90)
+    made = Decoder.made
+    Decoder.deaf = False
+    for _ in range(25):
+        advance(1)
+        if Decoder.made != made:
+            break
+    check("a new picture wakes the static mirror immediately",
+          Decoder.made > made and len(flips) == count + 2, (now, flips))
+    Car.menu(0)
+    advance(50)
+    check("camera detection restores the car before the pending deadline",
+          now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
+    advance(250)
+    check("takeover during the frame wait restores the car without another flip",
+          len(flips) == count + 2 and Cluster.writes[-1] == Cluster.CARS and not Cluster.reserved, Cluster.writes)
+    Car.menu(6)
+    check("mirroring resumes after takeover", until(lambda: len(flips) > count + 2, 5000))
+    press(4, 0)
+    advance(2)
+    check("disable interrupts the deadline wait", Cluster.writes[-1] == Cluster.CARS, Cluster.writes)
+    press(4, 1)
+    check("mirroring restarts after disable", until(lambda: len(flips) > count + 3, 500))
+    count = len(flips)
+    press(2, 0)
+    advance(2)
+    check("stopping CarPlay interrupts the deadline wait",
+          len(flips) == count and now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
+    advance(100)
+    check("stop releases the mirror buffers without another flip", len(flips) == count and not Cluster.reserved)
 
 
 def clusterfresh():

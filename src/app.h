@@ -123,6 +123,7 @@ void nv12_scale_row(u8 *dst, const u8 *src, const nv12_lookup *map, int count);
 void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
 
 void cluster_init(void);
+void cluster_wake(void);
 void cluster_emergency_restore(void);
 void cluster_set_enabled(int on);
 int cluster_status(void);
