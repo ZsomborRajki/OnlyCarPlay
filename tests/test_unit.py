@@ -51,6 +51,7 @@ STORIES = [
     "connecting3", "lateword", "sametime", "callreturn",
     "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
     "calltomedia", "calltoother", "calltooff", "calltocamera",
+    "callmediaunread", "callmediafallback", "callmenulost", "callcamerafallback",
     "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordcleanup", "wordinstall",
     "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
     "wordreplaced", "wordchanged", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
@@ -660,7 +661,9 @@ def on_call(_uc, at, _size, _):
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
-        if a == Car.blocked_read and Car.failed_reads:
+        if STORY == "callmenulost" and a == 0xC2ADC and Car.failed_reads and Car.menu_on_reclaim is None:
+            Car.status_failures += 1
+        elif a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
         elif Car.lives and Car.LOW <= a and a + size <= Car.HIGH:
             uc.mem_write(arg(2), bytes(Car.mem[a:a + size]))
@@ -877,6 +880,7 @@ def settings(w, h):
 class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    status_failures = 0
     menu_on_reclaim = None
     correction_read = False
     correction_transition = None
@@ -3762,6 +3766,37 @@ def calltomedia():
 
 
 calltoother = calltooff = calltocamera = calltomedia
+
+
+def callmediaunread():
+    connected()
+    live()
+    Car.menu(1)
+    advance(300)
+    camera = STORY == "callcamerafallback"
+    menu, owner = (0, 2) if camera else (2, 0)
+    Car.blocked_read = Car.SCREEN + 0x58
+    Car.failed_reads = 1 if STORY == "callmediaunread" else 1000
+    Car.menu_on_reclaim = menu
+    Car.menu(3)
+    advance(125)
+    check("the new menu interrupts reclaim and the screen read fails",
+          Car.menu_on_reclaim is None and Car.failed_reads == (0 if STORY == "callmediaunread" else 998) and
+          Car.get(0xC2ADC) == Car.get(Car.SCREEN + 0x58) == menu, (Car.failed_reads, props))
+    if STORY == "callmenulost":
+        check("unavailable menu and status stop the request without guessing the owner",
+              until(lambda: now_is("requested", "live") == (0, -6), 500) and
+              Car.status_failures and Car.get(Car.SCREEN + 0x1C) == 3, (Car.status_failures, props))
+        return
+    check("the active menu has its stock owner after rollback",
+          Car.get(Car.SCREEN + 0x1C) == owner and props["requested"], (Car.get(Car.SCREEN + 0x1C), props))
+    press(2, 0)
+    advance(100)
+    check("cancellation preserves the active menu and owner",
+          Car.get(0xC2ADC) == menu and Car.get(Car.SCREEN + 0x1C) == owner and not props["requested"], props)
+
+
+callmediafallback = callmenulost = callcamerafallback = callmediaunread
 
 
 def sametime():
