@@ -84,7 +84,7 @@ public:
   Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
-      asked_back(false), auto_launch(true), auto_full_sent(false), rearm_on_open(false),
+      asked_back(false), auto_launch(true), auto_full_sent(false), auto_full_expired(false), rearm_on_open(false),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), prev_state(0), auto_full_at(0), last() {}
 
@@ -166,6 +166,7 @@ public:
     if (!sysui || changing || carplay_busy) return;
     auto_launch = true;
     auto_full_sent = true;
+    auto_full_expired = false;
     auto_full_at = GetTickCount();
     setProp("launching", 1);
     sysui->requestFullScreenView();
@@ -199,6 +200,7 @@ public:
       setProp("canRestart", 0);
       if (last.layoutState == 3 && !carplay_busy) {
         auto_full_sent = true;
+        auto_full_expired = false;
         auto_full_at = GetTickCount();
         setProp("launching", 1);
         sysui->requestFullScreenView();
@@ -302,6 +304,15 @@ private:
     view->quickWindow()->update();
   }
 
+  void expireFullScreenRequest()
+  {
+    if (!auto_full_sent || GetTickCount() - auto_full_at < 5000) return;
+    auto_launch = false;
+    auto_full_sent = false;
+    auto_full_expired = true;
+    setProp("launching", 0);
+  }
+
   void tryAutoLaunch()
   {
     if (covered || carplay_busy) {
@@ -321,13 +332,12 @@ private:
     if (last.layoutState == 3) {
       if (!auto_full_sent) {
         auto_full_sent = true;
+        auto_full_expired = false;
         auto_full_at = GetTickCount();
         setProp("launching", 1);
         sysui->requestFullScreenView();
-      } else if (GetTickCount() - auto_full_at >= 5000) {
-        auto_launch = false;
-        auto_full_sent = false;
-        setProp("launching", 0);
+      } else {
+        expireFullScreenRequest();
       }
     } else if (fullView()) {
       auto_launch = false;
@@ -358,12 +368,14 @@ private:
         }
       }
     } else if (l.layoutState == 4) {
+      expireFullScreenRequest();
       auto_full_sent = false;
-      if ((prev == 2 && rearm_on_open) || prev == 3) {
+      if ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired)) {
         rearm_on_open = false;
         if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) auto_launch = true;
       }
       if (!fullView()) auto_launch = false;
+      auto_full_expired = false;
     }
     if (!fullView()) setOverlay(false);
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
@@ -467,7 +479,7 @@ private:
   QIVIBuiltInSystemUI *sysui;
   int watch_timer, watch_ticks, beat_timer;
   bool changing, window_visible, loaded, awaiting_frame, asked_back;
-  bool auto_launch, auto_full_sent, rearm_on_open;
+  bool auto_launch, auto_full_sent, auto_full_expired, rearm_on_open;
   unsigned frames, blank_ticks;
   int described;
   unsigned beats, seen_frames;
