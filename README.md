@@ -43,6 +43,12 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 
+## Stop, recover, or remove iPlayView
+
+- While parked, press **Home** to end a session or **Cancel** while iPlayView is waiting for CarPlay. Wait for any **Returning control to Sensus** message to clear before starting another session.
+- If iPlayView reports that it could not confirm recovery, disconnect the iPhone. Use **Restart** if the launcher offers it. If the warning persists, leave iPlayView closed and check that Sensus and factory wired CarPlay work normally. Seek service if Sensus controls or the reversing camera remain affected.
+- For an installation managed by Homebrew, open **Installed**, select **iPlayView**, and choose **Remove**. Confirm that the tile is gone, then check factory wired CarPlay again.
+
 ## Build and test locally
 
 Requires Python 3.13 (the `build/tools` virtual environment is local and gitignored):
