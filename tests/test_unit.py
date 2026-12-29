@@ -30,6 +30,7 @@ STORIES = [
     "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "steadypoll", "camerapollhidden", "camerapolltile", "camerapollsize", "settingspoll",
+    "camerapollmedia", "camerapollother",
     "guardretry", "cameratouch",
     "readcovered", "readidle", "readfinish", "readstatus", "readclientrace", "readthreadrace",
     "readsettingsrace", "readtoldrace", "readownerrace",
@@ -1827,11 +1828,15 @@ loan = collapse = audioloan = audio
 
 def displaced(state=2, overlay=0):
     global layout
+    handoff = STORY in ("camerapollmedia", "camerapollother")
+    during_poll = handoff or STORY in ("camerapollhidden", "camerapolltile", "camerapollsize")
     if STORY == "camerasmall":
         connected(first_size=False)
         live((10, 244, 748, 480))
     else:
         connected()
+        if STORY == "camerapollother":
+            Car.said(2)
         live()
     if STORY == "cameraquick":
         emit("notifyWillSetWidgetState()")
@@ -1844,7 +1849,21 @@ def displaced(state=2, overlay=0):
         if STORY == "cameraread":
             Car.blocked_read, Car.failed_reads = 0xC2ADC, 1000
             Car.car_takes(0)
-        elif STORY in ("camerapollhidden", "camerapolltile", "camerapollsize"):
+        elif handoff:
+            writes = len(Car.written)
+            target = 2 if STORY == "camerapollmedia" else 6
+
+            def switch_status(a):
+                if a == 0xD038C:
+                    Car.poll_reads.append(a)
+                elif Car.poll_reads and a == 0xC2ADC:
+                    Car.on_read = None
+                    check("playback starts on the other available status", Car.get(a) == (6 if target == 2 else 2), Car.get(a))
+                    Car.said(target)
+                    camera_on_read[0] = True
+
+            Car.on_read = switch_status
+        elif during_poll:
             writes = len(Car.written)
             camera_on_read[0] = True
         else:
@@ -1853,7 +1872,7 @@ def displaced(state=2, overlay=0):
         if STORY == "camerapollsize":
             check("new resolution triggers a second size check and a status retry before repolling",
                   Car.poll_reads == [Car.CLIENT + 0x160, Car.CLIENT + 0x160, 0xC2ADC, 0xD038C], Car.poll_reads)
-        if STORY in ("camerapollhidden", "camerapolltile", "camerapollsize"):
+        if during_poll:
             check("camera takeover during the settings read pauses playback without writes",
                   not camera_on_read[0] and Car.get(0xC2ADC) == 0 and props["live"] == 3
                   and len(Car.written) == writes, (props, Car.written[writes:]))
@@ -1934,6 +1953,7 @@ def camerahidden():
 
 cameratile = cameragrant = cameraquick = camerakey = cameraslowgrant = camerabounce = camerahidden
 camerapollhidden = camerapolltile = camerapollsize = camerahidden
+camerapollmedia = camerapollother = camerahidden
 camerastill = camerahome = cameratwice = camerasmall = camerahidden
 
 
