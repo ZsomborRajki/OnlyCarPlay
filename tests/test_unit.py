@@ -2868,35 +2868,46 @@ def touchorder():
         advance(500)
         delivered(7)
 
+    Car.touch(9, (301, 400), (301, 400))
+    advance(6)
+    press(3, point)
+    advance(3)
+    Car.touch(7, (300, 400), (300, 400))
+    advance(500)
+    delivered(7)
+
     Car.touch(7, (300, 400), (300, 400))
     advance(22)
     press(3, (310 << 16) | 344)
     advance(16)
     delivered(7)
 
-    Car.touch(3, (300, 400), (300, 400))
-    advance(22)
-    press(3, point)
-    advance(1)
-    Car.touch(4, (319, 400), (319, 400))
-    advance(500)
-    delivered(3)
+    for offset, delay in ((19, 1), (3, 5), (-8, 8)):
+        Car.touch(3, (300, 400), (300, 400))
+        advance(22)
+        press(3, point)
+        advance(delay)
+        Car.touch(4, (300 + offset, 400), (300 + offset, 400))
+        advance(500)
+        delivered(3)
 
-    way = [(300 + 10 * i, 400) for i in range(20)]
-    Car.touch(8, (300, 400), (300, 400))
-    advance(22)
-    press(3, point)
-    advance(5)
-    Car.touch(6, *way)
-    advance(4)
-    check("a precise live swipe supersedes a buffered tap on the next poll",
-          Car.fingers == [6] and Car.touches == [(1, 290, 344)], (Car.fingers, Car.touches))
-    advance(500)
-    check("the swipe reaches the phone once without a preceding click", Car.fingers == [6] and
-          Car.touches == [(int(i < len(way) - 1), x - 10, y - 56) for i, (x, y) in enumerate(way)],
-          (Car.fingers, Car.touches))
-    Car.fingers.clear()
-    Car.touches.clear()
+    for dx, dy, delay in ((0, 0, 5), (1, 0, 1), (1, 0, 5), (-1, 1, 8), (0, -2, 3), (2, 2, 9)):
+        way = [(300 + dx + 10 * i, 400 + dy) for i in range(20)]
+        Car.touch(8, (300, 400), (300, 400))
+        advance(22)
+        press(3, point)
+        advance(delay)
+        Car.touch(6, *way)
+        advance(4)
+        check("a precise live swipe supersedes a buffered tap on the next poll",
+              Car.fingers == [6] and Car.touches == [(1, 290 + dx, 344 + dy)],
+              (dx, dy, delay, Car.fingers, Car.touches))
+        advance(500)
+        check("the swipe reaches the phone once without a preceding click", Car.fingers == [6] and
+              Car.touches == [(int(i < len(way) - 1), x - 10, y - 56) for i, (x, y) in enumerate(way)],
+              (dx, dy, delay, Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
 
     for other in ((550, 590), (319, 400)):
         Car.touch(3, (300, 400), (300, 400))
