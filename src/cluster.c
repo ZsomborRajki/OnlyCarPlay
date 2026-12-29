@@ -400,7 +400,7 @@ static int open_cluster(void)
   return OPEN_OK;
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int uncached, int direct)
+static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int direct)
 {
   static u32 row_bgra[2 * DISP_W] __attribute__((aligned(64)));
   static u8 raw_y0[DISP_W + 4] __attribute__((aligned(64)));
@@ -418,17 +418,12 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pi
     const u8 *y0 = y + (top + r) * pitch + left;
     const u8 *y1 = y0 + pitch;
     const u8 *uvr = uv + ((top + r) / 2) * pitch + left;
-    if (uncached) {
-      decoder_copy_uncached(raw_y0, y0 - pad, copy_len);
-      decoder_copy_uncached(raw_y1, y1 - pad, copy_len);
-      decoder_copy_uncached(raw_uv, uvr - pad, copy_len);
-      y0 = raw_y0 + pad;
-      y1 = raw_y1 + pad;
-      uvr = raw_uv + pad;
-    }
+    decoder_copy_uncached(raw_y0, y0 - pad, copy_len);
+    decoder_copy_uncached(raw_y1, y1 - pad, copy_len);
+    decoder_copy_uncached(raw_uv, uvr - pad, copy_len);
     u32 *out0 = direct ? (u32 *)(void *)dst : row_bgra;
     u32 *out1 = out0 + DISP_W;
-    nv12_two_rows_to_bgra(out0, out1, y0, y1, uvr, DISP_W);
+    nv12_two_rows_to_bgra(out0, out1, raw_y0 + pad, raw_y1 + pad, raw_uv + pad, DISP_W);
     if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
   }
 }
@@ -533,9 +528,9 @@ static DWORD cluster_thread(void *unused)
       continue;
     }
     const u8 *uv = 0;
-    int w = 0, h = 0, pitch = 0, uncached = 0;
+    int w = 0, h = 0, pitch = 0;
     u32 next_seq = seq;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &uncached, &next_seq, worker_event);
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &next_seq, worker_event);
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
       __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
@@ -567,7 +562,7 @@ static DWORD cluster_thread(void *unused)
     seq = next_seq;
     if (y) {
       int render = dev_state > 0 && !stopping && w >= DISP_W && h >= DISP_H;
-      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, uncached, direct_bgra[buf_idx]);
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, direct_bgra[buf_idx]);
       mirror_generation generation = decoder_release_mirror();
       if (stopping) close_cluster();
       else if (render) submit_frame(generation, w, h);

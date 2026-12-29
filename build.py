@@ -47,7 +47,7 @@ def build_binary():
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
-    for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_PITCHED_NV12", "IPLAYVIEW_CONNECT_MARKER"):
+    for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_CONNECT_MARKER"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
     objdir = OUT / "obj"

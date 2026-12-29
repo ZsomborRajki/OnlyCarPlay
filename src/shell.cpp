@@ -114,7 +114,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_CAN_RESTART, P_VIDEO_MODE, P_COUNT
+    P_LAUNCHING, P_CAN_RESTART, P_COUNT
   };
 
   QObject *root() { return reinterpret_cast<QObject *>(view->rootObject()); }
@@ -371,7 +371,6 @@ private:
     setProp(P_STOPPING, "stopping", carplay_stopping());
     setProp(P_LAUNCHING, "launching", auto_full_sent ? 1 : 0);
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
-    setProp(P_VIDEO_MODE, "videoMode", gl_view_direct_status());
     syncPicture();
     tryAutoLaunch();
   }
@@ -445,7 +444,6 @@ private:
     setProp(P_LIVE, "live", carplay_live);
     setProp(P_LAUNCHING, "launching", auto_full_sent ? 1 : 0);
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
-    setProp(P_VIDEO_MODE, "videoMode", gl_view_direct_status());
   }
 
   void armWatch()
