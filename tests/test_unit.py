@@ -42,6 +42,8 @@ STORIES = [
     "clustercamerastart",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
+    "backlog_splitcfg_short",
+    "splitcfg_reopen",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
@@ -700,6 +702,8 @@ def on_call(_uc, at, _size, _):
             spare.setdefault(sizes.pop(x), []).append(x)
     elif n == "omx.fill":
         dec.free_out.append(arg(1))
+    elif n == "omx.empty" and dec.comp == getattr(dec, "reject_input", None):
+        r = 0x80001005
     elif n == "omx.empty":
         b = arg(1)
         assert dec.state == 3
@@ -789,7 +793,7 @@ def on_call(_uc, at, _size, _):
         drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
-        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
+        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
     elif n == "glViewport":
@@ -808,7 +812,7 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
-            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
+            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
@@ -988,10 +992,11 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg") and n % 30 == 0)
-            if STORY == "backlog_splitcfg" and key:
+            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short") and n % 30 == 0)
+            if STORY in ("backlog_splitcfg", "backlog_splitcfg_short") and key:
                 sps_u, pps_u = settings(*c.size)
-                pps_u = pps_u + b"\x80"
+                if STORY == "backlog_splitcfg":
+                    pps_u += b"\x80"
                 idr_u = b"\x25" + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * 150 + b"\7" * (n % 4)
                 if n % 60 == 0:
                     recs = [struct.pack("<Q", 0), struct.pack(">I", len(sps_u)) + sps_u + struct.pack(">I", len(pps_u)) + pps_u,
@@ -1174,7 +1179,7 @@ def decode(d_):
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
         for i in range(0, p[14] * p[13], p[14] * 100):
             uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
-        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
+        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
@@ -2752,7 +2757,9 @@ def backlog_splitcfg():
     ages = [a for _, _, a in drawn.get("ages", [])]
     last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
     sps_b, pps_b = settings(748, 856)
-    cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\x80\0\0\0\1\x25"
+    if STORY == "backlog_splitcfg":
+        pps_b += b"\x80"
+    cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\0\0\0\1\x25"
     split_keys_fed = [d for d in Decoder.given if d.startswith(cfg_prefix)]
     check("split SPS/PPS + IDR records preserve codec config and bound lag during saturation",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
@@ -2763,6 +2770,66 @@ def backlog_splitcfg():
     advance(600)
     check("split-config stream recovers cleanly to live playback",
           props["live"] == 2 and Decoder.given[-1] in Car.sent[-3:])
+
+
+backlog_splitcfg_short = backlog_splitcfg
+
+
+def splitcfg_reopen():
+    connected()
+    live()
+    write = Car.write
+    Car.write = lambda *_: 20
+    advance(100)
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    idr = b"\x25" + b"\xaa" * 600
+    aud, sei = b"\x09\xf0", b"\x06\x80"
+
+    def send(*units, annex=False):
+        assert not write(bytes(8), b"".join((start if annex else struct.pack(">I", len(u))) + u for u in units))
+
+    def reopen(expected, *headers, annex=False):
+        comp = Decoder.comp
+        Decoder.reject_input = comp
+        for _ in range(4):
+            send(idr)
+            advance(20)
+        Decoder.reject_input = None
+        send(*headers, idr, annex=annex)
+        advance(100)
+        check("a reopened decoder receives the current headers in order before the IDR",
+              Decoder.comp != comp and Decoder.given[-1] == expected + start + idr, Decoder.given[-1][:50])
+
+    cfg = start + sps + start + pps
+    reopen(cfg)
+    send(sps)
+    send(aud)
+    advance(100)
+    pad = Car.RING - u32(Car.DATA + 4) - 20
+    send(b"\x0c" + b"\xff" * (pad - 22) + b"\x80")
+    advance(100)
+    send(pps)
+    check("the PPS length and payload straddle the ring boundary", u32(Car.DATA + 4) == 4)
+    send(sei)
+    send(idr)
+    advance(100)
+    check("split eight-byte PPS survives AUD and SEI", Decoder.given[-1] == cfg + start + idr)
+    reopen(cfg)
+    updated = pps + b"\x80"
+    send(updated)
+    send(idr)
+    advance(100)
+    reopen(start + sps + start + updated)
+    send(sps, pps, idr)
+    advance(100)
+    reopen(cfg)
+    for annex in (False, True):
+        reopen(cfg, sps, annex=annex)
+        reopen(cfg, pps, annex=annex)
+        reopen(cfg, sps, pps, annex=annex)
+        reopen(start + aud + cfg + start + sei, aud, sps, sei, annex=annex)
+        reopen(start + aud + cfg + start + sei, aud, sei, annex=annex)
 
 
 def backlog_nokey():

@@ -12,7 +12,11 @@ static int collect_nal(h264_frame *out, const u8 *p, u32 from, u32 to)
   int type = p[from] & 31;
   if (type >= 1 && type <= 5) out->has_vcl = 1;
   if (type == 5) out->has_idr = 1;
-  if (type == 8) out->has_pps = 1;
+  if (type == 9 || type == 7) out->config_at = to;
+  if (type == 8) {
+    out->pps = p + from;
+    out->pps_len = to - from;
+  }
   if (type == 7 && !out->sps) {
     out->sps = p + from;
     out->sps_len = to - from;
@@ -42,7 +46,7 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
   return 1;
 }
 
-static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
+static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, int config_only)
 {
   u32 at = 0, from = 0;
   int open = 0, bad = 0;
@@ -54,6 +58,10 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
       if (!code && !complete) break;
       if (open && !collect_nal(out, buf, from, at < len ? at : len)) bad = 1;
       if (!code) break;
+      if (config_only && at + 3 < len) {
+        int type = buf[at + 3] & 31;
+        if (type >= 1 && type <= 5) break;
+      }
       open = 1;
       at += 3;
       from = at;
@@ -66,7 +74,12 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
 
 void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
 {
-  parse_annexb(out, buf, len, 1);
+  parse_annexb(out, buf, len, 1, 0);
+}
+
+void h264_read_config(h264_frame *out, const u8 *buf, u32 len)
+{
+  parse_annexb(out, buf, len, 1, 1);
 }
 
 enum avcc_layout { AVCC_INVALID, AVCC_PARTIAL, AVCC_EXACT };
@@ -97,7 +110,7 @@ int h264_probe_sps(h264_sps *out, const u8 *buf, u32 available, u32 len)
   enum avcc_layout layout = probe_avcc(&f, buf, available, len);
   if (layout != AVCC_INVALID && f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len)) return 1;
   if (layout == AVCC_EXACT) return 0;
-  parse_annexb(&f, buf, available, available == len);
+  parse_annexb(&f, buf, available, available == len, 0);
   return f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
 }
 

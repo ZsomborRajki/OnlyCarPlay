@@ -198,6 +198,7 @@ static int sps_dimensions_ok(const h264_sps *s)
 static void apply_sps(const h264_sps *s)
 {
   if (s->width != active_sps.width || s->height != active_sps.height || !carplay_w) {
+    active_has_pps = 0;
     active_sps = *s;
     if (carplay_live == CARPLAY_LIVE_ACTIVE) carplay_live = CARPLAY_LIVE_ASKING;
     decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height);
@@ -278,12 +279,18 @@ static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
   info->valid = 1;
   info->has_vcl = f.has_vcl;
   info->has_idr = f.has_idr;
-  info->has_pps = f.has_pps;
+  info->has_pps = f.pps != 0;
   if (f.sps) {
     h264_sps s;
     info->has_sps = 1;
     info->sps_ok = h264_parse_sps(&s, f.sps, f.sps_len) && sps_dimensions_ok(&s);
   }
+}
+
+static int is_video_record(const volatile u8 *p, u32 len)
+{
+  if (len != 8) return 1;
+  return !p[0] && !p[1] && (p[2] == 1 || (!p[2] && (p[3] == 1 || p[3] == 4)));
 }
 
 static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
@@ -317,7 +324,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     u32 from = pos + 4u;
     u32 part = RING_SIZE - from;
     u32 next = n > part ? padded - part : from + padded;
-    if (n != 8u) {
+    if (is_video_record(ring_mem->data + (part ? from : 0), n)) {
       ring_rec_info info;
       ring_rec_span span = { from, n, next };
       inspect_ring_record(from, n, &info);
@@ -433,7 +440,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
       if (!h264_parse_sps(&cfg_sps, cf.sps, cf.sps_len) || !sps_dimensions_ok(&cfg_sps)) return 0;
       have_cfg_sps = 1;
     }
-    if (cf.has_pps) have_cfg_pps = 1;
+    if (cf.pps) have_cfg_pps = 1;
     sys_copy(cfg_buf + cfg_len, frame_scratch, best_cfg[i].len);
     cfg_len += best_cfg[i].len;
   }
@@ -458,10 +465,10 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   } else if (need_sps) {
     return 0;
   }
-  if (have_cfg_pps || kf.has_pps) active_has_pps = 1;
+  if (have_cfg_pps || kf.pps) active_has_pps = 1;
 
   int cfg_mask = (have_cfg_sps ? DECODER_CFG_SPS : 0) | (have_cfg_pps ? DECODER_CFG_PPS : 0);
-  int idr_cfg_mask = (kf.sps ? DECODER_CFG_SPS : 0) | (kf.has_pps ? DECODER_CFG_PPS : 0);
+  int idr_cfg_mask = (kf.sps ? DECODER_CFG_SPS : 0) | (kf.pps ? DECODER_CFG_PPS : 0);
   u32 frame_ts = now;
   if (cover_bytes) {
     if (best_key_start < cover_bytes) frame_ts = cover_mark_ts;
@@ -489,11 +496,12 @@ static void dispatch_frame(u32 len, u32 now)
     }
     apply_sps(&s);
   }
-  if (f.has_pps) active_has_pps = 1;
+  if (f.pps) active_has_pps = 1;
   if (need_sps) return;
-  int cfg_mask = (f.sps ? DECODER_CFG_SPS : 0) | (f.has_pps ? DECODER_CFG_PPS : 0);
-  if (!f.has_vcl) decoder_push(frame_scratch, len, now, 1, cfg_mask);
-  else if (f.has_idr) decoder_push_key(0, 0, frame_scratch, len, now, 0, cfg_mask);
+  int cfg_mask = (f.sps ? DECODER_CFG_SPS : 0) | (f.pps ? DECODER_CFG_PPS : 0);
+  if (!f.has_vcl) {
+    if (cfg_mask) decoder_push(frame_scratch, len, now, 1, cfg_mask);
+  } else if (f.has_idr) decoder_push_key(0, 0, frame_scratch, len, now, 0, cfg_mask);
   else decoder_push(frame_scratch, len, now, 0, cfg_mask);
 }
 
@@ -566,7 +574,7 @@ void ring_pump(u32 now)
         frame_ts = cover_mark_ts;
         cover_bytes = rec_bytes >= cover_bytes ? 0 : cover_bytes - rec_bytes;
       }
-      if (n != 8) dispatch_frame(n, frame_ts);
+      if (is_video_record(frame_scratch, n)) dispatch_frame(n, frame_ts);
     }
     if (ring_lost || decoder_room() > 1) break;
     if (!ring_skip_to_key(end, &behind, now)) break;

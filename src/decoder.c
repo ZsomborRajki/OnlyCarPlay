@@ -1,4 +1,5 @@
 #include "app.h"
+#include "h264.h"
 
 enum {
   OMX_LOADED = 1,
@@ -288,17 +289,27 @@ static omx_buf *take_input_buf(void)
   return 0;
 }
 
-static int feed_omx(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
+static int feed_omx(const u8 *cfg, u32 cfg_len, const u8 *frame, u32 len, u32 insert_at, u32 ts)
 {
-  u32 at = 0, total = an + bn;
+  u32 at = 0, total = len + cfg_len;
   u64 us = (u64)ts * 1000u;
   while (at < total) {
     omx_buf *buf = take_input_buf();
     if (!buf) return 0;
     u32 n = 0;
     while (n < buf->room && at < total) {
-      const u8 *src = at < an ? a + at : b + (at - an);
-      u32 chunk = at < an ? an - at : total - at;
+      const u8 *src;
+      u32 chunk;
+      if (at < insert_at) {
+        src = frame + at;
+        chunk = insert_at - at;
+      } else if (at < insert_at + cfg_len) {
+        src = cfg + (at - insert_at);
+        chunk = insert_at + cfg_len - at;
+      } else {
+        src = frame + (at - cfg_len);
+        chunk = total - at;
+      }
       if (chunk > buf->room - n) chunk = buf->room - n;
       sys_copy(buf->data + n, src, chunk);
       n += chunk;
@@ -322,10 +333,24 @@ static int feed_omx(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
   return 1;
 }
 
+enum { PARAMETER_CAP = 1024 };
+
+static u32 save_parameter(u8 *mid, int sps, const u8 *nal, u32 len)
+{
+  if (!nal || len > PARAMETER_CAP - 4) return 0;
+  u8 *dst = sps ? mid - (len + 4) : mid;
+  dst[0] = dst[1] = dst[2] = 0;
+  dst[3] = 1;
+  memcpy(dst + 4, nal, len);
+  return len + 4;
+}
+
 static DWORD decoder_thread(void *unused)
 {
-  static u8 cfg[1024];
-  u32 cfg_len = 0, cfg_saved = 0;
+  static u8 cfg[2 * PARAMETER_CAP];
+  u8 *mid = cfg + PARAMETER_CAP;
+  u32 sps_len = 0, pps_len = 0;
+  int pending = 0;
   int seen_gen = 0, opened = 0, bad = 0;
   (void)unused;
   sys_touch_stack(16);
@@ -334,7 +359,8 @@ static DWORD decoder_thread(void *unused)
     if (seen_gen != gen_asked) {
       seen_gen = gen_asked;
       if (!close_omx()) goto fail;
-      cfg_len = cfg_saved = 0;
+      sps_len = pps_len = 0;
+      pending = 0;
       opened = 0;
       bad = 0;
       sys_lock_enter(&dec_lock);
@@ -362,20 +388,24 @@ static DWORD decoder_thread(void *unused)
           if (!close_omx()) goto fail;
         }
       }
+      int mask = queue[idx].cfg_mask;
+      u32 insert_at = 0;
+      if (mask || pending) {
+        h264_frame f;
+        h264_read_config(&f, queue[idx].buf, queue[idx].len);
+        insert_at = f.config_at;
+        if (mask & DECODER_CFG_SPS) sps_len = save_parameter(mid, 1, f.sps, f.sps_len);
+        if (mask & DECODER_CFG_PPS) pps_len = save_parameter(mid, 0, f.pps, f.pps_len);
+      }
       if (queue[idx].kind == 1) {
-        if (!cfg_len || (queue[idx].cfg_mask & DECODER_CFG_SPS)) {
-          if (queue[idx].len <= sizeof cfg) {
-            memcpy(cfg, queue[idx].buf, queue[idx].len);
-            cfg_len = cfg_saved = queue[idx].len;
-          }
-        } else if (cfg_len + queue[idx].len <= sizeof cfg) {
-          memcpy(cfg + cfg_len, queue[idx].buf, queue[idx].len);
-          cfg_len = cfg_saved = cfg_len + queue[idx].len;
-        }
+        pending |= mask;
       } else if (opened > 0) {
-        if (queue[idx].kind == 2) cfg_len = 0;
-        if (feed_omx(cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts)) {
-          cfg_len = 0;
+        int prefix = pending & ~mask;
+        u32 sn = prefix & DECODER_CFG_SPS ? sps_len : 0;
+        u32 pn = prefix & DECODER_CFG_PPS ? pps_len : 0;
+        int fed = feed_omx(mid - sn, sn + pn, queue[idx].buf, queue[idx].len, sn + pn ? insert_at : 0, queue[idx].ts);
+        if (fed) {
+          pending = 0;
           bad = 0;
         } else {
           bad++;
@@ -384,7 +414,7 @@ static DWORD decoder_thread(void *unused)
           if (!close_omx()) goto fail;
           opened = 0;
           bad = 0;
-          cfg_len = cfg_saved;
+          pending = DECODER_CFG_SPS | DECODER_CFG_PPS;
         }
       }
       sys_lock_enter(&dec_lock);
