@@ -709,7 +709,10 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
   const u32 *visible = visible_full ? full_geom : stock_geom;
   int update_told = dipo_st.told && (next != on || rate != FRAME_RATE);
   int update_settings = has != visible_full || cur[5] != FRAME_RATE;
-  if (on && (recheck || !dipo_taken || dipo_st.status != dipo_prev_status || update_told || update_settings)) {
+  // A disconnected poll already read status. Always check again before a write or during recovery.
+  int waiting = dipo_st.session <= 1 && !dipo_st.stream && !dipo_taken && !dipo_release_pending;
+  if (on && (recheck || update_told || update_settings ||
+             (!waiting && (!dipo_taken || dipo_st.status != dipo_prev_status)))) {
     int status = dipo_check_status(dipo_st.status, recheck);
     if (status != 1) return status ? status : DIPO_SIZE_RETRY;
   }

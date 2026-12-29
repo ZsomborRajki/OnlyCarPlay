@@ -45,7 +45,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
-    "inactivewait",
+    "inactivewait", "waitingpoll",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -4529,6 +4529,44 @@ def readverify():
     advance(3500)
     check("a missed read after writing the thread rectangle still refuses playback",
           not Car.failed_reads and now_is("car", "requested", "pictureHeight") == (-1, 0, 0), props)
+
+
+def waitingpoll():
+    start()
+    place(4)
+    advance(600)
+    reads = []
+    Car.on_read = lambda addr: reads.append((addr, now))
+    advance(1000)
+    counts = Counter(addr for addr, _ in reads)
+    check("waiting checks status, ownership and geometry once per 40 ms poll",
+          all(counts[a] == 25 for a in (Car.CLIENT_PTR, Car.STATUS, Car.SCREEN + 0x1C, Car.CLIENT + 0x160)),
+          counts)
+
+    for offset in (39, 40, 41):
+        last_poll = max(t for addr, t in reads if addr == Car.CLIENT_PTR)
+        reads.clear()
+        soon_done.append((last_poll + offset, lambda: Car.put(Car.SESSION, 2)))
+        advance(last_poll + 81 - now)
+        detected = [t - last_poll for addr, t in reads if addr == Car.INPUT + 0x40]
+        check(f"connection at +{offset} ms reaches the ownership check on the first eligible poll",
+              detected and detected[0] == (40 if offset <= 40 else 80) and not Car.says, detected)
+        Car.unplug()
+        advance(40)
+
+    Car.on_read = None
+    before = len(Car.written)
+    Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+    camera_on_read[0] = True
+    advance(200)
+    check("a camera takeover during a size read still blocks the pending resize",
+          not camera_on_read[0] and len(Car.written) == before and props["covered"], props)
+    Car.menu(6)
+    advance(300)
+    check("the next uncovered poll prepares full size again", picture_size() == Car.OURS)
+    place(3)
+    advance(200)
+    check("Home restores stock size while disconnected", picture_size() == Car.UNIT and not props["requested"], props)
 
 
 def inactivewait():

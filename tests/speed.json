@@ -1,13 +1,13 @@
 {
   "waiting": {
-    "code": 311680,
+    "code": 302680,
     "written": 704,
     "uploaded": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 1326,
+    "calls": 1226,
     "wakes": 160,
-    "looks": 700,
+    "looks": 600,
     "cluster_writes": 0
   },
   "full view": {
