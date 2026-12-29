@@ -2891,17 +2891,31 @@ def touchorder():
         advance(500)
         delivered(3)
 
-    for dx, dy, delay in ((0, 0, 5), (1, 0, 1), (1, 0, 5), (-1, 1, 8), (0, -2, 3), (2, 2, 9)):
+    for dx, dy, delay in ((0, 0, 5), (1, 0, 1), (1, 0, 5), (-1, 1, 8), (0, -2, 3), (2, 2, 9),
+                          (0, 0, -5), (1, 0, -1), (1, 0, -5), (2, 0, -8), (0, -2, -3), (-2, 2, -9)):
         way = [(300 + dx + 10 * i, 400 + dy) for i in range(20)]
         Car.touch(8, (300, 400), (300, 400))
-        advance(22)
-        press(3, point)
-        advance(delay)
-        Car.touch(6, *way)
+        if delay < 0:
+            advance(22 + delay)
+            Car.touch(6, *way)
+            advance(-delay)
+            press(3, point)
+        else:
+            advance(22)
+            press(3, point)
+            advance(delay)
+            Car.touch(6, *way)
         advance(4)
-        check("a precise live swipe supersedes a buffered tap on the next poll",
-              Car.fingers == [6] and Car.touches == [(1, 290 + dx, 344 + dy)],
-              (dx, dy, delay, Car.fingers, Car.touches))
+        if delay < 0 and (dx or dy):
+            check("a slightly offset pre-press down stays provisional", not Car.fingers and not Car.touches,
+                  (dx, dy, delay, Car.fingers, Car.touches))
+            advance(8)
+            check("the newer swipe wins within the publication grace", Car.fingers == [6] and
+                  Car.touches[:1] == [(1, 290 + dx, 344 + dy)], (dx, dy, delay, Car.fingers, Car.touches))
+        else:
+            check("a precise live swipe supersedes a buffered tap on the next poll",
+                  Car.fingers == [6] and Car.touches == [(1, 290 + dx, 344 + dy)],
+                  (dx, dy, delay, Car.fingers, Car.touches))
         advance(500)
         check("the swipe reaches the phone once without a preceding click", Car.fingers == [6] and
               Car.touches == [(int(i < len(way) - 1), x - 10, y - 56) for i, (x, y) in enumerate(way)],
