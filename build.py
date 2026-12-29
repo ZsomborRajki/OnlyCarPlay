@@ -20,6 +20,8 @@ OUT = HERE / "build" / "iplayview"
 PKG = OUT / "pkg"
 CONF = manifest.read_conf(APP / "app.conf")
 
+DIRECT_VIDEO = os.environ.get("IPLAYVIEW_DIRECT_VIDEO") == "1"
+
 SOURCES = (
     "sys.c",
     "h264.c",
@@ -50,6 +52,8 @@ def build_binary():
     for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_PITCHED_NV12"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
+    if DIRECT_VIDEO:
+        flags.append("-DIPLAYVIEW_DIRECT_VIDEO=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
     objdir.mkdir(parents=True, exist_ok=True)
@@ -89,6 +93,7 @@ def package():
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
+    (OUT / "direct-video").write_text(str(int(DIRECT_VIDEO)))
     licenses = PKG / "licenses"
     licenses.mkdir()
     shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")

@@ -503,7 +503,7 @@ static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
   if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int direct)
+static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int uncached, int direct)
 {
   int left = ((w - DISP_W) / 2) & ~1;
   int max_trim = h - DISP_H;
@@ -512,7 +512,18 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pi
   int top = (h - DISP_H - trim) & ~1;
   if (top < 0) top = 0;
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-    render_row(dst, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, direct);
+    const u8 *yr = y + (top + r) * pitch + left;
+    const u8 *uvr = uv + ((top + r) / 2) * pitch + left;
+    if (uncached) {
+      static u8 raw_y[DISP_W + 4] __attribute__((aligned(64)));
+      static u8 raw_uv[DISP_W + 4] __attribute__((aligned(64)));
+      int pad = left & 3;
+      decoder_copy_uncached(raw_y, yr - pad, DISP_W + (pad ? 4 : 0));
+      if (!(r & 1)) decoder_copy_uncached(raw_uv, uvr - pad, DISP_W + (pad ? 4 : 0));
+      yr = raw_y + pad;
+      uvr = raw_uv + pad;
+    }
+    render_row(dst, yr, uvr, direct);
   }
 }
 
@@ -613,9 +624,9 @@ static DWORD cluster_thread(void *unused)
       continue;
     }
     const u8 *uv = 0;
-    int w = 0, h = 0, pitch = 0;
+    int w = 0, h = 0, pitch = 0, uncached = 0;
     u32 next_seq = seq;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &next_seq, worker_event);
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &uncached, &next_seq, worker_event);
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
       if (stopping || !enabled || !carplay_is_showing()) continue;
@@ -634,7 +645,7 @@ static DWORD cluster_thread(void *unused)
     seq = next_seq;
     if (y) {
       int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
-      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, direct_bgra[buf_idx]);
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, uncached, direct_bgra[buf_idx]);
       mirror_generation generation = decoder_release_mirror();
       if (stopping || !enabled) close_cluster();
       else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;

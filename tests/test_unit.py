@@ -101,6 +101,25 @@ STORIES = [
     "late_unsorted_executing", "config_only", "home_during_open_retry", "short_unsorted_stream",
 ]
 
+DIRECT_STORIES = [
+    "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
+    "direct_crash_once", "direct_crash_twice", "direct_small", "direct_cluster_crop",
+    "direct_no_finish", "direct_no_display", "direct_context", "direct_ambiguous", "direct_hidden", "direct_delayed_return",
+    "direct_delayed_resize", "direct_stuck_return",
+    "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
+    "direct_draw_failure", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
+    "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_import_failure",
+]
+
+if (OUT / "direct-video").read_text() == "1":
+    if len(sys.argv) > 1 and sys.argv[1] == "direct_default":
+        sys.exit("Rebuild without IPLAYVIEW_DIRECT_VIDEO=1 to run direct_default")
+    STORIES.extend(DIRECT_STORIES)
+elif len(sys.argv) > 1 and sys.argv[1] in DIRECT_STORIES:
+    sys.exit("Rebuild with IPLAYVIEW_DIRECT_VIDEO=1 to run direct video stories")
+else:
+    STORIES.append("direct_default")
+
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
         flags = sys.argv[1:]
@@ -165,7 +184,7 @@ def wstr(a, n=None):
 
 def alloc(n):
     global heap_at
-    n = max(8, (n + 7) & ~7)
+    n = max(16, (n + 15) & ~15)
     if spare.get(n):
         a = spare[n].pop()
         uc.mem_write(a, b"\0" * n)
@@ -291,7 +310,88 @@ props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.(?:cfg|next|bak)|plane\.(?:try|own|fix)))?", re.I)
+MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.(?:cfg|next|bak)|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)))?", re.I)
+
+
+class Direct:
+    enabled = STORY.startswith("direct")
+    next_id, next_tex, next_img = 5, 11, 0xE6000001
+    shader_order, prog_order, cur_prog = {}, {}, 0
+    uniforms = {}
+    fbo, fbo_tex, fbo_prog = 0, 0, 0
+    images, textures = {}, {}
+    seen, direct_draws, sub_after_direct, memcpy_after_direct = [], 0, 0, 0
+    overwrite_errors = []
+    pending_gpu = {}
+    in_render = False
+    ambiguous = STORY == "direct_ambiguous"
+    return_delay, returning = 0, None
+    reads = 0
+    import_failure = False
+    draw_failure = False
+    gl_error = draw_errors = rejected_imports = context_losses = 0
+
+    @classmethod
+    def check_released(cls, addr):
+        assert cls.pending_gpu.get(addr, 0) <= now, "output returned before GPU completion"
+        assert all(info[0] != addr for info in cls.textures.values()), "output has a live texture sibling"
+        assert all(info[0] != addr for info in cls.images.values()), "output has a live EGLImage"
+
+    @classmethod
+    def create_image(cls):
+        assert (arg(0), arg(1), arg(2)) == (0xE610, 0, 0x30B0)
+        w, h, fmt, addr = struct.unpack("<4I", uc.mem_read(arg(3), 16))
+        assert fmt == 2 and w * 4 == Decoder.ports[1][14] and not (addr & 15), (w, h, fmt, hex(addr))
+        img = cls.next_img
+        cls.next_img += 4
+        cls.images[img] = (addr, w * 4, h)
+        return img
+
+    @classmethod
+    def read_pixels(cls, w, h):
+        cls.reads += 1
+        assert cls.fbo != 0
+        addr, stride, total_h = cls.textures[cls.fbo_tex]
+        part = cls.uniforms[3]
+        size = cls.uniforms[4]
+        layout = cls.uniforms[5]
+        rows = round(layout[1])
+        assert round(layout[0]) == stride // 4 and round(layout[2]) == total_h == rows * 3 // 2
+        ch = round(size[1])
+        start_row = round(part[0] * ch)
+        raw = bytes(uc.mem_read(addr, stride * total_h))
+        shader_ord = cls.prog_order.get(cls.fbo_prog, "bgra")
+        gpu_ord = "rgba" if STORY in ("direct_rgba", "direct_ambiguous") else "bgra"
+        same_ord = shader_ord == gpu_ord
+
+        def byte(x, y):
+            if STORY == "direct_bad_pixels":
+                return 9
+            i = x & 3
+            if not same_ord:
+                i = (2, 1, 0, 3)[i]
+            return raw[y * stride + (x & ~3) + i]
+
+        clamp = lambda v: max(0, min(255, round(v)))
+        Y = [[byte(x, start_row + y) for x in range(w)] for y in range(h)]
+        c_lo = max(0, start_row // 2 - 1)
+        c_hi = min(ch // 2 - 1, (start_row + h - 1) // 2 + 1)
+        C = {cy: [byte(x, rows + cy) for x in range(w)] for cy in range(c_lo, c_hi + 1)}
+
+        def colour(x, y, comp):
+            px, py = x // 2, (start_row + y) // 2
+            qx = max(0, min(w // 2 - 1, px + (1 if x & 1 else -1)))
+            qy = max(0, min(ch // 2 - 1, py + (1 if y & 1 else -1)))
+            return (9 * C[py][2 * px + comp] + 3 * C[py][2 * qx + comp] +
+                    3 * C[qy][2 * px + comp] + C[qy][2 * qx + comp]) / 16 - 128
+
+        out = bytearray()
+        for y in reversed(range(h)):
+            for x in range(w):
+                l = (Y[y][x] - 16) * 1.1644
+                u, v = colour(x, y, 0), colour(x, y, 1)
+                out += bytes((clamp(l + 1.596 * v), clamp(l - 0.3918 * u - 0.813 * v), clamp(l + 2.0172 * u), 255))
+        return bytes(out)
 
 
 PREFERENCE_FILES = ("cluster.cfg", "cluster.next", "cluster.bak")
@@ -397,7 +497,7 @@ def omx_state(d, new):
 
 
 track_textures = STORY in ("gltextures", "glpartial", "glcontextwait")
-gl_calls = [] if track_textures or STORY in ("glhome", "glcamera", "vbofail", "glvertices") else None
+gl_calls = [] if track_textures or STORY in ("glhome", "glcamera", "vbofail", "glvertices", "direct_context", "direct_probe_loss") else None
 
 
 def on_call(_uc, at, _size, _):
@@ -463,6 +563,8 @@ def on_call(_uc, at, _size, _):
                 return dst
             return pause("copy", now + delay, None, finish_copy)
         uc.mem_write(dst, bytes(uc.mem_read(src, count)))
+        if Direct.direct_draws > 0 and count == 748:
+            Direct.memcpy_after_direct += 1
         return
     elif n == "Sleep":
         return pause("Sleep", now + max(1, arg(0)))
@@ -625,7 +727,7 @@ def on_call(_uc, at, _size, _):
             if Cluster.write_limit is not None:
                 files[arg(0)].write(data[:Cluster.write_limit])
                 w32(arg(3), Cluster.write_limit)
-                uc.reg_write(R[0], int(Cluster.write_limit > 0))
+                uc.reg_write(R[0], int(STORY == "settingsshort" or Cluster.write_limit > 0))
                 return
         files[arg(0)].write(data)
         w32(arg(3), arg(2))
@@ -716,15 +818,20 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
-        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll")
+        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll")
         assert dll.lower() in allowed_dlls, dll
         if dll.lower() in ("graphicslib.dll", "appsettinglib.dll"):
             assert STORY not in ("clusterpersist", "clusterpersist1"), dll + " loaded when driver display is disabled by config"
-        if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"):
+        if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"
+                or STORY == "direct_no_egl" and dll.lower() == "libegl.dll"):
             r = handle(dll)
     elif n == "GetProcAddressW":
         symbol = wstr(arg(1))
-        if touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
+        if not Direct.enabled and symbol == "glEGLImageTargetTexture2DOES":
+            r = 0
+        elif STORY == "direct_no_finish" and symbol == "glFinish":
+            r = 0
+        elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
         w32(arg(0) + 8, 2)
@@ -902,6 +1009,7 @@ def on_call(_uc, at, _size, _):
             w32(c + off, stub(f))
         w32(arg(0), c)
     elif n == "omx.command":
+        assert not Direct.returning, "state transition during an active output return"
         omx_state(dec, arg(2)) if arg(2) != 2 or dec.state == 3 else setattr(dec, "want_idle", True)
     elif n in ("omx.get", "omx.set"):
         what, a = arg(1), arg(2)
@@ -912,28 +1020,42 @@ def on_call(_uc, at, _size, _):
             if n == "omx.get":
                 w32(a, *p)
             else:
-                p[:] = struct.unpack("<24I", uc.mem_read(a, 96))
-                if p[2]:
-                    p[6] = p[14] * p[15] * 3 // 2
+                req = struct.unpack("<24I", uc.mem_read(a, 96))
+                if req[2] == 1 and req[4] > 6 and STORY == "direct_few_bufs":
+                    r = 0x80001005
+                else:
+                    p[:] = req
+                    if p[2]:
+                        p[6] = p[14] * p[15] * 3 // 2
         elif what == 0x7F004000:
             assert u32(a) == 0x10 and u32(a + 8) == 1
-            if STORY == "reorder_unsupported":
+            if STORY in ("reorder_unsupported", "direct_partial_no_reorder"):
                 r = 0x8000101A
             elif n == "omx.get":
                 w32(a + 12, dec.reorder)
             else:
                 dec.reorder = u32(a + 12)
                 dec.reorder_sets.append(dec.reorder)
+    elif (n == "omx.allocate" and STORY in ("direct_partial", "direct_partial_no_reorder")
+          and dec.ports[1][4] > 6 and len(dec.buffers[1]) == 2 and not dec.allocation_failures):
+        dec.allocation_failures += 1
+        r = 1
     elif (n == "omx.allocate" and not dec.reorder and len(dec.buffers[1]) == 2 and
           (STORY == "reorder_partial_stuck" or (STORY == "reorder_partial" and not dec.allocation_failures))):
         dec.allocation_failures += 1
         r = 1
+    elif (n == "omx.allocate" and STORY in ("direct_alloc_idle", "direct_alloc_pending", "direct_no_egl", "direct_no_destroy")
+          and arg(2) == 1 and len(dec.buffers[1]) == 6 and dec.ports[1][4] > 6):
+        if STORY == "direct_alloc_idle" and not dec.allocation_failures:
+            soon_done.append((now + 120, lambda: omx_state(dec, 2)))
+        dec.allocation_failures += 1
+        r = 0x80001000
     elif n == "omx.allocate":
         b = alloc(0x4C)
         w32(b, 0x4C, 0, alloc(arg(4)), arg(4))
         w32(arg(1), b)
         dec.buffers[arg(2)].append(b)
-        if sum(len(x) for x in dec.buffers.values()) == 10:
+        if sum(len(x) for x in dec.buffers.values()) == dec.ports[0][4] + dec.ports[1][4]:
             omx_state(dec, 2)
     elif n == "omx.free" and dec.fail_once("free"):
         r = 1
@@ -941,22 +1063,37 @@ def on_call(_uc, at, _size, _):
         assert dec.state == 1
         b = arg(2)
         assert b != dec.copying, "the decoder freed the frame being read"
+        buf_addr = u32(b + 8)
+        assert all(info[0] != buf_addr for info in Direct.images.values()), "the decoder freed a buffer still referenced by an EGLImage"
+        Direct.check_released(buf_addr)
         dec.buffers[arg(1)].remove(b)
-        for x in (u32(b + 8), b):
+        for x in (buf_addr, b):
             spare.setdefault(sizes.pop(x), []).append(x)
     elif n == "omx.fill":
-        b = arg(1)
-        assert dec.state == 3 and b in dec.buffers[1] and b not in dec.free_out
+        buf = arg(1)
+        assert dec.state == 3 and buf in dec.buffers[1] and buf not in dec.free_out
         assert not any(lock and lock[0] is current for lock in locks.values())
-        if STORY in ("reorder_open_fail", "home_during_open_retry") and dec.reorder == 0:
+        Direct.check_released(u32(buf + 8))
+        if Direct.return_delay:
+            delay, Direct.return_delay, Direct.returning = Direct.return_delay, 0, buf
+
+            def finish_return():
+                assert dec.state == 3 and buf in dec.buffers[1]
+                Direct.returning = None
+                dec.free_out.append(buf)
+                return 0
+            return pause("delayed OMX return", now + delay, None, finish_return)
+        if STORY == "direct_open_fail" and dec.ports[1][4] > 6:
+            r = 1
+        elif STORY in ("reorder_open_fail", "home_during_open_retry") and dec.reorder == 0:
             if STORY == "home_during_open_retry":
                 dec.failed_fill = True
                 dec.transition_delay = 500
             r = 1
         elif dec.refill:
-            r = dec.refill(b)
+            r = dec.refill(buf)
         if not r:
-            dec.free_out.append(b)
+            dec.free_out.append(buf)
     elif n == "omx.empty" and dec.comp == getattr(dec, "reject_input", None):
         r = 0x80001005
     elif n == "omx.empty" and STORY == "unsorted_input_error" and not dec.reorder and dec.inputs_accepted >= 8:
@@ -1036,7 +1173,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glGetIntegerv" and arg(0) == 0x8894:
         w32(arg(1), drawn.get("abuf", 7))
     elif n == "glGetIntegerv":
-        w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (7,)))
+        w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (Direct.fbo,) if arg(0) == 0x8CA6 else (7,)))
     elif n in ("glGetVertexAttribiv", "glGetVertexAttribPointerv"):
         assert arg(0) == 0
         buf, size, kind, norm, stride, ptr = drawn.get("attrib", (0, 4, 0x1406, 0, 0, 0))
@@ -1050,10 +1187,34 @@ def on_call(_uc, at, _size, _):
         assert arg(0) == 0
         drawn["enabled"] = n == "glEnableVertexAttribArray"
     elif n == "glCreateShader" or n == "glCreateProgram":
-        r = 5
+        r = Direct.next_id
+        Direct.next_id += 1
+    elif n == "glShaderSource":
+        src = cstr(u32(arg(2)))
+        if "#define BYTES rgba" in src:
+            Direct.shader_order[arg(0)] = "rgba"
+        elif "#define BYTES bgra" in src:
+            Direct.shader_order[arg(0)] = "bgra"
+    elif n == "glAttachShader":
+        if arg(1) in Direct.shader_order:
+            Direct.prog_order[arg(0)] = Direct.shader_order[arg(1)]
+    elif n == "glUseProgram":
+        Direct.cur_prog = arg(0)
+    elif n == "glGetUniformLocation":
+        r = {"y": 1, "c": 2, "part": 3, "size": 4, "layout": 5, "bounds": 6}.get(cstr(arg(1)), -1)
+    elif n == "glUniform2fv":
+        Direct.uniforms[arg(0)] = struct.unpack("<2f", uc.mem_read(arg(2), 8))
+    elif n == "glUniform3fv" and arg(0) != 6:
+        Direct.uniforms[arg(0)] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
     elif n == "glGenTextures":
-        assert arg(0) == 4
-        w32(arg(1), 11, 12, 13, 14)
+        if track_textures:
+            assert arg(0) == 4
+            w32(arg(1), 11, 12, 13, 14)
+        else:
+            cnt = arg(0)
+            ids = [Direct.next_tex + i for i in range(cnt)]
+            Direct.next_tex += cnt
+            w32(arg(1), *ids)
     elif n == "glDeleteTextures" and track_textures:
         names_to_delete = tuple(u32(arg(1) + 4 * i) for i in range(arg(0)))
         drawn["deleted"] = (names_to_delete, len(drawn["storage"]))
@@ -1062,6 +1223,49 @@ def on_call(_uc, at, _size, _):
             for unit in (0x84C0, 0x84C1):
                 if drawn[unit] == name:
                     drawn[unit] = 0
+    elif n == "glDeleteTextures":
+        for i in range(arg(0)):
+            info = Direct.textures.pop(u32(arg(1) + 4 * i), None)
+            if info:
+                assert Direct.in_render and info[0] not in Direct.pending_gpu
+    elif n == "glGenFramebuffers":
+        w32(arg(1), 99)
+    elif n == "glBindFramebuffer":
+        Direct.fbo = arg(1)
+    elif n == "glCheckFramebufferStatus":
+        r = 0x8CD5
+    elif n == "glFinish":
+        assert Direct.in_render
+        Direct.pending_gpu.clear()
+    elif n == "glReadPixels":
+        uc.mem_write(arg(6), Direct.read_pixels(arg(2), arg(3)))
+        if STORY == "direct_import_loss":
+            Direct.gl_error = 0x0507
+    elif n == "eglGetCurrentDisplay":
+        assert Direct.in_render
+        r = 0xE610 if Direct.enabled and STORY != "direct_no_display" else 0
+    elif n == "eglGetProcAddress":
+        name = cstr(arg(0))
+        if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR"):
+            r = stub(name)
+    elif n == "eglCreateImageKHR":
+        assert Direct.in_render
+        if arg(4):
+            assert struct.unpack("<3I", uc.mem_read(arg(4), 12)) == (0x30D2, 1, 0x3038)
+        if STORY == "direct_no_preservation" and arg(4):
+            Direct.rejected_imports += 1
+        else:
+            r = 0 if Direct.import_failure else Direct.create_image()
+    elif n == "eglDestroyImageKHR":
+        assert arg(0) == 0xE610 and arg(1) in Direct.images
+        assert Direct.in_render
+        if STORY != "direct_destroy_failure":
+            addr = Direct.images.pop(arg(1))[0]
+            Direct.seen = [a for a in Direct.seen if a != addr]
+            r = 1
+    elif n == "glEGLImageTargetTexture2DOES":
+        assert arg(0) == 0x0DE1 and arg(1) in Direct.images
+        Direct.textures[drawn["bind"]] = Direct.images[arg(1)]
     elif n == "glGenBuffers":
         w32(arg(1), 21)
     elif n == "glBufferData":
@@ -1079,7 +1283,8 @@ def on_call(_uc, at, _size, _):
         assert arg(0) == 0
         drawn["attrib"] = (drawn["abuf"], arg(1), arg(2), arg(3), arg(4), arg(5))
     elif n == "glGetError":
-        r = drawn.pop("host_error", 0) or drawn.pop("error", 0)
+        r = drawn.pop("host_error", 0) or drawn.pop("error", 0) or Direct.gl_error
+        Direct.gl_error = 0
     elif n == "glActiveTexture" and track_textures:
         drawn["unit"] = arg(0)
     elif n == "glBindTexture":
@@ -1089,6 +1294,9 @@ def on_call(_uc, at, _size, _):
     elif n == "glUniform3fv" and STORY == "framepitch":
         drawn["bounds"] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
     elif n == "glTexImage2D":
+        if STORY == "direct_probe_loss" and arg(8) and not Direct.context_losses:
+            Direct.context_losses += 1
+            Direct.gl_error = 0x0507
         if track_textures:
             name = drawn["bind"]
             if drawn.get("exhausted") or name in drawn["fail_once"] or drawn.get("fail_format") == arg(6):
@@ -1099,9 +1307,12 @@ def on_call(_uc, at, _size, _):
             drawn["storage"][name] = (arg(3), arg(4), arg(6))
         if STORY == "framepitch":
             drawn[arg(6), "plane"] = arg(8)
-        drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
+        if arg(8):
+            drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
+        if Direct.direct_draws > 0:
+            Direct.sub_after_direct += 1
         if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         if track_textures:
@@ -1120,9 +1331,17 @@ def on_call(_uc, at, _size, _):
             assert drawn.get("vbo_sizes", {}).get(abuf, 0) >= 32, "drew from empty VBO %d" % abuf
         else:
             assert ptr != 0, "drew with null client vertex pointer"
-        if drawn["last"][2] == 84:
+        if Direct.fbo != 0:
+            Direct.fbo_tex = drawn["bind"]
+            Direct.fbo_prog = Direct.cur_prog
+            Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = now + 80
+        elif drawn["last"][2] == 84:
             drawn["pill"] = drawn["last"]
             drawn["pill_vptr"] = (abuf, ptr)
+        elif Direct.draw_failure and drawn["bind"] in Direct.textures:
+            Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = now + 80
+            Direct.gl_error = 0x0505
+            Direct.draw_errors += 1
         else:
             if track_textures:
                 w, h = drawn["last"][2:]
@@ -1135,6 +1354,13 @@ def on_call(_uc, at, _size, _):
             drawn["when"] = now
             if STORY == "settingsclose":
                 drawn.setdefault("samples", []).append(drawn.get("sample"))
+            if drawn["bind"] in Direct.textures:
+                assert not Direct.ambiguous
+                if STORY in ("direct_rgba", "direct_ambiguous"):
+                    assert Direct.prog_order[Direct.cur_prog] == "rgba"
+                Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = now + 80
+                Direct.direct_draws += 1
+                Direct.seen.append(Direct.textures[drawn["bind"]][0])
             if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
@@ -1542,8 +1768,24 @@ def decode(d_):
         if d_.deaf or (STORY in ("reorder_stall_fallback", "short_unsorted_stream", "unsorted_input_error") and d_.reorder == 0):
             continue
         out, p = d_.free_out.pop(0), d_.ports[1]
+        out_va = u32(out + 8)
+        Direct.check_released(out_va)
+        if Direct.enabled and out_va in Direct.seen[-2:]:
+            Direct.overwrite_errors.append(out_va)
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
-        if STORY == "cluster" and p[12] >= 748 and p[13] >= 856:
+        if Direct.enabled:
+            frame_id = d_.made + 1
+            row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
+            row_uv = bytes(64 + ((x * 29 + frame_id * 11) % 128) for x in range(p[14]))
+            if Direct.ambiguous:
+                row_y = bytes((16, 235)) * (p[14] // 2)
+                row_uv = bytes((128,)) * p[14]
+            band = 160 if p[13] >= 176 else 0
+            for r_i in range(16):
+                uc.mem_write(out_va + (band + r_i) * p[14], row_y)
+            for r_i in range(max(0, band // 2 - 1), min(p[15] // 2, (band + 16) // 2 + 1)):
+                uc.mem_write(out_va + (p[15] + r_i) * p[14], row_uv)
+        elif STORY == "cluster" and p[12] >= 748 and p[13] >= 856:
             y_base = u32(out + 8)
             uv_base = y_base + p[14] * p[15]
             uc.mem_write(y_base, b"\x10" * (p[14] * p[13]))
@@ -1626,7 +1868,9 @@ def emit(signal, *values):
     w32(SCRATCH, 0, *[SCRATCH + 64 + 4 * i for i in range(len(values))])
     if values:
         w32(SCRATCH + 64, *values)
+    Direct.in_render = signal == "afterRendering()"
     call(u32(meta + 12), receiver, 0, ids[slot], SCRATCH)
+    Direct.in_render = False
 
 
 def advance(ms):
@@ -1655,7 +1899,7 @@ def advance(ms):
                 t[1] = now + t[0]
                 w32(SCRATCH + 128, i)
                 call(u32(u32(t[2]) + 24), t[2], SCRATCH + 128)
-        if updates:
+        if updates and not exiting and layout[-1] != 2:
             updates = 0
             emit("afterRendering()")
             emit("frameSwapped()")
@@ -2918,7 +3162,7 @@ def decodertimeout():
     place(3)
     advance(5000)
     check("a missing idle acknowledgement reports failed recovery", now_is("live", "car", "requested") == (-6, -1, 0), props)
-    check("the decoder keeps its buffers without a confirmed idle state", not Decoder.freed and len(Decoder.buffers[1]) == 6)
+    check("the decoder keeps its buffers without a confirmed idle state", not Decoder.freed and len(Decoder.buffers[1]) == Decoder.ports[1][4])
     host_quit()
     advance(3000)
     check("an unconfirmed exit returns a failure", exit_state.get("rc") == 1, exit_state)
@@ -2934,7 +3178,7 @@ def starttimeout():
           and now_is("live", "car", "requested", "stopping") == (-6, -1, 0, 0), props)
     if STORY == "starttimeout":
         check("no buffers freed during an unconfirmed state change",
-              not Decoder.freed and len(Decoder.buffers[1]) == 6)
+              not Decoder.freed and len(Decoder.buffers[1]) == Decoder.ports[1][4])
     check("decoder failure still restores both display sizes", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
     before = len(Car.says)
     place(4)
@@ -6859,6 +7103,357 @@ def reorder_unsupported():
     check("unsupported reorder index is ignored cleanly",
           Decoder.reorder == 1 and not Decoder.reorder_sets and Decoder.freed == 0 and drawn["n"] > 10,
           (Decoder.reorder, Decoder.reorder_sets, Decoder.freed, drawn["n"]))
+
+
+def direct_default():
+    connected()
+    live()
+    advance(1600)
+    check("packed playback uses stock buffers despite full driver support",
+          Decoder.ports[1][4] == 6 and not Direct.reads and not Direct.direct_draws and drawn["n"] > 65)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+direct_no_finish = direct_default
+
+
+def direct_no_display():
+    connected()
+    live()
+    advance(1500)
+    check("missing current EGL display retains packed playback",
+          not Direct.images and not Direct.direct_draws and not Direct.reads and drawn["n"] > 65)
+
+
+def direct_no_egl():
+    connected()
+    live()
+    advance(1600)
+    check("missing EGL capabilities leave the output port at stock capacity",
+          Decoder.ports[1][4] == 6 and props["live"] == 2 and drawn["n"] > 65 and not Direct.reads)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_import_loss():
+    connected()
+    advance(6000)
+    check("context loss during readback retains the attached output without further draws",
+          Direct.reads == 1 and Direct.images and Direct.textures and Direct.pending_gpu
+          and not Decoder.freed and props["live"] == -6, props)
+    host_quit()
+    advance(3000)
+    check("unconfirmed GPU completion blocks reuse and reports failure",
+          exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+
+
+def direct_probe_loss():
+    connected()
+    check("first packed upload loses the context", until(lambda: Direct.context_losses, 3000))
+    advance(300)
+    check("the suspended probe leaves no GPU work or imported siblings",
+          not Direct.images and not Direct.textures and not Direct.pending_gpu and not Direct.reads
+          and gl_calls[-1:] == ["glGetError"] and props["live"] == 2, gl_calls[-5:])
+    lose_context()
+    check("a replacement context probes and renders direct video",
+          until(lambda: Direct.direct_draws > 10, 1800) and Direct.reads >= 2 and not drawn.get("enabled")
+          and drawn.get("attrib") == (0, 4, 0x1406, 0, 0, 0), props)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_partial():
+    connected()
+    live()
+    advance(800)
+    expected_sets = [0] if STORY == "direct_partial" else []
+    check("one transient direct allocation failure recovers with stock ordering and capacity",
+          Decoder.allocation_failures == Decoder.freed == 1 and Decoder.ports[1][4] == 6
+          and Decoder.reorder_sets == expected_sets and Decoder.reorder == 1 and not Direct.reads
+          and drawn["n"] > 20 and props["live"] == 2, (Decoder.reorder_sets, Decoder.freed, props))
+
+
+direct_partial_no_reorder = direct_partial
+
+
+def direct_context():
+    connected()
+    live()
+    check("direct rendering starts before scene invalidation", until(lambda: Direct.direct_draws > 10, 800))
+    reads, draws = Direct.reads, Direct.direct_draws
+    lose_context()
+    check("the new context repeats the image check and resumes direct video",
+          until(lambda: Direct.direct_draws > draws + 10, 1000) and Direct.reads > reads, (Direct.reads, draws))
+    check("both contexts finish with Qt's vertex layout and released images",
+          not Direct.pending_gpu and not Direct.images and not Direct.textures and not drawn.get("enabled")
+          and drawn.get("attrib") == (0, 4, 0x1406, 0, 0, 0), drawn.get("attrib"))
+
+
+direct_no_destroy = direct_no_egl
+
+
+def direct_no_preservation():
+    connected()
+    live()
+    advance(1600)
+    check("rejected preservation keeps packed video without an unpreserved retry",
+          Direct.rejected_imports == 1 and not Direct.reads and not Direct.direct_draws
+          and drawn["n"] > 65 and props["live"] == 2)
+
+
+def direct_draw_failure():
+    connected()
+    live()
+    check("direct rendering starts before the fault", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.draw_failure = True
+    before = Direct.direct_draws
+    advance(1200)
+    check("one failed direct draw drains GPU work and resumes packed video",
+          Direct.draw_errors == 1 and Direct.direct_draws == before and Direct.sub_after_direct > 50
+          and not Direct.images and not Direct.textures and not Direct.pending_gpu and props["live"] == 2)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_alloc_idle():
+    connected()
+    live()
+    advance(1600)
+    check("a confirmed Idle transition allows stock retry after partial allocation",
+          Decoder.freed == 1 and Decoder.ports[1][4] == 6 and drawn["n"] > 65 and not Direct.direct_draws)
+
+
+def direct_alloc_pending():
+    connected()
+    advance(6000)
+    check("an incomplete port without an Idle confirmation retains the component",
+          now_is("live", "car", "requested", "stopping") == (-6, -1, 0, 0) and not Decoder.freed
+          and len(Decoder.buffers[1]) == 6 < Decoder.ports[1][4], props)
+    host_quit()
+    advance(3000)
+    check("unconfirmed allocation shutdown is bounded", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+
+
+def direct_destroy_failure():
+    connected()
+    advance(6000)
+    check("a failed EGLImage release retains OMX storage and stops playback",
+          Direct.images and not Direct.textures and not Decoder.freed and props["live"] == -6, props)
+    host_quit()
+    advance(3000)
+    check("failed release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+
+
+def direct_ambiguous():
+    connected()
+    live()
+    check("neutral alternating luma defers both matching byte orders",
+          until(lambda: Direct.reads >= 4, 800) and not Direct.direct_draws and not Direct.images)
+    Direct.ambiguous = False
+    check("informative colour selects RGBA", until(lambda: Direct.direct_draws > 20, 1200))
+
+
+def direct_import_failure():
+    connected()
+    live()
+    check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.import_failure = True
+    before = Direct.direct_draws
+    advance(1200)
+    check("a later failed import resumes packed frames",
+          Direct.sub_after_direct > 50 and Direct.direct_draws == before and not Direct.images and props["live"] == 2)
+
+
+def direct_hidden():
+    connected()
+    live()
+    check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
+    before = Direct.direct_draws
+    for _ in range(5):
+        emit("afterRendering()")
+    check("repeated draws of a single frame each complete", Direct.direct_draws == before + 5
+          and not Direct.pending_gpu and not Direct.images and not Direct.textures)
+    place(2)
+    check("hiding without another render drains OMX", until(lambda: Decoder.freed == 1, 4000))
+    place(4)
+    check("direct playback resumes after hiding", until(lambda: Direct.direct_draws > before + 40, 5000))
+    host_quit()
+    advance(5000)
+    check("exit without Qt rendering releases the second generation",
+          exit_state.get("rc") == 0 and Decoder.freed == 2 and not Direct.images and not Direct.textures, exit_state)
+
+
+def direct_delayed_return():
+    resize = STORY == "direct_delayed_resize"
+    connected(first_size=not resize)
+    live((10, 244, 748, 480) if resize else (10, 56, 748, 856))
+    check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.return_delay = 30000 if STORY == "direct_stuck_return" else 1200
+    check("OMX output return is active", until(lambda: Direct.returning, 500))
+    if resize:
+        Car.unplug()
+    else:
+        press(2, 0)
+    advance(700)
+    check("shutdown waits for the active return", Direct.returning in Decoder.buffers[1] and not Decoder.freed)
+    if STORY == "direct_stuck_return":
+        advance(8500)
+        check("a missing return blocks retries without freeing the port",
+              props["live"] == -6 and Direct.returning in Decoder.buffers[1] and not Decoder.freed, props)
+        host_quit()
+        advance(3000)
+        check("failed drain reaches main", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+        return
+    check("shutdown completes after return", until(lambda: Decoder.freed == 1, 2000) and not Direct.returning)
+    if resize:
+        advance(600)
+        Car.connect()
+    live()
+    check("the next generation renders", until(lambda: Direct.direct_draws > 50, 1800))
+
+
+direct_stuck_return = direct_delayed_resize = direct_delayed_return
+
+
+def direct():
+    connected()
+    live()
+    advance(2500)
+    data_files = lambda: set(os.listdir(real(HOME + "data")))
+    check("direct zero-copy OMX EGLImage path activates and verifies pixels",
+          Direct.direct_draws > 110 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0,
+          (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct))
+    check("direct.good is persisted after 100 direct frames and direct.try cleared",
+          "direct.good" in data_files() and "direct.try" not in data_files(), data_files())
+    check("OMX never overwrites a direct buffer still on screen", not Direct.overwrite_errors, Direct.overwrite_errors)
+    check("driver display cluster mirrors cleanly from direct OMX buffers",
+          props.get("cluster") == 2 and len(Cluster.writes) >= 2, (props.get("cluster"), len(Cluster.writes)))
+    place(3)
+    check("Home cleanly releases EGLImages before freeing OMX buffers",
+          until(lambda: now_is("live", "stopping", "requested") == (0, 0, 0), 4000) and
+          Decoder.freed == 1 and not Direct.images,
+          (props, Decoder.freed, Direct.images))
+    place(4)
+    live()
+    before_draws = Direct.direct_draws
+    advance(1500)
+    check("reopening re-engages direct mode without re-creating direct.try",
+          Direct.direct_draws > before_draws + 50 and "direct.try" not in data_files() and "direct.good" in data_files(),
+          (Direct.direct_draws - before_draws, data_files()))
+    Car.menu(0)
+    advance(800)
+    Car.menu(3)
+    advance(1500)
+    check("camera takeover and return keeps direct zero-copy healthy",
+          props.get("live") == 2 and not Direct.overwrite_errors, (props, Direct.overwrite_errors))
+    host_quit()
+    advance(5000)
+    check("clean exit destroys all EGLImages and keeps direct.good",
+          exit_state.get("rc") == 0 and not Direct.images and "direct.good" in data_files() and "direct.try" not in data_files(),
+          (exit_state, Direct.images, data_files()))
+
+
+def direct_rgba():
+    connected()
+    live()
+    advance(2500)
+    check("FBO self-test falls back from bgra to rgba byte order and activates direct mode",
+          Direct.direct_draws > 100 and Direct.sub_after_direct == 0 and
+          "direct.good" in os.listdir(real(HOME + "data")),
+          (Direct.direct_draws, Direct.sub_after_direct, os.listdir(real(HOME + "data"))))
+
+
+def direct_bad_pixels():
+    connected()
+    live()
+    advance(2000)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("FBO self-test rejects corrupted EGLImage output and falls back to glTexSubImage2D",
+          Direct.direct_draws == 0 and not Direct.images and drawn["n"] > 80 and
+          "direct.bad" in files_now and "direct.try" not in files_now,
+          (Direct.direct_draws, Direct.images, drawn["n"], files_now))
+
+
+def direct_few_bufs():
+    connected()
+    live()
+    advance(2000)
+    check("OMX rejecting extra output buffers falls back cleanly to glTexSubImage2D",
+          Decoder.ports[1][4] == 6 and Direct.direct_draws == 0 and drawn["n"] > 80,
+          (Decoder.ports[1][4], Direct.direct_draws, drawn["n"]))
+
+
+def direct_open_fail():
+    connected()
+    live()
+    advance(2000)
+    check("OMX failing open with extra buffers retries cleanly with stock buffer count",
+          Decoder.ports[1][4] == 6 and Decoder.freed == 1 and Direct.direct_draws == 0 and drawn["n"] > 80,
+          (Decoder.ports[1][4], Decoder.freed, Direct.direct_draws, drawn["n"]))
+
+
+def direct_crash_once():
+    put(HOME + "data\\direct.try", b"1")
+    connected()
+    live()
+    advance(1500)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("prior direct crash skips direct mode once and writes direct.try2",
+          Direct.direct_draws == 0 and Decoder.ports[1][4] == 6 and
+          "direct.try2" in files_now and "direct.try" not in files_now and "direct.bad" not in files_now,
+          (Direct.direct_draws, Decoder.ports[1][4], files_now))
+
+
+def direct_crash_twice():
+    put(HOME + "data\\direct.try", b"1")
+    put(HOME + "data\\direct.try2", b"1")
+    connected()
+    live()
+    advance(1500)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("two direct crashes latch direct.bad permanently",
+          Direct.direct_draws == 0 and Decoder.ports[1][4] == 6 and
+          "direct.bad" in files_now and "direct.try" not in files_now and "direct.try2" not in files_now,
+          (Direct.direct_draws, Decoder.ports[1][4], files_now))
+
+
+def direct_small():
+    connected(first_size=False)
+    live((10, 56 + 188, 748, 480))
+    advance(1500)
+    check("direct zero-copy works for stock 748x480 stream",
+          Direct.direct_draws > 50 and Direct.sub_after_direct == 0 and not Direct.overwrite_errors,
+          (Direct.direct_draws, Direct.sub_after_direct, Direct.overwrite_errors))
+    Car.unplug()
+    advance(1200)
+    Car.connect()
+    live((10, 56, 748, 856))
+    before_draws = Direct.direct_draws
+    advance(1500)
+    check("reconnecting at 748x856 releases old EGLImages and re-activates direct mode",
+          Direct.direct_draws > before_draws + 50 and not Direct.overwrite_errors,
+          (Direct.direct_draws - before_draws, Direct.overwrite_errors))
+
+
+def direct_cluster_crop():
+    connected()
+    live()
+    advance(2000)
+    check("direct rendering is active with the mirror on", Direct.direct_draws > 80, Direct.direct_draws)
+    before = len(Cluster.flips)
+    advance(500)
+    check("the fixed mirror keeps flipping from direct OMX frames",
+          len(Cluster.flips) - before >= 6 and not Direct.overwrite_errors, Direct.overwrite_errors)
+    press(4, 0)
+    advance(300)
+    check("turning off the mirror releases both surfaces", not Cluster.reserved)
+    press(4, 1)
+    check("the mirror restarts on a direct frame", until(lambda: props.get("cluster") == 2, 1500))
 
 
 def refused():

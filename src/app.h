@@ -88,7 +88,22 @@ extern void (*volatile decoder_on_frame)(void);
 
 typedef struct { int decoder; u32 cover; } mirror_generation;
 
+enum {
+  DECODER_DIRECT_OFF = 0,
+  DECODER_DIRECT_PROBE = 1,
+  DECODER_DIRECT_ALL = 2,
+  DECODER_MAX_DIRECT = 32
+};
+
 int decoder_prepare(void);
+void decoder_set_direct_enabled(int on);
+typedef struct {
+  const u8 *data;
+  int stride, rows, mode;
+  u32 gen;
+} decoder_image;
+void decoder_release_gl(int mode);
+void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_watch_output(void);
 void decoder_fallback_if_stalled(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
@@ -98,8 +113,8 @@ void decoder_set_cover_ts(u32 ts);
 int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake);
+const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh, decoder_image *image);
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, int *uncached, u32 *seq, HANDLE wake);
 mirror_generation decoder_release_mirror(void);
 int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
 int decoder_end_mirror_flip(void);
@@ -108,6 +123,8 @@ int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_invalidate(void);
 void gl_view_draw(void);
+void gl_view_release_direct(void);
+void gl_view_shutdown(void);
 extern volatile int gl_view_state;
 
 void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
