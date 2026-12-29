@@ -53,25 +53,60 @@ static u32 expand_time16(u32 t16, u32 now)
   return now - (u16)(now - t16);
 }
 
+static void update_history(touch_sample *hist, const touch_sample *samples, int n, int retained, u32 now)
+{
+  int i = 0;
+  while (i < n && i < retained && samples[i].time == (u16)hist[i].time &&
+         samples[i].finger == hist[i].finger && samples[i].down == hist[i].down &&
+         samples[i].x == hist[i].x && samples[i].y == hist[i].y) i++;
+  for (; i < n; i++) {
+    hist[i] = samples[i];
+    hist[i].time = expand_time16(samples[i].time, now);
+  }
+}
+
 static int abs_diff(u32 a, u32 b)
 {
   int d = (int)(a - b);
   return d < 0 ? -d : d;
 }
 
-static int matches_press(u32 seq, const touch_sample *sample, u32 now, u32 picture)
+static int matches_press(u32 seq, const touch_sample *sample, u32 picture)
 {
   const touch_press *press = &presses[seq & 1];
   u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
   u32 point = __atomic_load_n(&press->point, __ATOMIC_RELAXED);
   if (__atomic_load_n(&press->picture, __ATOMIC_RELAXED) != picture) return 0;
-  int delta = (int)(expand_time16(sample->time, now) - at);
+  int delta = (int)(sample->time - at);
   if (delta < -PRESS_LEAD_MS || delta > PRESS_WAIT_MS) return 0;
   if (point == 1) return 1;
   u32 x = (point >> 16) - 1, y = point & 0xffff;
   return x < (u32)carplay_w && y < (u32)carplay_h &&
          abs_diff(sample->x, carplay_x + x) <= PRESS_RADIUS &&
          abs_diff(sample->y, carplay_y + y) <= PRESS_RADIUS;
+}
+
+static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u32 picture, u32 seq, int pressed)
+{
+  for (int end = n; end > 0;) {
+    int from = end - 1;
+    u32 finger = hist[from].finger;
+    while (from && hist[from - 1].finger == finger && hist[from - 1].down) from--;
+    const touch_sample *first = &hist[from], *last = &hist[end - 1];
+    if ((before && (int)(first->time - before) <= 0) || (int)(first->time - picture) < 0 ||
+        (int)(now - first->time) > 1500) break;
+    if (!pressed) return first->down ? from : -1;
+    if (first->down && (end == n || !last->down) && matches_press(seq, first, picture)) {
+      for (int i = end; i < n; i++) {
+        if (hist[i].finger == finger) return -1;
+      }
+      u32 at = __atomic_load_n(&presses[seq & 1].at, __ATOMIC_RELAXED);
+      if (!last->down && (int)(last->time - at) < 0 && (int)(now - at) < PRESS_RETRY_MS) return -1;
+      return from;
+    }
+    end = from;
+  }
+  return -1;
 }
 
 static int can_dispatch(void)
@@ -89,7 +124,8 @@ static void touch_wait(u32 handled)
 
 static DWORD touch_worker(void *unused)
 {
-  static touch_sample hist[64];
+  static touch_sample hist[64], samples[64];
+  int retained = 0;
   int waits = 0;
   u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0, overlay_gen = 0;
   (void)unused;
@@ -126,30 +162,19 @@ static DWORD touch_worker(void *unused)
     u32 input = dipo_st.input;
     u32 thread = input ? dipo_u32(input + 8) : 0;
     int have_hdr = thread && dipo_read(thread + 0x100, hdr, sizeof hdr);
-    if (have_hdr && hdr[0]) {
-      handled = seq;
-      waits = 0;
-      continue;
-    }
+    if (have_hdr && (hdr[0] || hdr[3] == hdr[2])) retained = 0;
     int n = 0;
-    if (have_hdr && hdr[3] > hdr[2]) {
+    if (have_hdr && !hdr[0] && hdr[3] > hdr[2]) {
       u32 bytes = hdr[3] - hdr[2];
       n = (bytes % sizeof(touch_sample) == 0) ? (int)(bytes / sizeof(touch_sample)) : 0;
-      if (n < 1 || n > 64 || !dipo_read(hdr[2], hist, (u32)n * sizeof(touch_sample))) n = 0;
-      else now = GetTickCount();
+      if (n < 1 || n > 64 || !dipo_read(hdr[2], samples, (u32)n * sizeof(touch_sample))) n = 0;
+      else {
+        now = GetTickCount();
+        update_history(hist, samples, n, retained, now);
+        retained = n;
+      }
     }
-    int from = -1;
-    for (int i = n - 1; i >= 0 && hist[i].finger == hist[n - 1].finger &&
-                        (!before || (int)(expand_time16(hist[i].time, now) - before) > 0); i--) {
-      if (hist[i].down) from = i;
-      else if (from >= 0) break;
-    }
-    if (from >= 0 &&
-        ((int)(now - expand_time16(hist[from].time, now)) > 1500 ||
-         (int)(expand_time16(hist[from].time, now) - *g_live_since) < 0)) {
-      from = -1;
-    }
-    if (from >= 0 && pressed && !matches_press(seq, &hist[from], now, picture)) from = -1;
+    int from = find_gesture(hist, n, now, before, picture, seq, pressed);
     int swipe = 0;
     if (from >= 0 && !pressed && now - last_sent > 100) {
       const touch_sample *f = &hist[from];
@@ -161,7 +186,7 @@ static DWORD touch_worker(void *unused)
           if (hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
         }
         if (from && !f[-1].down && f[-1].x == (u32)carplay_x && f[-1].y == (u32)carplay_y &&
-            expand_time16(f->time, now) - expand_time16(f[-1].time, now) < 60) {
+            f->time - f[-1].time < 60) {
           swipe = 0;
         }
       }
@@ -175,12 +200,13 @@ static DWORD touch_worker(void *unused)
     }
     int visible = can_dispatch() && picture == *g_live_since;
     if (load_seq() != seq || overlay_gen != __atomic_load_n(&overlay_closed_gen, __ATOMIC_ACQUIRE)) continue;
-    before = expand_time16(hist[n - 1].time, now);
+    before = hist[n - 1].time;
     last_sent = now;
     handled = seq;
     waits = 0;
     if (!visible) continue;
-    notify(1, &hist[from].finger, hist[from].time);
+    retained = 0;
+    notify(1, &hist[from].finger, (u16)hist[from].time);
   }
   return 0;
 }

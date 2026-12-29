@@ -2859,6 +2859,55 @@ def touchorder():
         advance(600)
         delivered(7)
 
+    Car.touch(9, (319, 400), (319, 400))
+    advance(22)
+    press(3, point)
+    advance(3)
+    Car.touch(7, (300, 400), (300, 400))
+    advance(500)
+    delivered(7)
+
+    Car.touch(3, (300, 400), (300, 400))
+    advance(11)
+    Car.touch(4, (550, 590), (550, 590))
+    advance(11)
+    press(3, point)
+    advance(500)
+    delivered(3)
+
+    Car.touch(5, (300, 400), (300, 400))
+    advance(11)
+    Car.touch(5, (550, 590), (550, 590))
+    advance(11)
+    press(3, point)
+    advance(500)
+    check("reused finger cannot replay an unrelated tap", not Car.fingers and not Car.touches,
+          (Car.fingers, Car.touches))
+
+    press(3, point)
+    Car.touch(1, *[(300, 400)] * 4)
+    advance(2)
+    check("a matching down is forwarded immediately", Car.fingers == [1], Car.fingers)
+    advance(25)
+    press(3, (391 << 16) | 344)
+    advance(5)
+    Car.touch(2, (400, 400), (400, 400))
+    advance(500)
+    check("a press while the previous finger is named survives its release", Car.fingers == [1, 2] and
+          Car.touches == [(1, 290, 344)] * 3 + [(0, 290, 344), (1, 390, 344), (0, 390, 344)],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    Car.touch(8, (300, 400), (300, 400))
+    advance(22)
+    now += 65536
+    press(3, point)
+    advance(12)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(500)
+    delivered(6)
+
     Car.touch(2, (300, 400), (300, 400))
     advance(25)
     press(3, point)
