@@ -1,3 +1,4 @@
+    "autolaunch_late_grant",
 #!/usr/bin/env python3
 """Runs iPlayView.exe in an ARM Unicorn emulator against simulated Sensus, DiPO, OMX, GLES2, and DTD1 interfaces."""
 import os
@@ -1275,6 +1276,17 @@ def autolaunch_timeout():
     advance(5200)
     check("unanswered full-screen request times out cleanly without retries or DiPO writes",
           len(requests) == 1 and props.get("launching") == 0 and not Car.written and not Car.says, (requests, props))
+
+
+def autolaunch_late_grant():
+    autolaunch_timeout()
+    place(4)
+    advance(1000)
+    check("late layout grant leaves playback and DiPO sizing idle",
+          not props["requested"] and not Car.written and not Car.says, props)
+    press(2, 1)
+    check("explicit Open CarPlay can start after a late grant",
+          until(lambda: now_is("requested", "size") == (1, 2), 1500), props)
 
 
 def show():
