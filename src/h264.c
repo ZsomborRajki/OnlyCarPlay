@@ -86,7 +86,8 @@ int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
     if (at + 5 <= available) {
       p = buf + at;
     } else {
-      if (extra++ == MAX_EXTRA_HEADERS) return 0;
+      if (extra++ == MAX_EXTRA_HEADERS)
+        return !bad && f.sps == buf + 4 && h264_parse_sps(out, f.sps, f.sps_len);
       copy(header, from, at, sizeof header);
       p = header;
     }
@@ -95,7 +96,7 @@ int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
     at += 4;
     if (at + n <= available) {
       if (!collect_nal(&f, buf, at, at + n)) bad = 1;
-    } else if (p[4] & 0x80) {
+    } else if ((p[4] & 0x80) || (n == 1 && !p[4])) {
       bad = 1;
     }
     at += n;

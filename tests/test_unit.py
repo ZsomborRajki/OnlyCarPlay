@@ -50,6 +50,7 @@ STORIES = [
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
+    "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
     "guardlimit", "guardoverlimit", "guardtail", "guardtailwrap", "guardbadannex", "guardbadshort",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
@@ -260,6 +261,7 @@ class Cluster:
 
 
 class Decoder:
+    submitted_at = []
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
     use, open_ = "", 0
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
@@ -722,6 +724,8 @@ def on_call(_uc, at, _size, _):
         if not r:
             dec.free_out.append(b)
     elif n == "omx.empty":
+        if STORY == "guardspslimit":
+            dec.submitted_at.append(now)
         b = arg(1)
         assert dec.state == 3
         dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
@@ -1088,9 +1092,16 @@ class Car:
                 before_put = u32(c.DATA + 4)
                 if key and STORY in ("guardaud", "guardstock", "guardzero", "guardoversize", "guardedge"):
                     units.insert(0, b"\x09\xf0")
-                if key and STORY in ("guardlimit", "guardoverlimit"):
+                if key and STORY in ("guardnulshort", "guardnulsparse"):
                     units.insert(0, b"\x09\xf0")
+                    units[-1] = units[-1][:190 if STORY == "guardnulshort" else 300]
+                    units.append(b"\0")
+                if key and STORY in ("guardlimit", "guardoverlimit", "guardspslimit", "guardbadlimit"):
+                    if STORY in ("guardlimit", "guardoverlimit"):
+                        units.insert(0, b"\x09\xf0")
                     units.extend([b"\x0c\x80"] * (8 if STORY == "guardlimit" else 9))
+                    if STORY == "guardbadlimit":
+                        units[-2] = b"\0"
                 if key and STORY in ("guardzero", "guardoversize", "guardedge"):
                     filler = 252 - sum(4 + len(u) for u in units[:-1]) - 4
                     units.insert(-1, b"\x0c" + b"\xff" * (filler - 2) + b"\x80")
@@ -3482,6 +3493,28 @@ def guardaud():
 
 
 guardannex = guardedge = guardlimit = guardaud
+
+
+def guardspslimit():
+    guardaud()
+    delays = sorted(t - sent for t, sent in zip(Decoder.submitted_at, Car.sent_at))
+    check("SPS-first AVCC beyond the sparse header limit reaches OMX in the producer tick",
+          len(delays) > 25 and delays[len(delays) * 95 // 100] == 0, delays)
+
+
+def guardnulshort():
+    connected()
+    check("a one-byte zero AVCC unit preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardnulsparse = guardnulshort
+
+
+def guardbadlimit():
+    connected()
+    check("a malformed visible header blocks SPS-first bypass at the sparse header limit",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
 
 
 def guardoverlimit():
