@@ -55,7 +55,7 @@ static struct {
   BOOL (*ioctl)(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, void *);
 } gfx;
 
-static HANDLE dtd_handle;
+static HANDLE dtd_handle, worker_event;
 static gfx_obj ugm_obj[2] __attribute__((aligned(64)));
 static int ugm_ctor_done[2], ugm_opened[2];
 static void *pixmap[2];
@@ -554,11 +554,13 @@ static DWORD cluster_thread(void *unused)
     }
     const u8 *uv = 0;
     int w = 0, h = 0;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &seq);
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &seq, worker_event);
     if (y) {
       if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
       decoder_release_mirror();
       Sleep(CADENCE_MS);
+    } else if (worker_event) {
+      WaitForSingleObject(worker_event, 20);
     } else {
       Sleep(20);
     }
@@ -579,6 +581,7 @@ static DWORD cluster_thread(void *unused)
 static void ensure_worker(void)
 {
   if (worker_started) return;
+  if (!worker_event) worker_event = CreateEventW(0, 0, 0, 0);
   if (!sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) {
     dev_state = -1;
     return;
