@@ -488,6 +488,18 @@ Item {
         }
 
         Text {
+            objectName: "appVersion"
+            visible: !view.showing || view.modalOpen
+            anchors.right: parent.right
+            anchors.rightMargin: view.compact ? 28 : 36
+            anchors.top: parent.top
+            anchors.topMargin: 20
+            text: "v@APP_VERSION@"
+            font.pixelSize: view.compact ? 18 : 20
+            color: "#b8cbd4"
+        }
+
+        Text {
             objectName: "reconnect"
             visible: view.showing && !view.modalOpen && view.pictureHeight <= 480
             x: 36

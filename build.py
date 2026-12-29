@@ -80,7 +80,8 @@ def package():
     if PKG.exists():
         shutil.rmtree(PKG)
     (PKG / "qml").mkdir(parents=True)
-    shutil.copy(APP / "qml" / "main.qml", PKG / "qml")
+    qml = (APP / "qml" / "main.qml").read_bytes()
+    (PKG / "qml" / "main.qml").write_bytes(qml.replace(b"@APP_VERSION@", CONF["VersionName"].encode("ascii")))
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
