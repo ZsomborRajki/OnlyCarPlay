@@ -383,6 +383,7 @@ static void poll_direct_fences_locked(void)
   if (done) decoder_direct_gpu_done(direct_cache_gen, done);
   if (failed) {
     direct_release_failed = 1;
+    diag_fail_gl_draw();
     decoder_release_gl(0, -1);
   }
 }
@@ -667,9 +668,13 @@ static void draw_locked(void)
   if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing()) return;
   if (!decoder_take_gl(&fw, &fh, &image)) return;
   if (fw != w || fh != h) {
+    diag_skip_gl_size();
     decoder_release_gl(1, -1);
     return;
   }
+#if IPLAYVIEW_DIAG
+  u64 draw_enter_t = diag_now(), draw_submit_t = 0;
+#endif
 
   int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0;
   unsigned char prev_caps[5];
@@ -684,7 +689,7 @@ static void draw_locked(void)
     if (prev_caps[i]) glDisable(caps[i]);
   }
 
-  int gpu_slot = -1, fatal = 0;
+  int gpu_slot = -1, fatal = 0, drew = 0;
   if (!gl_ready) {
     if (drain_errors() < 0) goto release;
     int st = setup_pipeline();
@@ -716,7 +721,6 @@ static void draw_locked(void)
   if (!enabled) glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
 
-  int drew = 0;
   if (direct_order < 0) {
     if (direct_cur_gen != image.gen) {
       direct_cur_gen = image.gen;
@@ -726,6 +730,7 @@ static void draw_locked(void)
     if (gl_ready < 0) goto restore_attrib;
     if (res == -1) {
       if (++direct_looks >= PROBE_MAX_LOOKS) fatal = 1;
+      else diag_skip_gl_probe();
       goto restore_attrib;
     }
     if (res < 0) {
@@ -748,6 +753,9 @@ static void draw_locked(void)
   glBindTexture(GL_TEXTURE_2D, slot->tex);
   glViewport(x, vp[3] - y - h, w, h);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+#if IPLAYVIEW_DIAG
+  draw_submit_t = diag_now();
+#endif
   drew = 1;
 
   if (slot->sync) {
@@ -783,6 +791,7 @@ restore_attrib:
 
 release:
   if (gl_ready < 0 && !gl_view_state) {
+    diag_fail_gl_draw();
     if (direct_cache_count || __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) direct_release_failed = 1;
     decoder_release_gl(!direct_release_failed, -1);
     return;
@@ -791,7 +800,10 @@ release:
     if (release_direct_cache_gl()) gpu_slot = -2;
   }
   if (fatal || direct_release_failed) {
+    diag_fail_gl_draw();
     gl_ready = gl_view_state = -1;
+  } else if (gl_ready < 0) {
+    diag_fail_gl_draw();
   }
   decoder_release_gl(!direct_release_failed, direct_release_failed ? -1 : gpu_slot);
 
@@ -804,6 +816,11 @@ release:
   glBindBuffer(GL_ARRAY_BUFFER, (unsigned)prev_buf);
   glUseProgram((unsigned)prev_prog);
   glViewport(vp[0], vp[1], vp[2], vp[3]);
+#if IPLAYVIEW_DIAG
+  if (drew && !fatal && !direct_release_failed && gl_ready > 0) {
+    diag_on_gl_draw(image.arrive_t, image.dec_out_t, draw_enter_t, draw_submit_t, diag_now(), image.is_fresh);
+  }
+#endif
 }
 
 void gl_view_draw(void)
