@@ -9,6 +9,7 @@ enum {
   OMX_IDX_VIDEO_INIT = 0x01000004,
   OMX_IDX_PORT_DEF = 0x02000001,
   OMX_IDX_VIDEO_FMT = 0x06000001,
+  OMX_IDX_REORDER = 0x7F004000,
   OMX_IDX_STORE_UNIT = 0x7F005000,
   OMX_FLAG_EOF = 0x10,
   OMX_COLOR_NV12 = 0x15,
@@ -99,12 +100,17 @@ static struct {
   int (*set_log)(u32);
 } omx_lib;
 
-static int core_up, state_pending;
+static int core_up, omx_unsorted;
+static u32 state_pending;
+static int unsorted_input, raw_output;
+static volatile int decoder_sorted;
 static omx_comp *comp;
 static volatile u32 cur_state;
 static volatile int omx_errors;
 static u32 port_def[2][PORT_WORDS];
 static u32 base_port;
+static u32 output_stride, output_rows, output_payload;
+static u64 output_span;
 static omx_buf *in_all[MAX_BUFS], *out_all[MAX_BUFS];
 static omx_buf *in_free[MAX_BUFS], *out_ready[OUT_QUEUE];
 static omx_buf *deferred;
@@ -135,10 +141,30 @@ static int on_empty_done(omx_comp *h, void *app, omx_buf *b)
   return 0;
 }
 
+static void configure_output_layout(void)
+{
+  const u32 *p = port_def[1];
+  output_stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
+  output_rows = p[15] ? p[15] : p[13];
+  u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
+  u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
+  output_payload = w * h * 3u / 2u;
+  output_span = 0;
+  if (output_stride >= right && output_rows >= bottom)
+    output_span = ((u64)output_rows + bottom / 2u - 1u) * output_stride + right;
+}
+
+static int complete_picture(const omx_buf *b)
+{
+  return b && b->data && output_span && b->offset <= b->room && b->filled >= output_payload &&
+         b->filled >= output_span && b->filled <= b->room - b->offset;
+}
+
 static int on_fill_done(omx_comp *h, void *app, omx_buf *b)
 {
   (void)h; (void)app;
   sys_lock_enter(&dec_lock);
+  if (capture_on && !raw_output && complete_picture(b)) raw_output = 1;
   out_ready[out_put++ % OUT_QUEUE] = b;
   sys_lock_leave(&dec_lock);
   SetEvent(ev_filled);
@@ -155,7 +181,7 @@ static int set_omx_state(u32 target)
 {
   ResetEvent(ev_state);
   int err = comp->send_cmd(comp, OMX_CMD_STATE, target, 0);
-  if (!err) state_pending = 1;
+  if (!err) state_pending = target;
   return err;
 }
 
@@ -180,6 +206,7 @@ static int close_core(void)
 
 static int close_omx(void)
 {
+  omx_unsorted = 0;
   if (!comp) return close_core();
   sys_lock_enter(&dec_lock);
   capture_on = 0;
@@ -193,7 +220,7 @@ static int close_omx(void)
     if (!busy) break;
     if (GetTickCount() - t >= DECODER_COPY_STOP_MS) return 0;
   }
-  if (state_pending) return 0;
+  if (state_pending && !wait_omx_state(state_pending)) return 0;
   if (cur_state == OMX_RUN && (set_omx_state(OMX_IDLE) || !wait_omx_state(OMX_IDLE))) return 0;
   if (cur_state == OMX_IDLE && set_omx_state(OMX_LOADED)) return 0;
   if (cur_state != OMX_IDLE && cur_state != OMX_LOADED) return 0;
@@ -259,6 +286,14 @@ static int open_omx(int w, int h)
     store_unit[3] = 0;
     comp->set_param(comp, OMX_IDX_STORE_UNIT, store_unit);
   }
+  omx_unsorted = 0;
+  if (!__atomic_load_n(&decoder_sorted, __ATOMIC_ACQUIRE)) {
+    u32 reorder[4] = { 0x10, 0, base_port + 1, 0 };
+    if (!comp->get_param(comp, OMX_IDX_REORDER, reorder)) {
+      reorder[3] = 0;
+      if (!comp->set_param(comp, OMX_IDX_REORDER, reorder)) omx_unsorted = 1;
+    }
+  }
   for (u32 i = 0; i < 2; i++) {
     port_def[i][0] = 0x60;
     port_def[i][2] = base_port + i;
@@ -266,10 +301,15 @@ static int open_omx(int w, int h)
   }
   if (!port_def[0][4] || !port_def[1][4] || port_def[0][4] > MAX_BUFS || port_def[1][4] > MAX_BUFS) return 0;
   if (set_omx_state(OMX_IDLE)) return 0;
+  int allocation_failed = 0;
   for (u32 k = 0; k < 2; k++) {
     for (u32 i = 0; i < port_def[k][4]; i++) {
       omx_buf *b = 0;
-      if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) return 0;
+      if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) {
+        if (!omx_unsorted || allocation_failed || b) return 0;
+        allocation_failed = 1;
+        if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) return 0;
+      }
       (k ? out_all : in_all)[i] = b;
       if (!k) {
         sys_lock_enter(&dec_lock);
@@ -278,9 +318,10 @@ static int open_omx(int w, int h)
       }
     }
   }
-  if (!wait_omx_state(OMX_IDLE)) return 0;
+  if (allocation_failed || !wait_omx_state(OMX_IDLE)) return 0;
   if (set_omx_state(OMX_RUN) || !wait_omx_state(OMX_RUN)) return 0;
   sys_lock_enter(&dec_lock);
+  configure_output_layout();
   rejected_outputs = 0;
   capture_on = 1;
   sys_lock_leave(&dec_lock);
@@ -393,11 +434,13 @@ static DWORD decoder_thread(void *unused)
         q_out = q_in;
       }
       recovering = 0;
+      unsorted_input = raw_output = 0;
       gen_done = seen_gen;
       sys_lock_leave(&dec_lock);
     }
     while (running && seen_gen == gen_asked) {
       u32 idx, avail;
+      int accepted_unsorted = 0;
       sys_lock_enter(&dec_lock);
       int degraded = opened > 0 && rejected_outputs;
       int exhausted = degraded && rejected_outputs == port_def[1][4];
@@ -434,6 +477,12 @@ static DWORD decoder_thread(void *unused)
         active_spec = want_spec;
         sys_lock_leave(&dec_lock);
         opened = open_omx(active_spec.w, active_spec.h) ? 1 : -1;
+        if (opened < 0 && omx_unsorted) {
+          if (!close_omx()) goto fail;
+          if (!running || seen_gen != gen_asked) break;
+          __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
+          opened = open_omx(active_spec.w, active_spec.h) ? 1 : -1;
+        }
         if (opened < 0) {
           decoder_failed = 1;
           if (!close_omx()) goto fail;
@@ -444,6 +493,7 @@ static DWORD decoder_thread(void *unused)
         int fed = feed_omx(seen_gen, missing, missing_len, item->buf, item->len, missing_len ? insert_at : 0, item->ts);
         if (seen_gen != gen_asked) break;
         if (fed) {
+          accepted_unsorted = omx_unsorted;
           pending = 0;
           bad = 0;
         } else {
@@ -458,7 +508,10 @@ static DWORD decoder_thread(void *unused)
         }
       }
       sys_lock_enter(&dec_lock);
-      if (seen_gen == gen_asked) q_out++;
+      if (seen_gen == gen_asked) {
+        if (accepted_unsorted) unsorted_input = 1;
+        q_out++;
+      }
       sys_lock_leave(&dec_lock);
     }
   }
@@ -613,24 +666,19 @@ static int spare_output_locked(void)
 
 static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
 {
-  const u32 *p = port_def[1];
-  u32 stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
-  u32 rows = p[15] ? p[15] : p[13];
+  u32 stride = output_stride, rows = output_rows;
   u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
-  u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
-  if (stride < right || rows < bottom) return;
-  u64 span = ((u64)rows + bottom / 2u - 1u) * stride + right;
-  u32 payload = w * h * 3u / 2u;
+  u64 span = output_span;
+  if (!span) return;
   u32 start_gen = __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
   omx_buf **latest = 0;
   for (u32 i = 0; i < count; i++) {
     const omx_buf *out = batch[i];
     if (!out || !out->filled) continue;
     if (out != previous) omx_errors = 0;
-    if (!out->data || out->offset > out->room || out->filled < payload) continue;
-    u32 available = out->room - out->offset;
+    if (!complete_picture(out)) continue;
     if (out == previous && deferred_gen != start_gen) continue;
-    if (span <= out->filled && out->filled <= available && !is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
+    if (!is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
   }
   if (!latest) return;
   omx_buf *b = *latest;
@@ -804,6 +852,21 @@ int decoder_prepare(void)
   }
   decoder_failed = 0;
   return 1;
+}
+
+void decoder_watch_output(void)
+{
+  sys_lock_enter(&dec_lock);
+  unsorted_input = raw_output = 0;
+  sys_lock_leave(&dec_lock);
+}
+
+void decoder_fallback_if_stalled(void)
+{
+  sys_lock_enter(&dec_lock);
+  if (running && gen_done == gen_asked && unsorted_input && !raw_output)
+    __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
+  sys_lock_leave(&dec_lock);
 }
 
 static void retire_mirror_locked(void)

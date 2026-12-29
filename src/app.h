@@ -89,6 +89,8 @@ extern void (*volatile decoder_on_frame)(void);
 typedef struct { int decoder; u32 cover; } mirror_generation;
 
 int decoder_prepare(void);
+void decoder_watch_output(void);
+void decoder_fallback_if_stalled(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
 int decoder_room(void);
