@@ -31,6 +31,7 @@ STORIES = [
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
+    "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
@@ -228,6 +229,7 @@ guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
 activations = []
+touch_import_available = STORY != "missingtouch"
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
@@ -539,7 +541,9 @@ def on_call(_uc, at, _size, _):
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"):
             r = handle(dll)
     elif n == "GetProcAddressW":
-        r = stub(wstr(arg(1)))
+        symbol = wstr(arg(1))
+        if touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
+            r = stub(symbol)
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
         w32(arg(0) + 8, 2)
         w32(arg(0) + 32, Cluster.CARS[0], Cluster.CARS[1])
@@ -2194,6 +2198,20 @@ def decoderretry():
 
 
 pictureretry = eventretry = workretry = omxretry = decoderretry
+
+
+def missingtouch():
+    global touch_import_available
+    start(before=Car.connect)
+    place(4)
+    check("missing touch support stops launch before changing DiPO",
+          until(lambda: now_is("live", "requested") == (-7, 0), 1500) and
+          not Car.written and not Car.says and "at" not in drawn, props)
+    touch_import_available = True
+    press(2, 1)
+    check("retry starts playback once the import is available",
+          until(lambda: now_is("live", "pictureHeight") == (2, 480), 5000), props)
+    edge(748, 480)
 
 
 def touchread():

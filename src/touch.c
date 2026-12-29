@@ -7,6 +7,7 @@ typedef struct {
 static u32 press_seq;
 static const volatile int *g_ending;
 static const volatile u32 *g_live_since;
+static int (*notify_touch)(BYTE, const u32 *, u32);
 
 static u32 load_seq(void)
 {
@@ -16,13 +17,23 @@ static u32 load_seq(void)
 static int (*resolve_notify(void))(BYTE, const u32 *, u32)
 {
   static u32 ipi_buf[512];
-  HANDLE ipi = sys_load_dll("IPILib.dll");
+  static HANDLE ipi;
+  if (!ipi) ipi = sys_load_dll("IPILib.dll");
   void *(*get_inst)(void) = sys_sym(ipi, "?GetInstance@IPI_ExternalInterface@@KAPAV1@XZ");
   void (*ctor)(void *) = sys_sym(ipi, "??_FIPI_ExternalInterface@@QAAXXZ");
   int (*notify)(BYTE, const u32 *, u32) = sys_sym(ipi, "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z");
   if (!get_inst || !ctor || !notify) return 0;
   if (!get_inst()) ctor(ipi_buf);
   return get_inst() ? notify : 0;
+}
+
+int touch_prepare(void)
+{
+  if (__atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE)) return 1;
+  int (*notify)(BYTE, const u32 *, u32) = resolve_notify();
+  if (!notify) return 0;
+  __atomic_store_n(&notify_touch, notify, __ATOMIC_RELEASE);
+  return 1;
 }
 
 static u32 expand_time16(u32 t16, u32 now)
@@ -46,14 +57,13 @@ static int can_dispatch(void)
 static DWORD touch_worker(void *unused)
 {
   static touch_sample hist[64];
-  int (*notify)(BYTE, const u32 *, u32) = 0;
-  int waits = 0, looked_up = 0;
+  int waits = 0;
   u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0, overlay_gen = 0;
   (void)unused;
   sys_touch_stack(4);
   for (; !*g_ending; Sleep(carplay_live == CARPLAY_LIVE_ACTIVE ? 8 : 200)) {
     u32 hdr[4] = { 0 }, now = GetTickCount(), seq = load_seq();
-    if (carplay_is_showing() && !looked_up++) notify = resolve_notify();
+    int (*notify)(BYTE, const u32 *, u32) = __atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE);
     if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0 || !notify) {
       waits = 0;
       handled = seq;

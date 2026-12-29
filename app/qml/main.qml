@@ -54,6 +54,7 @@ Item {
         if (car === -1) return "Sensus CarPlay is unavailable."
         if (!car) return "Connecting to Sensus CarPlay..."
         if (launching && compact) return "Opening full screen..."
+        if (live === -7) return "CarPlay touch input is unavailable."
         if (live === -5) return "The last start was interrupted. Try again when parked."
         if (live === -4) return "The video decoder is unavailable."
         if (live === -3) return "No picture received. Check the USB cable."

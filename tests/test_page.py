@@ -230,6 +230,12 @@ for status in range(-5, 0):
     tap("action")
     did("retry sends start", (2, 1))
 
+tell(live=-7)
+check("missing touch support is visible and allows a retry",
+      "touch input is unavailable" in says() and label() == "Try again" and part("action").isEnabled())
+tap("action")
+did("touch error retry sends start", (2, 1))
+
 tell(live=-6, car=-1, canRestart=0)
 look("restore-failed-full")
 check("non-restartable restore failed advises switching apps and disables action",
