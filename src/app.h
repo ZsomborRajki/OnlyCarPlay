@@ -70,7 +70,7 @@ void carplay_set_overlay(int open);
 void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
-void carplay_touch_press(void);
+void carplay_touch_press(u32 point);
 int carplay_can_reset(void);
 int carplay_resetting(void);
 void carplay_reset(void);
@@ -82,44 +82,63 @@ enum {
 };
 
 extern volatile int decoder_failed;
-extern volatile unsigned decoder_frames;
+extern volatile unsigned decoder_frames, decoder_deferred;
+void decoder_request_frame(void);
+int decoder_frame_pending(void);
 extern void (*volatile decoder_on_frame)(void);
 
+typedef struct { int decoder; u32 cover; } mirror_generation;
+
 enum {
-  DECODER_CFG_SPS = 1,
-  DECODER_CFG_PPS = 2
+  DECODER_DIRECT_OFF = 0,
+  DECODER_DIRECT_PROBE = 1,
+  DECODER_DIRECT_ALL = 2,
+  DECODER_MAX_DIRECT = 32
 };
 
 int decoder_prepare(void);
-void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
-void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
-void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
+void decoder_set_direct_enabled(int on);
+typedef struct {
+  const u8 *data;
+  int stride, rows, mode;
+  u32 gen;
+} decoder_image;
+void decoder_release_gl(int mode);
+void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
+void decoder_watch_output(void);
+void decoder_fallback_if_stalled(void);
+int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
+void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
 int decoder_room(void);
-int decoder_frame_since(u32 since);
 void decoder_set_cover_ts(u32 ts);
+int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
-void decoder_release_mirror(void);
+const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *pitch, int *fresh, decoder_image *image);
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, int *uncached, u32 *seq, HANDLE wake);
+mirror_generation decoder_release_mirror(void);
+int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
+int decoder_end_mirror_flip(void);
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
+void gl_view_invalidate(void);
 void gl_view_draw(void);
+void gl_view_release_direct(void);
+void gl_view_shutdown(void);
 extern volatile int gl_view_state;
 
 void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
 
 void cluster_init(void);
+void cluster_wake(void);
 void cluster_emergency_restore(void);
 void cluster_set_enabled(int on);
 int cluster_status(void);
 int cluster_released(void);
-void cluster_set_mode(int mode);
-int cluster_get_mode(void);
-void cluster_set_trim(int trim);
-int cluster_get_trim(void);
-int cluster_shutdown(void);
+void cluster_settings_closed(void);
+int cluster_shutdown(u32 start);
+int cluster_await_save(u32 start);
 
 #ifdef __cplusplus
 }
