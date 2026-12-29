@@ -16,6 +16,7 @@ STORIES = [
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "touchorder",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -2833,6 +2834,66 @@ def backlog_inline_cfg_trim():
           idx1 >= 0 and idx2 > idx1 and dropped_mid and
           props["live"] == 2 and Car.says == [3] and Car.lost == 0,
           (idx1, idx2, dropped_mid, props["live"], Car.says, Car.lost))
+
+
+def touchorder():
+    global now
+    connected()
+    live()
+    advance(300)
+    point = (291 << 16) | 344
+
+    def delivered(finger):
+        check("only the new tap arrives once", Car.fingers == [finger] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for age, delay, command in ((200, 3, 1), (1000, 2, 1), (22, 3, point)):
+        Car.touch(9, (500, 300), (500, 300))
+        advance(age)
+        check("a system tap stays with the unit", not Car.fingers, Car.fingers)
+        press(3, command)
+        advance(delay)
+        Car.touch(7, (300, 400), (300, 400))
+        advance(600)
+        delivered(7)
+
+    Car.touch(2, (300, 400), (300, 400))
+    advance(25)
+    press(3, point)
+    advance(8)
+    delivered(2)
+    press(3, point)
+    advance(3)
+    Car.touch(2, (300, 400), (300, 400))
+    advance(30)
+    delivered(2)
+
+    now += 65536 - (int(now) & 0xffff) - 100
+    Car.touch(4, (300, 400), (300, 400))
+    advance(102)
+    press(3, point)
+    advance(3)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(50)
+    delivered(6)
+
+    now += 65536 - (int(now) & 0xffff) - 2
+    Car.touch(3, (300, 400), (300, 400))
+    advance(3)
+    press(3, point)
+    advance(40)
+    delivered(3)
+
+    press(3, point)
+    advance(3)
+    press(8, 1)
+    press(8, 0)
+    advance(11)
+    Car.touch(8, (300, 400), (300, 400))
+    advance(500)
+    check("closing Settings cancels the pending press", not Car.fingers and not Car.touches, Car.fingers)
 
 
 def swipes():

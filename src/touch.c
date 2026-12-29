@@ -4,6 +4,13 @@ typedef struct {
   u32 finger, time, down, x, y;
 } touch_sample;
 
+enum { PRESS_LEAD_MS = 32, PRESS_WAIT_MS = 400, PRESS_RETRY_MS = 4, PRESS_RADIUS = 24 };
+
+typedef struct {
+  u32 at, point, picture;
+} touch_press;
+
+static touch_press presses[2];
 static u32 press_seq;
 static u32 overlay_closed_at;
 static u32 overlay_closed_seq;
@@ -52,6 +59,21 @@ static int abs_diff(u32 a, u32 b)
   return d < 0 ? -d : d;
 }
 
+static int matches_press(u32 seq, const touch_sample *sample, u32 now, u32 picture)
+{
+  const touch_press *press = &presses[seq & 1];
+  u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
+  u32 point = __atomic_load_n(&press->point, __ATOMIC_RELAXED);
+  if (__atomic_load_n(&press->picture, __ATOMIC_RELAXED) != picture) return 0;
+  int delta = (int)(expand_time16(sample->time, now) - at);
+  if (delta < -PRESS_LEAD_MS || delta > PRESS_WAIT_MS) return 0;
+  if (point == 1) return 1;
+  u32 x = (point >> 16) - 1, y = point & 0xffff;
+  return x < (u32)carplay_w && y < (u32)carplay_h &&
+         abs_diff(sample->x, carplay_x + x) <= PRESS_RADIUS &&
+         abs_diff(sample->y, carplay_y + y) <= PRESS_RADIUS;
+}
+
 static int can_dispatch(void)
 {
   u32 st = 0;
@@ -60,7 +82,7 @@ static int can_dispatch(void)
 
 static void touch_wait(u32 handled)
 {
-  DWORD ms = carplay_live != CARPLAY_LIVE_ACTIVE ? 200u : (handled != load_seq() ? 4u : 16u);
+  DWORD ms = carplay_live != CARPLAY_LIVE_ACTIVE ? 200u : (handled != load_seq() ? PRESS_RETRY_MS : 16u);
   if (ev_touch) WaitForSingleObject(ev_touch, ms);
   else Sleep(ms);
 }
@@ -127,6 +149,7 @@ static DWORD touch_worker(void *unused)
          (int)(expand_time16(hist[from].time, now) - *g_live_since) < 0)) {
       from = -1;
     }
+    if (from >= 0 && pressed && !matches_press(seq, &hist[from], now, picture)) from = -1;
     int swipe = 0;
     if (from >= 0 && !pressed && now - last_sent > 100) {
       const touch_sample *f = &hist[from];
@@ -144,14 +167,14 @@ static DWORD touch_worker(void *unused)
       }
     }
     if (from < 0 || (!pressed && !swipe)) {
-      if (pressed && ++waits > 100) {
+      if (pressed && ++waits > PRESS_WAIT_MS / PRESS_RETRY_MS) {
         handled = seq;
         waits = 0;
       }
       continue;
     }
     int visible = can_dispatch() && picture == *g_live_since;
-    if (load_seq() != seq) continue;
+    if (load_seq() != seq || overlay_gen != __atomic_load_n(&overlay_closed_gen, __ATOMIC_ACQUIRE)) continue;
     before = expand_time16(hist[n - 1].time, now);
     last_sent = now;
     handled = seq;
@@ -170,10 +193,15 @@ int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_
   return sys_spawn_thread(touch_worker, 0, 0, 249);
 }
 
-void touch_on_press(void)
+void touch_on_press(u32 point)
 {
   if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0) return;
-  __atomic_add_fetch(&press_seq, 1, __ATOMIC_RELEASE);
+  u32 seq = load_seq() + 1;
+  touch_press *press = &presses[seq & 1];
+  __atomic_store_n(&press->at, GetTickCount(), __ATOMIC_RELAXED);
+  __atomic_store_n(&press->point, point, __ATOMIC_RELAXED);
+  __atomic_store_n(&press->picture, *g_live_since, __ATOMIC_RELAXED);
+  __atomic_store_n(&press_seq, seq, __ATOMIC_RELEASE);
   if (ev_touch) SetEvent(ev_touch);
 }
 
