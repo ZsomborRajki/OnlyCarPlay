@@ -547,9 +547,20 @@ static int submit_frame(mirror_generation generation, int w, int h)
   return 1;
 }
 
+void cluster_wake(void)
+{
+  if (worker_event) SetEvent(worker_event);
+}
+
+static void wait_cluster(u32 ms)
+{
+  if (worker_event) WaitForSingleObject(worker_event, ms);
+  else Sleep(ms);
+}
+
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0, seen_rev = 0;
+  u32 seq = 0, seen_rev = 0, deadline = GetTickCount();
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
@@ -557,7 +568,13 @@ static DWORD cluster_thread(void *unused)
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       seq = 0;
       seen_rev = cfg_rev;
-      Sleep(100);
+      wait_cluster(100);
+      deadline = GetTickCount();
+      continue;
+    }
+    u32 start = GetTickCount();
+    if ((int)(deadline - start) > 0) {
+      wait_cluster(deadline - start);
       continue;
     }
     if (seen_rev != cfg_rev) {
@@ -573,6 +590,7 @@ static DWORD cluster_thread(void *unused)
       if (stopping || !enabled || !carplay_is_showing()) continue;
       if (open_cluster()) {
         dev_state = 1;
+        deadline = GetTickCount();
       } else {
         set_try_marker(0);
         if (enabled && !stopping) {
@@ -585,19 +603,16 @@ static DWORD cluster_thread(void *unused)
     seq = next_seq;
     if (y) {
       int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
-      if (render) {
-        u32 elapsed = GetTickCount() - last_flip_at;
-        if (frame_count && elapsed < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - elapsed);
-        render_nv12(buf_virt[buf_idx], y, uv, w, h, direct_bgra[buf_idx]);
-      }
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, direct_bgra[buf_idx]);
       mirror_generation generation = decoder_release_mirror();
       if (stopping || !enabled) close_cluster();
       else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
-      Sleep(CADENCE_MS);
-    } else if (worker_event) {
-      WaitForSingleObject(worker_event, 20);
+      u32 end = GetTickCount();
+      deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
+      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
     } else {
-      Sleep(20);
+      wait_cluster(20);
+      deadline = GetTickCount();
     }
   }
   close_cluster();
@@ -639,6 +654,7 @@ void cluster_set_enabled(int on)
   if (stopping) return;
   if (!on) {
     enabled = 0;
+    cluster_wake();
     if (dev_state < 0 && !owning) dev_state = 0;
     save_config();
     return;
@@ -654,6 +670,7 @@ void cluster_set_enabled(int on)
   ensure_worker();
   if (dev_state >= 0) {
     enabled = 1;
+    cluster_wake();
     save_config();
   }
 }
@@ -671,6 +688,7 @@ void cluster_set_mode(int mode)
   if ((unsigned)mode < 4) {
     crop_mode = mode;
     cfg_rev++;
+    cluster_wake();
     save_config();
   }
 }
@@ -686,6 +704,7 @@ void cluster_set_trim(int trim)
   if (trim > 140) trim = 140;
   crop_trim = trim & ~1;
   cfg_rev++;
+  cluster_wake();
   save_config();
 }
 
@@ -700,6 +719,7 @@ int cluster_shutdown(void)
   stopping = 1;
   __sync_synchronize();
   if (!worker_started) return 1;
+  cluster_wake();
   for (u32 t = GetTickCount(); !worker_done && GetTickCount() - t < 4000; ) Sleep(20);
   if (!worker_done) {
     cluster_emergency_restore();
