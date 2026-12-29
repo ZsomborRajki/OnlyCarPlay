@@ -66,6 +66,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
+    "clusteridle", "clusterfallback",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
@@ -294,6 +295,8 @@ class Thread:
 def run(t, result=None):
     global current, stop
     work["wakes"] += 1
+    if t is Cluster.worker and t.waits_for:
+        Cluster.wakes += 1
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -528,6 +531,8 @@ class Cluster:
     kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8", "diag_cluster8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
+    wakes = 0
+    fail_event = STORY == "clusterfallback"
     dtd_opens, dtd_open_failures = 0, 0
     fail_second_pixmap = False
     restore_failures = 0
@@ -714,7 +719,9 @@ def on_call(_uc, at, _size, _):
     elif n == "Sleep":
         return pause("Sleep", now + max(1, arg(0)))
     elif n == "CreateEventW":
-        fail = False
+        fail = Cluster.fail_event and not arg(1) and not arg(3)
+        if fail:
+            Cluster.fail_event = False
         if not arg(3) and "DIPOQUEUEMEM" in files.values():
             Decoder.event_count += 1
             if Decoder.event_count in (1, 4):
@@ -1583,6 +1590,8 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
+            if STORY == "clusteridle":
+                renders.append(now)
             if drawn["bind"] in Direct.textures:
                 assert not Direct.ambiguous
                 if STORY in ("direct_rgba", "direct_ambiguous"):
@@ -2079,6 +2088,10 @@ def decode(d_):
             uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
             if STORY == "clusterstatic":
                 d_.deaf = True
+        if STORY in ("clusteridle", "clusterfallback"):
+            outputs.append(now)
+            uc.mem_write(out_va + 338 * p[14] + 54, bytes([17 + d_.made % 200]))
+            uc.mem_write(out_va + (p[15] + 169) * p[14] + 54, b"\x80\x80")
         if STORY == "direct_probe_stripe":
             pixels = p[14] * p[15]
             uc.mem_write(out_va, b"\x10" * pixels + b"\x80" * (pixels // 2))
@@ -5130,6 +5143,112 @@ def clustercadence():
           len(flips) == count and now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
     advance(100)
     check("stop releases the mirror buffers without another flip", len(flips) == count and not Cluster.reserved)
+
+
+def clusterfallback():
+    connected()
+    live()
+    advance(300)
+    Decoder.deaf = True
+    advance(150)
+    worker = Cluster.worker
+    advance(worker.wake - now)
+    check("missing event keeps the 20 ms fallback", worker.waits_for is None and worker.wake - now == 20)
+    count = len(Cluster.flips)
+    Decoder.deaf = False
+    advance(20)
+    check("polling still picks up the next frame", len(Cluster.flips) == count + 1)
+
+
+def clusteridle():
+    connected()
+    live()
+    advance(300)
+    flips = Cluster.flips
+
+    def gaps(times):
+        return [round(b - a, 2) for a, b in zip(times, times[1:])]
+
+    def motion(delay):
+        Cluster.delays = [delay] * 40
+        advance(250)
+        count, draws, wakes = len(flips), len(renders), Cluster.wakes
+        advance(2000)
+        Cluster.delays.clear()
+        intervals = gaps(flips[count:])
+        center = gaps(renders[draws:])
+        print("motion", delay, "wait returns", Cluster.wakes - wakes, "flips", len(flips) - count,
+              "intervals", Counter(intervals), "center draws", len(renders) - draws,
+              "center p95", sorted(center)[(95 * len(center) - 1) // 100] if center else None)
+        check("mirror skips missed deadlines and retains its budget",
+              len(intervals) >= (14 if delay else 29) and set(intervals) == {132 if delay else 66}, intervals)
+        check("center holds 60 fps throughout mirror work",
+              len(center) == 119 and min(center) >= 12 and max(center) <= 21, center)
+
+    motion(0)
+    motion(95)
+    advance(500)
+    check("motion recovers without catch-up after overload", gaps(flips[-5:]) == [66] * 4, flips[-5:])
+
+    first = []
+    for idle in (2000, 7, 21, 54, 91):
+        Decoder.deaf = True
+        advance(132)
+        count, wakes, made = len(flips), Cluster.wakes, Decoder.made
+        draws = len(renders)
+        advance(idle)
+        check("no stale flip or draw during idle", len(flips) == count and len(renders) == draws, flips[-2:])
+        if idle == 2000:
+            print("idle wait returns", Cluster.wakes - wakes)
+            if "--legacy-idle" in sys.argv:
+                check("fixed polling wakes every 20 ms", Cluster.wakes - wakes == 100)
+            else:
+                check("idle wakeups stay within one per mirror period", 30 <= Cluster.wakes - wakes <= 31)
+        Decoder.deaf = False
+        for _ in range(25):
+            advance(1)
+            if Decoder.made != made:
+                break
+        check("first output wakes the idle worker", Decoder.made == made + 1 and len(flips) == count + 1)
+        first.append(flips[-1] - outputs[-1])
+        gray = ((1 + made % 200) * 149 + 64) >> 7
+        check("first flip uses the new image",
+              u32(Cluster.buffers[Cluster.regs[0x1B6]]) == 0xFF000000 + gray * 0x010101)
+        advance(75)
+        check("normal cadence resumes immediately", gaps(flips[-2:]) == [66], flips[-2:])
+    print("first flip after output", first)
+    check("no polling delay after idle", all(0 <= lag < 1 for lag in first), first)
+    check("minimum spacing survives rapid transitions", min(gaps(flips)) >= 20, flips)
+    Decoder.deaf = True
+    advance(140)
+    Cluster.worker.wake += 4
+    advance(Cluster.worker.wake - now)
+    count = len(flips)
+    writes = len(Cluster.writes)
+
+    def delay_recheck(address):
+        if address == Car.blocked_read and not Car.failed_reads:
+            Car.on_read = None
+            check("owner recheck starts well before the idle timeout", Cluster.worker.wake - now > 15)
+            pause("owner recheck", now + 8)
+
+    Car.on_read = delay_recheck
+    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    advance(150)
+    check("a delayed successful owner recheck keeps the same mirror surfaces",
+          not Car.on_read and not Car.failed_reads and Cluster.active() and len(Cluster.writes) == writes
+          and len(flips) == count, Cluster.writes[writes:])
+    advance(Cluster.worker.wake - now)
+    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    Car.menu(0)
+    advance(50)
+    check("camera takeover crossed a failed owner read", not Car.failed_reads)
+    check("camera interrupts the idle wait", Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
+    advance(100)
+    check("camera releases both surfaces without another flip", Cluster.restored() and len(flips) == count)
+    Decoder.deaf = False
+    Car.menu(6)
+    check("new frames restore the mirror after takeover", until(Cluster.active, 5000) and len(flips) > count)
 
 
 def clusterfresh():
