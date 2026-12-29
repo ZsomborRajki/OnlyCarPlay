@@ -72,7 +72,7 @@ static struct { u8 *buf; u32 len, cap, ts; int kind; } queue[QUEUE_SLOTS];
 static volatile u32 q_in, q_out;
 
 static u8 *frame_buf[4];
-static u32 frame_cap;
+static u32 frame_cap[4];
 static u32 frame_ts[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
@@ -442,18 +442,25 @@ static u32 buf_timestamp(const omx_buf *b)
 
 static int pick_free_slot(u32 need)
 {
-  if (frame_cap < need) {
-    sys_lock_enter(&dec_lock);
-    slot_newest = -1;
-    slot_gl = -1;
-    for (int i = 0; i < 4; i++) frame_buf[i] = ihu_alloc(need);
-    frame_cap = (frame_buf[0] && frame_buf[1] && frame_buf[2] && frame_buf[3]) ? need : 0;
-    sys_lock_leave(&dec_lock);
-    if (!frame_cap) return -1;
-  }
   int slot;
   sys_lock_enter(&dec_lock);
   for (slot = 0; slot == slot_newest || slot == slot_gl || slot == slot_mirror; slot++) ;
+  if (frame_cap[slot] < need) {
+    u8 *replacement = ihu_alloc(need);
+    if (!replacement) {
+      sys_lock_leave(&dec_lock);
+      return -1;
+    }
+    ihu_free(frame_buf[slot]);
+    frame_buf[slot] = replacement;
+    frame_cap[slot] = need;
+  }
+  for (int i = 0; i < 4; i++) {
+    if (i == slot_newest || i == slot_gl || i == slot_mirror || !frame_buf[i] || frame_cap[i] >= need) continue;
+    ihu_free(frame_buf[i]);
+    frame_buf[i] = 0;
+    frame_cap[i] = 0;
+  }
   sys_lock_leave(&dec_lock);
   return slot;
 }
