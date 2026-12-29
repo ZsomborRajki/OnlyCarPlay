@@ -47,6 +47,8 @@ STORIES = [
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
+    "settingsframes",
+    "settingsminimum",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
@@ -264,6 +266,7 @@ class Decoder:
     copy_delay, copying, transition_delay = 0, None, 0
     refill = None
     burst, notifications = [], 0
+    copied = 0
 
     @classmethod
     def fail_once(cls, resource):
@@ -338,6 +341,8 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
+        if STORY == "settingsframes" and count == 748:
+            Decoder.copied += count
         if Decoder.copy_delay and count == 748:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -668,6 +673,8 @@ def on_call(_uc, at, _size, _):
         dec.free_out = []
         dec.buffers = {0: [], 1: []}
         dec.ports = {0: [0x60, 0, 0, 0, 4, 2, 0x80000] + [0] * 17, 1: [0x60, 0, 1, 1, 6, 4, 1 << 20] + [0] * 17}
+        if STORY == "settingsminimum":
+            dec.ports[1][5] = dec.ports[1][4]
         for off, f in ((0x14, "omx.command"), (0x18, "omx.get"), (0x1C, "omx.set"), (0x38, "omx.allocate"), (0x3C, "omx.free"), (0x40, "omx.empty"), (0x44, "omx.fill")):
             w32(c + off, stub(f))
         w32(arg(0), c)
@@ -802,6 +809,8 @@ def on_call(_uc, at, _size, _):
         if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
+        if STORY == "settingsframes" and arg(6) == 0x1909:
+            drawn["sample"] = uc.mem_read(arg(8), 1)[0]
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
@@ -3293,6 +3302,71 @@ def settings_modal():
     Car.menu(0)
     advance(400)
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
+
+
+def settingsframes():
+    connected()
+    live()
+    advance(1300)
+    press(8, 1)
+    advance(100)
+    size = 748 * 856 * 3 // 2
+    signals, copied, flips = Decoder.notifications, Decoder.copied, len(Cluster.writes)
+    advance(1000)
+    shown = len(Cluster.writes) - flips
+    check("Settings copies only for the driver display without queuing center updates",
+          14 <= shown <= 16 and (shown - 1) * size <= Decoder.copied - copied <= (shown + 1) * size
+          and Decoder.notifications == signals, (shown, Decoder.copied - copied, Decoder.notifications - signals))
+    press(4, 0)
+    advance(150)
+    copied, made = Decoder.copied, Decoder.made
+    advance(3400)
+    check("hidden decode stays healthy without copies, GUI wakeups or a reconnect",
+          Decoder.made - made >= 200 and Decoder.copied == copied and Decoder.notifications == signals
+          and len(Decoder.free_out) == 5 and Car.says == [3] and props["live"] == 2,
+          (Decoder.made - made, Decoder.copied - copied, Decoder.notifications - signals, Car.says))
+    Decoder.burst = [193]
+    advance(25)
+    check("one final picture is pending", Decoder.deaf and len(Decoder.free_out) == 5)
+    press(8, 0)
+    advance(2)
+    check("closing between frames immediately uploads the final still and returns the output",
+          drawn.get("sample") == 193 and len(Decoder.free_out) == 6 and Decoder.copied == copied + size, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    Decoder.burst = [165]
+    signals = Decoder.notifications
+    advance(150)
+    check("an idle stream gives the last output back without a center wakeup",
+          len(Decoder.free_out) == 6 and Decoder.copied == copied + 2 * size
+          and drawn.get("sample") == 193 and Decoder.notifications == signals)
+    press(8, 0)
+    advance(2)
+    check("a parked frame remains available on close", drawn.get("sample") == 165, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    advance(50)
+    check("resize starts with a pending output", len(Decoder.free_out) == 5)
+    units = settings(748, 480) + [b"\x25" + bytes(200)]
+    Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    advance(350)
+    check("the new size activates under Settings and owns its own pending output",
+          Decoder.freed == 1 and now_is("live", "pictureHeight", "settingsOpen") == (2, 480, 1)
+          and len(Decoder.free_out) == 5, (props, Decoder.freed, len(Decoder.free_out)))
+    press(2, 0)
+    advance(600)
+    check("stop reclaims the pending output with its pool", Decoder.freed == 2 and not Decoder.buffers[1])
+
+
+def settingsminimum():
+    connected()
+    live()
+    press(4, 0)
+    press(8, 1)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(400)
+    check("Settings returns all outputs when the component has no spare capacity",
+          Decoder.made - made >= 22 and Decoder.notifications == signals and len(Decoder.free_out) == 6)
 
 
 def lateuiimport():

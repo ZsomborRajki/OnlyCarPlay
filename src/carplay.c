@@ -38,6 +38,7 @@ void carplay_set_overlay(int open)
   int next = open ? 1 : 0;
   if (carplay_overlay && !next) touch_on_overlay_closed();
   __atomic_store_n(&carplay_overlay, next, __ATOMIC_RELEASE);
+  if (!next) decoder_request_frame();
 }
 void carplay_touch_press(void) { touch_on_press(); }
 
@@ -208,6 +209,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
+  u32 deferred = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -445,6 +447,13 @@ static DWORD carplay_worker(void *unused)
       cam_state = CAM_NONE;
       carplay_live = CARPLAY_LIVE_ACTIVE;
       if (now - since > 5000) tries = 0;
+    }
+    if (deferred != decoder_deferred) {
+      deferred = decoder_deferred;
+      if (carplay_overlay && carplay_is_showing() && !ring_needs_sps()) {
+        decoded_at = now;
+        given = ring_frames_in();
+      }
     }
     if (decoder_failed) {
       wanted = 0;
