@@ -100,6 +100,7 @@ void decoder_stop(void);
 int decoder_stopped(void);
 const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
 const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
+int decoder_mirror_current(void);
 void decoder_release_mirror(void);
 
 int gl_view_init(void);

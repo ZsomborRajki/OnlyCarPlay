@@ -471,21 +471,12 @@ static int fail_cluster(void)
 static int push_frame(const u8 *y, const u8 *uv, int w, int h)
 {
   u32 a = 0, b = 0, order = 0, t = GetTickCount();
-  if (held || dev_state < 0) return 0;
+  if (held || dev_state <= 0) return 0;
   if (stopping || !enabled) {
     close_cluster();
     return 0;
   }
   if (w < DISP_W || h < DISP_H) return 0;
-  if (!dev_state) {
-    if (!open_cluster()) {
-      set_try_marker(0);
-      if (enabled && !stopping) dev_state = -1;
-      return 0;
-    }
-    dev_state = 1;
-    t = GetTickCount();
-  }
   if (frame_count && t - last_flip_at < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - (t - last_flip_at));
   render_nv12(buf_virt[buf_idx], y, uv, w, h);
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
@@ -499,7 +490,8 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
   writing_regs = 1;
   __sync_synchronize();
-  if (stopping || !enabled || !carplay_is_showing()) {
+  if (stopping || !enabled || !carplay_is_showing() ||
+      w != carplay_w || h != carplay_h || !decoder_mirror_current()) {
     writing_regs = 0;
     close_cluster();
     return 0;
@@ -539,7 +531,23 @@ static DWORD cluster_thread(void *unused)
     }
     const u8 *uv = 0;
     int w = 0, h = 0;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &seq);
+    u32 next_seq = seq;
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &next_seq);
+    if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
+      decoder_release_mirror();
+      if (stopping || !enabled || !carplay_is_showing()) continue;
+      if (open_cluster()) {
+        dev_state = 1;
+      } else {
+        set_try_marker(0);
+        if (enabled && !stopping) {
+          dev_state = -1;
+          enabled = 0;
+        }
+      }
+      continue;
+    }
+    seq = next_seq;
     if (y) {
       if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
       decoder_release_mirror();

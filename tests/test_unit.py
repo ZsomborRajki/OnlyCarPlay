@@ -40,6 +40,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
+    "clusterfresh", "clusterstatic", "clusterresize",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
@@ -1157,6 +1158,11 @@ def decode(d_):
         if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
+        if STORY in ("clusterfresh", "clusterstatic", "clusterresize"):
+            pixels = p[14] * p[15]
+            uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
+            if STORY == "clusterstatic":
+                d_.deaf = True
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
         w32(out + 0x40, 0x10)
         d_.made += 1
@@ -2616,6 +2622,33 @@ def clusterheld():
     advance(1500)
     check("Home cleanly closes driver display mirror",
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved)
+
+
+def clusterfresh():
+    Cluster.kind = 0
+    connected()
+    live()
+    check("detection starts before the first flip", until(lambda: bool(cluster_kind_reads), 1000))
+    if STORY == "clusterresize":
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        check("the new picture is active during detection",
+              until(lambda: now_is("live", "pictureHeight") == (2, 480), 1000), props)
+    advance(1800)
+    Decoder.deaf = True
+    advance(100)
+    check("no flip before positive detection", not Cluster.opened_dtd and not Cluster.writes)
+    check("the expected frames reached the decoder",
+          Decoder.made == 1 if STORY == "clusterstatic" else Decoder.made > 90, Decoder.made)
+    Cluster.kind = 2
+    check("an additional frame is unnecessary after detection", until(lambda: bool(Cluster.writes), 500))
+    pixel = u32(Cluster.buffers[Cluster.writes[0][0]])
+    gray = (Decoder.made * 149 + 64) >> 7
+    check("the first flip shows the latest decoded image",
+          pixel == 0xFF000000 + gray * 0x010101, (hex(pixel), gray, Decoder.made))
+
+
+clusterstatic = clusterresize = clusterfresh
 
 
 def clustercamerastart():

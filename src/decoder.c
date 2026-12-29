@@ -75,6 +75,7 @@ static volatile u32 q_in, q_out;
 static u8 *frame_buf[4];
 static u32 frame_cap[4];
 static u32 frame_ts[4];
+static int frame_gen[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
 static int gl_fresh, capture_on, copying;
@@ -549,6 +550,7 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   slot_newest = slot;
   gl_fresh = 1;
   frame_ts[slot] = ts;
+  frame_gen[slot] = gen_done;
   sys_lock_leave(&dec_lock);
   decoder_frames++;
   if (decoder_on_frame) decoder_on_frame();
@@ -857,7 +859,7 @@ const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
   const u8 *y = 0;
   if (!threads_ready) return 0;
   sys_lock_enter(&dec_lock);
-  if (slot_newest >= 0 && decoder_frames != *seq) {
+  if (running && slot_newest >= 0 && frame_gen[slot_newest] == gen_asked && decoder_frames != *seq) {
     slot_mirror = slot_newest;
     y = frame_buf[slot_mirror];
     *w = frame_w;
@@ -867,6 +869,11 @@ const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
   }
   sys_lock_leave(&dec_lock);
   return y;
+}
+
+int decoder_mirror_current(void)
+{
+  return slot_mirror >= 0 && running && frame_gen[slot_mirror] == gen_asked;
 }
 
 void decoder_release_mirror(void)
