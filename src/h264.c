@@ -51,7 +51,10 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
   for (;;) {
     int code = at + 3 <= len && !buf[at] && !buf[at + 1] && buf[at + 2] == 1;
     if (code || at >= len) {
-      if (!code && !complete) break;
+      if (!code && !complete) {
+        if (open && from < len && (buf[from] & 0x80)) bad = 1;
+        break;
+      }
       if (open && !collect_nal(out, buf, from, at < len ? at : len)) bad = 1;
       if (!code) break;
       open = 1;
@@ -69,34 +72,35 @@ void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
   parse_annexb(out, buf, len, 1);
 }
 
-enum avcc_layout { AVCC_INVALID, AVCC_PARTIAL, AVCC_EXACT };
-
-static enum avcc_layout probe_avcc(h264_frame *f, const u8 *buf, u32 available, u32 len)
+int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
 {
-  u32 at = 0;
-  f->valid = 1;
+  enum { MAX_EXTRA_HEADERS = 8 };
+  u8 buf[256], header[5];
+  u32 available = len < sizeof buf ? len : sizeof buf;
+  copy(buf, from, 0, available);
+  h264_frame f = {0};
+  u32 at = 0, extra = 0;
+  int bad = 0;
   while (len - at > 4) {
-    if (at + 4 > available) return AVCC_PARTIAL;
-    u32 n = read_be32(buf + at);
+    const u8 *p;
+    if (at + 5 <= available) {
+      p = buf + at;
+    } else {
+      if (extra++ == MAX_EXTRA_HEADERS) return 0;
+      copy(header, from, at, sizeof header);
+      p = header;
+    }
+    u32 n = read_be32(p);
+    if (!n || n > len - at - 4) break;
     at += 4;
-    if (!n || n > len - at) return AVCC_INVALID;
-    if (n <= available - at) {
-      if (!collect_nal(f, buf, at, at + n)) f->valid = 0;
-    } else if (at < available && (buf[at] & 0x80)) {
-      f->valid = 0;
+    if (at + n <= available) {
+      if (!collect_nal(&f, buf, at, at + n)) bad = 1;
+    } else if (p[4] & 0x80) {
+      bad = 1;
     }
     at += n;
   }
-  return at == len ? AVCC_EXACT : AVCC_INVALID;
-}
-
-int h264_probe_sps(h264_sps *out, const u8 *buf, u32 available, u32 len)
-{
-  h264_frame f = {0};
-  if (available > len) return 0;
-  enum avcc_layout layout = probe_avcc(&f, buf, available, len);
-  if (layout != AVCC_INVALID && f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len)) return 1;
-  if (layout == AVCC_EXACT) return 0;
+  if (at == len) return !bad && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
   parse_annexb(&f, buf, available, available == len);
   return f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
 }

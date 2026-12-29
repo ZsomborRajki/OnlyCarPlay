@@ -48,6 +48,7 @@ STORIES = [
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
+    "guardlimit", "guardoverlimit", "guardtail", "guardtailwrap", "guardbadannex", "guardbadshort",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
 ]
@@ -1018,14 +1019,22 @@ class Car:
                 before_put = u32(c.DATA + 4)
                 if key and STORY in ("guardaud", "guardstock", "guardzero", "guardoversize", "guardedge"):
                     units.insert(0, b"\x09\xf0")
+                if key and STORY in ("guardlimit", "guardoverlimit"):
+                    units.insert(0, b"\x09\xf0")
+                    units.extend([b"\x0c\x80"] * (8 if STORY == "guardlimit" else 9))
                 if key and STORY in ("guardzero", "guardoversize", "guardedge"):
                     filler = 252 - sum(4 + len(u) for u in units[:-1]) - 4
                     units.insert(-1, b"\x0c" + b"\xff" * (filler - 2) + b"\x80")
-                if key and STORY in ("guard362", "guard363", "guard364", "guard368"):
+                if key and STORY in ("guard362", "guard363", "guard364", "guard368", "guardtail", "guardtailwrap"):
+                    tail = b"\0\0\0\1\x0a" if STORY in ("guardtail", "guardtailwrap") else b""
+                    size = 363 if tail else int(STORY[-3:])
                     units[0] = b"\x67" + units[0][1:]
-                    units[-1] = units[-1][:int(STORY[-3:]) - 9 - sum(map(len, units[:-1]))]
-                    payload = b"".join(b"\0\0\1" + u for u in units)
-                elif STORY == "guardannex":
+                    units[-1] = units[-1][:size - 9 - sum(map(len, units[:-1]))]
+                    payload = b"".join(b"\0\0\1" + u for u in units) + tail
+                elif STORY in ("guardannex", "guardbadannex", "guardbadshort"):
+                    if key and STORY != "guardannex":
+                        size = 190 if STORY == "guardbadshort" else 300
+                        units[-1] = b"\xa5" + units[-1][1:size]
                     payload = b"".join(b"\0\0\0\1" + u for u in units)
                 else:
                     payload = b"".join(struct.pack(">I", len(u)) + u for u in units)
@@ -3128,7 +3137,13 @@ def guardaud():
           (Car.played, Car.lost, n))
 
 
-guardannex = guardedge = guardaud
+guardannex = guardedge = guardlimit = guardaud
+
+
+def guardoverlimit():
+    connected()
+    check("unresolved framing beyond the sparse header limit preserves native playback",
+          until(lambda: Car.played > 25, 3000), Car.played)
 
 
 def guard362():
@@ -3154,8 +3169,22 @@ guardoversize = guardzero
 
 def guard363():
     connected()
+    if STORY == "guardtailwrap":
+        w32(Car.DATA + 4, Car.RING - 380, Car.RING - 380)
     check("exact AVCC framing without an AVCC SPS preserves native playback",
           until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardtail = guardtailwrap = guard363
+
+
+def guardbadannex():
+    connected()
+    check("a forbidden Annex B IDR header preserves the native reader",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardbadshort = guardbadannex
 
 
 def guardstock():
