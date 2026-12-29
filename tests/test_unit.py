@@ -20,6 +20,7 @@ STORIES = [
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
+    "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -2100,9 +2101,66 @@ def cancelrace():
     w32(Car.QUEUE + 16, 0)
     Car.locked = False
     advance(1500)
+    check("cancel before acknowledgement leaves no phone request", not Car.says and not Car.asked_phone and not Car.stream)
     check("cancel during take() exits cleanly with no error", now_is("car", "live", "requested") == (2, 0, 0)
           and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
     live()
+
+
+def pendingcancel():
+    if STORY == "pendingtimeout":
+        Car.phone_sends = False
+    connected()
+    advance(400)
+    check("DiPO has asked the phone but the stream has not started",
+          len(Car.asked_phone) == 1 and not Car.stream and Car.get(0xC2ADC) == 6)
+    if STORY == "pendingexit":
+        host_quit()
+    elif STORY == "pendinghome":
+        place(3)
+    else:
+        press(2, 0)
+    advance(100)
+    check("cleanup stays pending until the phone responds",
+          gui in threads if exiting else Car.says == [3] and picture_size() == Car.OURS, (props, exit_state))
+    takeover = {"pendingfactory": 3, "pendingcamera": 0, "pendingcall": 1}.get(STORY)
+    if takeover is not None:
+        Car.said(takeover)
+    elif STORY == "pendinginput":
+        Car.put(0xD03AC, Car.INPUT + 0x100)
+    advance(2000)
+    if STORY == "pendingfactory":
+        check("the factory page keeps its claim", Car.says == [3] and Car.get(0xC2ADC) == 3
+              and Car.stream and props["live"] == 0, (props, Car.says))
+        return
+    if STORY == "pendingtimeout":
+        check("a missing grant releases the screen and reports uncertain recovery",
+              Car.says == [3, 6] and Car.get(Car.SCREEN + 0x1C) == 0
+              and now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
+        return
+    if STORY in ("pendingcamera", "pendingcall", "pendinginput"):
+        check("cleanup cannot release a changed claim", Car.says == [3] and props["live"] == -6
+              and Car.get(0xC2ADC) == (6 if takeover is None else takeover), (props, Car.says))
+        return
+    check("the late start is stopped before handing back the display",
+          Car.says == [3, 6] and not Car.asked_menu and not Car.stream and Car.player == "none"
+          and Car.get(Car.SCREEN + 0x1C) == 0 and picture_size() == Car.UNIT and told() == Car.UNIT[:4],
+          (Car.says, Car.asked_menu, Car.player, props))
+    if exiting:
+        check("exit waits for a verified stop", exit_state.get("rc") == 0 and not exit_state["stream"]
+              and exit_state["owner"] == 0, exit_state)
+        return
+    check("cleanup finished cleanly", now_is("live", "requested", "stopping") == (0, 0, 0), props)
+    if STORY == "pendinghome":
+        place(4)
+    live()
+    press(2, 0)
+    advance(350)
+    check("established playback stops promptly", not Car.stream and Car.player == "none"
+          and now_is("live", "requested", "stopping") == (0, 0, 0), props)
+
+
+pendinghome = pendingexit = pendingfactory = pendingcamera = pendingcall = pendinginput = pendingtimeout = pendingcancel
 
 
 def unplugthread():

@@ -457,7 +457,7 @@ static DWORD carplay_worker(void *unused)
     }
     int retry_stream = ring_was_lost() ||
                        (decoded_at != since && !dipo_st.stream && dipo_st.owner == OWNER_PHONE) ||
-                       (decoded_at == since && now - since > 12000) ||
+                       (decoded_at == since && now - since > PHONE_START_MS) ||
                        (ring_frames_in() - given > 20 && now - decoded_at > 3000);
     if (retry_stream) {
       if (!dipo_release_display()) {
