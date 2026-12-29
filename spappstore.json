@@ -6,17 +6,27 @@
     {
       "id": "0x000000E5",
       "name": "iPlayView",
-      "version": "1.0.6",
-      "versionCode": 7,
+      "version": "1.1.0",
+      "versionCode": 8,
       "summary": "Zero-click full-screen Apple CarPlay and 12.3-inch driver display mirror for Sensus IHU 3.2.",
       "author": "ZsomborRajki",
       "ihu": [
         "3.2"
       ],
-      "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.6/iPlayView_v1.0.6.vbf",
-      "size": 90721,
-      "sha256": "7458d988010925de5ec32b259da666203b133e98e1007ba4e981ebcd2817abf5",
+      "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.1.0/iPlayView_v1.1.0.vbf",
+      "size": 112399,
+      "sha256": "6240574f20a3bde18327e18bdb6994acfe3516251301c003987cda6a46679642",
       "versions": [
+        {
+          "version": "1.0.6",
+          "versionCode": 7,
+          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.6/iPlayView_v1.0.6.vbf",
+          "size": 90721,
+          "sha256": "7458d988010925de5ec32b259da666203b133e98e1007ba4e981ebcd2817abf5",
+          "ihu": [
+            "3.2"
+          ]
+        },
         {
           "version": "1.0.5",
           "versionCode": 6,
