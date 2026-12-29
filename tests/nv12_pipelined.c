@@ -1,10 +1,5 @@
 #include "../src/app.h"
 
-/* Experimental alternative for matched timing runs only.
-   Bias UV with XOR to use signed 8-bit multiplies. Blue needs 129 * U,
-   computed as (U << 7) + U. Only blue can overflow signed 16 bits:
-   Y scales to at most 17805, red adds at most 12954 and green 9856. */
-
 #define NV12_LOAD_CONSTS \
   "vmov.i8  d0, #149\n" \
   "vmov.i8  d1, #102\n" \
@@ -100,9 +95,6 @@
   "vst4.8   {d16, d18, d20, d22}, [%[dst1]" DST_ALIGN "]!\n" \
   "vst4.8   {d17, d19, d21, d23}, [%[dst1]" DST_ALIGN "]!\n"
 
-/* Start with one 16-pixel block ready. Process two at a time while
-   there is a third to preload. For even block counts overlap one more
-   pair, then drain the last block without reading past the row. */
 #define NV12_PIPELINED(DST_ALIGN) \
   __asm__ volatile( \
     NV12_LOAD_CONSTS \

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Compare the shipping and experimental Thumb-2 NEON loops in Unicorn."""
 import argparse
 import random
 import statistics
@@ -26,8 +25,6 @@ WIDTH, HEIGHT = 640, 480
 DATA, SP, RETURN = 0x20000000, 0x30010000, 0x40000000
 DST, Y, UV = DATA, DATA + 0x200000, DATA + 0x300000
 SOURCES = (ROOT / "src/nv12.c", ROOT / "tests/nv12_pipelined.c")
-# Zero pitch repeats the same three aligned scratch rows as render_nv12.
-# Nonzero pitches walk synthetic NV12 planes directly from the crop origin.
 CASES = (
     ("staged 748", 0, 2, 0),
     ("staged 640", 0, 0, 0),
@@ -118,7 +115,6 @@ def profile_pair(out, src, dst):
 
     def instruction(uc, addr, size, _):
         counts["instructions"] += 1
-        # Thumb-2 Advanced SIMD data processing encodings begin with EF or FF.
         if size == 4 and uc.mem_read(addr + 1, 1)[0] in (0xEF, 0xFF):
             counts["vector arithmetic/permutes/constants"] += 1
 
@@ -243,7 +239,7 @@ def benchmark(builds):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Compare the shipping and experimental Thumb-2 NEON loops in Unicorn.")
     parser.add_argument("--bench", action="store_true", help="compare host timings under ARM emulation")
     parser.add_argument("--exhaustive", action="store_true", help="compare all YUV triplets")
     args = parser.parse_args()

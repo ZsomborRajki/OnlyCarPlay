@@ -1,7 +1,5 @@
 #include "../src/app.h"
 
-/* Run a whole frame in one emulator call. Pitch zero models render_nv12
-   reusing the same staged input and output buffers, excluding copies. */
 void convert_frame(u32 *dst, const u8 *y0, const u8 *y1, const u8 *uv, int pitch)
 {
   for (int r = 0; r < 480; r += 2) {
