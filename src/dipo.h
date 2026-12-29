@@ -65,6 +65,10 @@ int dipo_claim_display(int (*allow)(void));
 int dipo_display_released(void);
 int dipo_release_display(void);
 
+void ring_init(void);
+void ring_wake(void);
+void ring_wait(DWORD ms);
+int ring_fast_idle(void);
 int ring_open(void);
 int ring_is_open(void);
 void ring_on_poll(int active, u32 stream);

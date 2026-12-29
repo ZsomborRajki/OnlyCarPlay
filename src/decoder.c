@@ -392,40 +392,63 @@ fail:
   return 1;
 }
 
-static void copy_row_fast(u8 *dst, const u8 *src, u32 n)
+static void copy_plane_fast(u8 *dst, const u8 *src, u32 w, u32 h, u32 stride)
 {
-  u32 blocks = n / 64u;
-  if (blocks) {
-    __asm__ volatile(
-      "1: pld [%1, #128]\n"
-      "   vldmia %1!, {d0-d7}\n"
-      "   vstmia %0!, {d0-d7}\n"
-      "   subs %2, %2, #1\n"
-      "   bne 1b"
-      : "+r"(dst), "+r"(src), "+r"(blocks)
-      :
-      : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "cc", "memory");
+  if (w == stride) {
+    w *= h;
+    h = 1;
   }
-  u32 rem = n & 63u;
-  if (rem >= 32) {
-    __asm__ volatile("vldmia %1!, {d0-d3}\n vstmia %0!, {d0-d3}"
-                     : "+r"(dst), "+r"(src) : : "d0", "d1", "d2", "d3", "memory");
-    rem -= 32;
-  }
-  if (rem >= 16) {
-    __asm__ volatile("vldmia %1!, {d0-d1}\n vstmia %0!, {d0-d1}"
-                     : "+r"(dst), "+r"(src) : : "d0", "d1", "memory");
-    rem -= 16;
-  }
-  if (!(((u32)(size_t)dst | (u32)(size_t)src) & 3u)) {
+  for (u32 r = 0; r < h; r++) {
+    u8 *d = dst;
+    const u8 *s = src;
+    u32 blocks128 = w >> 7;
+    if (blocks128) {
+      __asm__ volatile(
+        "1: pld [%1, #256]\n"
+        "   pld [%1, #320]\n"
+        "   vldmia %1!, {d0-d7}\n"
+        "   vldmia %1!, {d8-d15}\n"
+        "   vstmia %0!, {d0-d7}\n"
+        "   vstmia %0!, {d8-d15}\n"
+        "   subs %2, %2, #1\n"
+        "   bne 1b"
+        : "+r"(d), "+r"(s), "+r"(blocks128)
+        :
+        : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
+          "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15",
+          "cc", "memory");
+    }
+    u32 rem = w & 127u;
+    if (rem >= 64) {
+      __asm__ volatile(
+        "pld [%1, #256]\n"
+        "pld [%1, #320]\n"
+        "vldmia %1!, {d0-d7}\n"
+        "vstmia %0!, {d0-d7}"
+        : "+r"(d), "+r"(s)
+        :
+        : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory");
+      rem -= 64;
+    }
+    if (rem >= 32) {
+      __asm__ volatile("vldmia %1!, {d0-d3}\n vstmia %0!, {d0-d3}"
+                       : "+r"(d), "+r"(s) : : "d0", "d1", "d2", "d3", "memory");
+      rem -= 32;
+    }
+    if (rem >= 16) {
+      __asm__ volatile("vldmia %1!, {d0-d1}\n vstmia %0!, {d0-d1}"
+                       : "+r"(d), "+r"(s) : : "d0", "d1", "memory");
+      rem -= 16;
+    }
     while (rem >= 4) {
-      *(u32 *)(void *)dst = *(const u32 *)(const void *)src;
-      dst += 4;
-      src += 4;
+      *(u32 *)(void *)d = *(const u32 *)(const void *)s;
+      d += 4;
+      s += 4;
       rem -= 4;
     }
+    dst += w;
+    src += stride;
   }
-  while (rem--) *dst++ = *src++;
 }
 
 static int use_fast_copy(void)
@@ -443,25 +466,35 @@ static u32 buf_timestamp(const omx_buf *b)
 static int pick_free_slot(u32 need)
 {
   int slot;
+  u32 cap;
+  u8 *retire[4] = { 0 };
+  int retire_n = 0;
   sys_lock_enter(&dec_lock);
   for (slot = 0; slot == slot_newest || slot == slot_gl || slot == slot_mirror; slot++) ;
-  if (frame_cap[slot] < need) {
-    u8 *replacement = ihu_alloc(need);
-    if (!replacement) {
-      sys_lock_leave(&dec_lock);
-      return -1;
-    }
-    ihu_free(frame_buf[slot]);
+  cap = frame_cap[slot];
+  sys_lock_leave(&dec_lock);
+
+  u8 *replacement = 0;
+  if (cap < need) {
+    replacement = LocalAlloc(LMEM_FIXED, need);
+    if (!replacement) return -1;
+  }
+
+  sys_lock_enter(&dec_lock);
+  if (replacement) {
+    if (frame_buf[slot]) retire[retire_n++] = frame_buf[slot];
     frame_buf[slot] = replacement;
     frame_cap[slot] = need;
   }
   for (int i = 0; i < 4; i++) {
     if (i == slot_newest || i == slot_gl || i == slot_mirror || !frame_buf[i] || frame_cap[i] >= need) continue;
-    ihu_free(frame_buf[i]);
+    retire[retire_n++] = frame_buf[i];
     frame_buf[i] = 0;
     frame_cap[i] = 0;
   }
   sys_lock_leave(&dec_lock);
+
+  for (int i = 0; i < retire_n; i++) ihu_free(retire[i]);
   return slot;
 }
 
@@ -480,8 +513,8 @@ static void store_frame(const omx_buf *b)
   u32 started = GetTickCount();
   int fast = use_fast_copy() && !((w | stride | (u32)(size_t)y | (u32)(size_t)uv | (u32)(size_t)dst) & 3u);
   if (fast) {
-    for (u32 r = 0; r < h; r++, y += stride, dst += w) copy_row_fast(dst, y, w);
-    for (u32 r = 0; r < h / 2u; r++, uv += stride, dst += w) copy_row_fast(dst, uv, w);
+    copy_plane_fast(dst, y, w, h, stride);
+    copy_plane_fast(dst + w * h, uv, w, h / 2u, stride);
   } else {
     for (u32 r = 0; r < h; r++, y += stride, dst += w) sys_copy(dst, y, w);
     for (u32 r = 0; r < h / 2u; r++, uv += stride, dst += w) sys_copy(dst, uv, w);
@@ -513,19 +546,19 @@ static DWORD capture_thread(void *unused)
     WaitForSingleObject(ev_filled, 250);
     for (;;) {
       omx_buf *b = 0;
+      int skip = 0;
       sys_lock_enter(&dec_lock);
       if (capture_on && running && out_got != out_put) {
         b = out_ready[out_got++ % OUT_QUEUE];
-        if (b) copying = 1;
+        if (b) {
+          copying = 1;
+          skip = out_got != out_put;
+        }
       }
       sys_lock_leave(&dec_lock);
       if (!b) break;
       if (b->filled) {
         omx_errors = 0;
-        int skip;
-        sys_lock_enter(&dec_lock);
-        skip = out_got != out_put;
-        sys_lock_leave(&dec_lock);
         if (skip) decoder_frames++;
         else store_frame(b);
       }
@@ -587,6 +620,8 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
 
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind)
 {
+  u8 *buf;
+  u32 idx, cap;
   sys_lock_enter(&dec_lock);
   if (!running) {
     sys_lock_leave(&dec_lock);
@@ -597,22 +632,30 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int kind)
     sys_lock_leave(&dec_lock);
     return;
   }
-  u32 idx = q_in % QUEUE_SLOTS;
-  if (queue[idx].cap < len) {
-    u32 cap = (len + 65536u) & ~65535u;
-    if (queue[idx].buf) ihu_free(queue[idx].buf);
-    queue[idx].buf = ihu_alloc(cap);
-    queue[idx].cap = queue[idx].buf ? cap : 0;
+  idx = q_in % QUEUE_SLOTS;
+  buf = queue[idx].buf;
+  cap = queue[idx].cap;
+  sys_lock_leave(&dec_lock);
+
+  if (cap < len) {
+    u32 want = (len + 65536u) & ~65535u;
+    if (buf) ihu_free(buf);
+    buf = LocalAlloc(LMEM_FIXED, want);
+    cap = buf ? want : 0;
   }
-  if (queue[idx].cap >= len) {
-    sys_copy(queue[idx].buf, data, len);
+  if (cap >= len) sys_copy(buf, data, len);
+
+  sys_lock_enter(&dec_lock);
+  queue[idx].buf = buf;
+  queue[idx].cap = cap;
+  if (running && cap >= len) {
     queue[idx].len = len;
     queue[idx].ts = ts;
     queue[idx].kind = kind;
     q_in++;
   }
   sys_lock_leave(&dec_lock);
-  SetEvent(ev_work);
+  if (cap >= len) SetEvent(ev_work);
 }
 
 int decoder_room(void)

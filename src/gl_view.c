@@ -23,6 +23,7 @@ enum {
   GL_CURRENT_PROGRAM = 0x8B8D,
   GL_ARRAY_BUFFER = 0x8892,
   GL_ARRAY_BUFFER_BINDING = 0x8894,
+  GL_STATIC_DRAW = 0x88E4,
   GL_TEXTURE0 = 0x84C0,
   GL_ACTIVE_TEXTURE = 0x84E0,
   GL_TEXTURE_BINDING_2D = 0x8069,
@@ -70,6 +71,8 @@ enum {
   X(void, Enable, (unsigned)) \
   X(void, Disable, (unsigned)) \
   X(void, BlendFuncSeparate, (unsigned, unsigned, unsigned, unsigned)) \
+  X(void, GenBuffers, (int, unsigned *)) \
+  X(void, BufferData, (unsigned, int, const void *, unsigned)) \
   X(void, BindBuffer, (unsigned, unsigned)) \
   X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) \
   X(void, EnableVertexAttribArray, (unsigned)) \
@@ -86,8 +89,10 @@ static int vx, vy, vw, vh;
 static int gl_ready;
 static unsigned gl_prog;
 static unsigned gl_pill_prog;
+static unsigned gl_vbo;
 static unsigned gl_tex[4];
 static int tex_w[2], tex_h[2], tex_slot;
+static const float quad_verts[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 
 volatile int gl_view_state;
 
@@ -122,9 +127,10 @@ static const char vert_src[] =
 static const char frag_src[] =
   "uniform sampler2D y; uniform sampler2D c; varying highp vec2 v;"
   "void main() {"
-  "  mediump float l = (texture2D(y, v).r - 0.0627) * 1.1644;"
-  "  mediump vec2 d = texture2D(c, v).ra - 0.502;"
-  "  gl_FragColor = vec4(l + 1.596 * d.y, l - 0.3918 * d.x - 0.813 * d.y, l + 2.0172 * d.x, 1.0);"
+  "  mediump float l = texture2D(y, v).r;"
+  "  mediump vec2 u = texture2D(c, v).ra;"
+  "  mediump vec3 rgb = vec3(l) * 1.1644 + vec3(-0.8742, 0.5318, -1.0856);"
+  "  gl_FragColor = vec4(rgb.r + 1.596 * u.y, rgb.g - 0.3918 * u.x - 0.813 * u.y, rgb.b + 2.0172 * u.x, 1.0);"
   "}";
 
 static const char pill_frag_src[] =
@@ -189,13 +195,17 @@ static int setup_pipeline(void)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   }
+  glGenBuffers(1, &gl_vbo);
+  if (gl_vbo) {
+    glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (int)sizeof quad_verts, quad_verts, GL_STATIC_DRAW);
+  }
   gl_prog = prog;
   return 1;
 }
 
 void gl_view_draw(void)
 {
-  static const float quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
   static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
   int x, y, w, h, fw = 0, fh = 0, fresh = 0;
   const u8 *uv = 0;
@@ -206,18 +216,20 @@ void gl_view_draw(void)
   const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &fresh);
   if (!luma || fw != w || fh != h) return;
 
-  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_attrib, prev_align;
-  int src_rgb, dst_rgb, src_a, dst_a;
+  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_attrib, prev_align = 4;
+  int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0;
+  int save_blend = !gl_ready || gl_pill_prog;
   unsigned char prev_caps[5];
   glGetIntegerv(GL_VIEWPORT, vp);
   glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_buf);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_unit);
-  glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
-  glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
-  glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
-  glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
-  glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
+  if (save_blend) {
+    glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
+    glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
+  }
   glActiveTexture(GL_TEXTURE0 + 1);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex1);
   glActiveTexture(GL_TEXTURE0);
@@ -232,12 +244,19 @@ void gl_view_draw(void)
     gl_ready = setup_pipeline();
     if (gl_ready < 0) gl_view_state = -1;
   }
+  int align_changed = 0;
   if (gl_ready > 0) {
     glUseProgram(gl_prog);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     if (fresh) tex_slot ^= 1;
     int s = tex_slot;
     int resized = fw != tex_w[s] || fh != tex_h[s];
+    if (resized || fresh) {
+      glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
+      if (prev_align != 4) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        align_changed = 1;
+      }
+    }
     glActiveTexture(GL_TEXTURE0 + 1);
     glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
     if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
@@ -251,9 +270,9 @@ void gl_view_draw(void)
       tex_h[s] = fh;
     }
     glViewport(x, vp[3] - y - h, w, h);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, quad);
+    glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (gl_pill_prog) {
       int px = FULL_X + (FULL_W - PILL_W) / 2;
@@ -269,16 +288,16 @@ void gl_view_draw(void)
   }
 
   if (!prev_attrib) glDisableVertexAttribArray(0);
-  glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
+  if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
     if (prev_caps[i]) glEnable(caps[i]);
   }
-  glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+  if (align_changed) glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
   glActiveTexture(GL_TEXTURE0 + 1);
   glBindTexture(GL_TEXTURE_2D, (unsigned)prev_tex1);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, (unsigned)prev_tex0);
-  glActiveTexture((unsigned)prev_unit);
+  if ((unsigned)prev_unit != GL_TEXTURE0) glActiveTexture((unsigned)prev_unit);
   glBindBuffer(GL_ARRAY_BUFFER, (unsigned)prev_buf);
   glUseProgram((unsigned)prev_prog);
   glViewport(vp[0], vp[1], vp[2], vp[3]);

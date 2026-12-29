@@ -11,10 +11,12 @@ typedef struct {
 } dipo_ring;
 
 static volatile dipo_ring *ring_mem;
-static HANDLE ring_mutex, ring_event;
+static HANDLE ring_mutex, ring_event, ev_ring;
 static u8 *frame_scratch;
 static volatile int player_policy;
 static const volatile u32 *guard_used;
+static u32 guard_put;
+static int guard_valid;
 
 static u32 ring_at, ring_seen, ring_behind;
 static u32 first_seen_at, got_prev, got_moved_at;
@@ -46,21 +48,49 @@ static DWORD guard_thread(void *unused)
       continue;
     }
     if (!dipo_wait_mutex(ring_mutex, 1000)) continue;
+    int wake_other = 0, wake_worker = 0;
     if (ring_mem->used) {
       if (player_policy == PLAYER_FIRST) {
         player_policy = (!ring_mem->stop && first_is_large()) ? PLAYER_NONE : PLAYER_ALL;
       }
       if (player_policy == PLAYER_NONE && *(volatile u32 *)(ring_mem->data + ring_mem->got % RING_SIZE) == 8) {
-        ring_mem->got = ring_mem->put;
+        u32 p = ring_mem->put;
+        ring_mem->got = p;
         ring_mem->used = 0;
+        __atomic_store_n(&guard_put, p, __ATOMIC_RELEASE);
+        __atomic_store_n(&guard_valid, 1, __ATOMIC_RELEASE);
+        wake_worker = 1;
       }
     }
-    int wake_other = ring_mem->used || ring_mem->stop;
+    wake_other = ring_mem->used || ring_mem->stop;
     if (wake_other) SetEvent(ring_event);
     ReleaseMutex(ring_mutex);
+    if (wake_worker && ev_ring) SetEvent(ev_ring);
     if (wake_other) Sleep(10);
   }
   return 0;
+}
+
+void ring_init(void)
+{
+  if (!ev_ring) ev_ring = CreateEventW(0, 0, 0, 0);
+}
+
+void ring_wake(void)
+{
+  if (ev_ring) SetEvent(ev_ring);
+}
+
+void ring_wait(DWORD ms)
+{
+  if (ev_ring) WaitForSingleObject(ev_ring, ms);
+  else Sleep(ms);
+}
+
+int ring_fast_idle(void)
+{
+  return ev_ring && player_policy == PLAYER_NONE && stream_begun && !ring_behind &&
+         __atomic_load_n(&guard_valid, __ATOMIC_ACQUIRE);
 }
 
 int ring_open(void)
@@ -93,6 +123,7 @@ int ring_open(void)
   if (!guard_used) return 0;
   if (!dipo_st.stream) player_policy = PLAYER_FIRST;
   ring_at = ring_seen = ring_mem->put;
+  __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
   got_prev = ring_mem->got;
   got_moved_at = GetTickCount();
@@ -125,6 +156,7 @@ void ring_on_poll(int active, u32 stream)
 void ring_discard(void)
 {
   ring_at = ring_seen = ring_mem->put;
+  __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
   need_sps = 1;
   ring_lost = 0;
@@ -167,9 +199,14 @@ static void dispatch_frame(u32 len, u32 now)
 
 void ring_pump(u32 now)
 {
+  u32 cur_put = ring_mem->put;
   u32 end = ring_seen;
-  u32 behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
-  ring_seen = ring_mem->put;
+  u32 behind = (cur_put - ring_at + RING_SIZE) % RING_SIZE;
+  ring_seen = cur_put;
+  if (__atomic_load_n(&guard_valid, __ATOMIC_ACQUIRE) &&
+      __atomic_load_n(&guard_put, __ATOMIC_ACQUIRE) == cur_put) {
+    end = cur_put;
+  }
   __sync_synchronize();
   if (behind < ring_behind) {
     ring_at = ring_seen;
@@ -204,7 +241,7 @@ void ring_pump(u32 now)
     }
     if (n < part) part = n;
     sys_copy(frame_scratch, (const void *)(ring_mem->data + from), part);
-    sys_copy(frame_scratch + part, (const void *)ring_mem->data, n - part);
+    if (part < n) sys_copy(frame_scratch + part, (const void *)ring_mem->data, n - part);
     u32 padded = (n + 3u) & ~3u;
     u32 next = part < n ? padded - part : from + padded;
     if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {

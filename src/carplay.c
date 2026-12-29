@@ -193,13 +193,32 @@ static int sync_touch_and_size(u32 now, u32 *looked)
   return 1;
 }
 
+static void carplay_sleep(int ready, int live_open, int displaced, u32 looked)
+{
+  DWORD wait_ms;
+  if (draining || reset_pending) {
+    wait_ms = 10;
+  } else if (ready && (active || wanted)) {
+    if (active && wanted && !ending && live_open && dipo_taken &&
+        carplay_live == CARPLAY_LIVE_ACTIVE && !carplay_busy && !displaced && ring_fast_idle()) {
+      u32 elapsed = GetTickCount() - looked;
+      wait_ms = elapsed < 40u ? 40u - elapsed : 1u;
+    } else {
+      wait_ms = 4;
+    }
+  } else {
+    wait_ms = 100;
+  }
+  ring_wait(wait_ms);
+}
+
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0;
   (void)unused;
   sys_touch_stack(8);
-  for (;; Sleep((draining || reset_pending) ? 10 : (ready && (active || wanted)) ? 4 : 100)) {
+  for (;; carplay_sleep(ready, live_open, displaced, looked)) {
     u32 now = GetTickCount();
     if (reset_pending) {
       reset_pending = 0;
@@ -258,6 +277,7 @@ static DWORD carplay_worker(void *unused)
       active = 1;
       looked = now - 250;
     }
+    int polled = 0;
     int away = active && !in_full;
     if (away != displaced || now - looked >= ((active || !ready) ? 40u : 250u)) {
       looked = now;
@@ -282,10 +302,11 @@ static DWORD carplay_worker(void *unused)
         handle_dipo_lost(&ready, &live_open, &lent, &displaced);
         continue;
       }
+      polled = 1;
       ring_on_poll(active, dipo_st.stream);
     }
     if (!ready || !active || !wanted || ending || draining) continue;
-    if (looked == now) update_camera(now);
+    if (polled) update_camera(now);
     if (away && (!cam_state || (!displaced && cam_state == CAM_ACTIVE && !dipo_display_released()))) {
       wanted = 0;
       continue;
@@ -299,13 +320,13 @@ static DWORD carplay_worker(void *unused)
       changed = now;
       tries = 0;
       carplay_live = CARPLAY_LIVE_PAUSED;
-      if (live_open && looked == now && !dipo_st.stream) ring_discard();
+      if (live_open && polled && !dipo_st.stream) ring_discard();
       else if (live_open && dipo_st.stream && !carplay_busy && dipo_st.status == SAID_CARPLAY) ring_pump(now);
       continue;
     }
     if (!is_requested()) continue;
     if (carplay_live == CARPLAY_LIVE_PAUSED) carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
-    if (looked == now) {
+    if (polled) {
       int sz = dipo_apply_sizes(1, is_requested());
       if (sz == DIPO_SIZE_RETRY) {
         looked = now - 250;
@@ -396,7 +417,7 @@ static DWORD carplay_worker(void *unused)
     ring_pump(now);
     if (!dipo_taken || !is_requested()) continue;
     int fresh = resumed || decoder_frames != decoded;
-    if (carplay_w && (looked == now || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
+    if (carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
       if (!sync_touch_and_size(now, &looked)) continue;
     }
     if (fresh && carplay_w && !ring_needs_sps()) {
@@ -441,6 +462,7 @@ static DWORD carplay_worker(void *unused)
 void carplay_start(void)
 {
   dipo_init();
+  ring_init();
   if (!touch_start(&ending, &live_since) || !sys_spawn_thread(carplay_worker, 0, 128 * 1024, 249)) {
     carplay_link = CARPLAY_LINK_CLOSED;
     ending = 2;
@@ -452,6 +474,7 @@ void carplay_set_wanted(int on)
   if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending)) return;
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
   wanted = on;
+  ring_wake();
 }
 
 void carplay_set_layout(int full_view, int tile_or_hidden)
@@ -463,6 +486,7 @@ void carplay_set_layout(int full_view, int tile_or_hidden)
     if (!tile_or_hidden || !interrupted) wanted = 0;
   }
   in_full = full_view;
+  ring_wake();
 }
 
 int carplay_can_reset(void)
@@ -478,7 +502,10 @@ int carplay_resetting(void)
 
 void carplay_reset(void)
 {
-  if (carplay_can_reset()) reset_pending = 1;
+  if (carplay_can_reset()) {
+    reset_pending = 1;
+    ring_wake();
+  }
 }
 
 int carplay_shutdown(void)
@@ -486,6 +513,7 @@ int carplay_shutdown(void)
   if (ending != 2) {
     wanted = 0;
     ending = 1;
+    ring_wake();
     for (u32 t = GetTickCount(); ending != 2 && GetTickCount() - t < 24000; ) Sleep(20);
   }
   return ending == 2 && carplay_live != CARPLAY_LIVE_RESTORE_FAILED && decoder_stopped() == 1;

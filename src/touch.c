@@ -5,6 +5,7 @@ typedef struct {
 } touch_sample;
 
 static u32 press_seq;
+static HANDLE ev_touch;
 static const volatile int *g_ending;
 static const volatile u32 *g_live_since;
 static int (*notify_touch)(BYTE, const u32 *, u32);
@@ -54,6 +55,13 @@ static int can_dispatch(void)
   return carplay_is_showing() && !carplay_overlay && gl_view_state > 0 && dipo_read(DIPO_STATUS, &st, 4) && dipo_status_available(st);
 }
 
+static void touch_wait(u32 handled)
+{
+  DWORD ms = carplay_live != CARPLAY_LIVE_ACTIVE ? 200u : (handled != load_seq() ? 4u : 16u);
+  if (ev_touch) WaitForSingleObject(ev_touch, ms);
+  else Sleep(ms);
+}
+
 static DWORD touch_worker(void *unused)
 {
   static touch_sample hist[64];
@@ -61,7 +69,7 @@ static DWORD touch_worker(void *unused)
   u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0, overlay_gen = 0;
   (void)unused;
   sys_touch_stack(4);
-  for (; !*g_ending; Sleep(carplay_live == CARPLAY_LIVE_ACTIVE ? 8 : 200)) {
+  for (; !*g_ending; touch_wait(handled)) {
     u32 hdr[4] = { 0 }, now = GetTickCount(), seq = load_seq();
     int (*notify)(BYTE, const u32 *, u32) = __atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE);
     if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0 || !notify) {
@@ -129,7 +137,7 @@ static DWORD touch_worker(void *unused)
       }
     }
     if (from < 0 || (!pressed && !swipe)) {
-      if (pressed && ++waits > 50) {
+      if (pressed && ++waits > 100) {
         handled = seq;
         waits = 0;
       }
@@ -151,6 +159,7 @@ int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_
 {
   g_ending = ending_flag;
   g_live_since = live_since_ptr;
+  if (!ev_touch) ev_touch = CreateEventW(0, 0, 0, 0);
   return sys_spawn_thread(touch_worker, 0, 0, 249);
 }
 
@@ -158,4 +167,5 @@ void touch_on_press(void)
 {
   if (!carplay_is_showing() || carplay_overlay || gl_view_state <= 0) return;
   __atomic_add_fetch(&press_seq, 1, __ATOMIC_RELEASE);
+  if (ev_touch) SetEvent(ev_touch);
 }

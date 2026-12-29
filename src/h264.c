@@ -21,7 +21,6 @@ static int collect_nal(h264_frame *out, const u8 *p, u32 from, u32 to)
 
 int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
 {
-  static const u8 start_code[4] = { 0, 0, 0, 1 };
   u32 at, nal_len;
   for (at = 0; len - at > 4; at += 4 + nal_len) {
     nal_len = read_be32(buf + at);
@@ -32,7 +31,10 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
   int bad = 0;
   for (at = 0; at < len; at += 4 + nal_len) {
     nal_len = read_be32(buf + at);
-    memcpy(buf + at, start_code, 4);
+    buf[at] = 0;
+    buf[at + 1] = 0;
+    buf[at + 2] = 0;
+    buf[at + 3] = 1;
     if (!collect_nal(out, buf, at + 4, at + 4 + nal_len)) bad = 1;
   }
   out->valid = !bad;

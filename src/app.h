@@ -17,6 +17,7 @@ extern const wchar_t *g_data_dir;
 extern void *(*sys_copy)(void *, const void *, size_t);
 
 void sys_init(void);
+void sys_zero(void *dst, size_t n);
 void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
