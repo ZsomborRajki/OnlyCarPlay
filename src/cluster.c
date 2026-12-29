@@ -288,8 +288,8 @@ static void release_surface(void)
       if (uncovered) gfx.surf_info(0, 1, &info);
       if (uncovered && info.w == DISP_W && info.h == DISP_H &&
           is_writable((u8 *)(size_t)info.shown) && is_writable((u8 *)(size_t)info.back)) {
-        memset((void *)(size_t)info.shown, 0, DISP_BYTES);
-        memset((void *)(size_t)info.back, 0, DISP_BYTES);
+        sys_zero((void *)(size_t)info.shown, DISP_BYTES);
+        sys_zero((void *)(size_t)info.back, DISP_BYTES);
       }
       if (!reg_write_pair(car_phys[0], car_phys[1])) return;
     }
@@ -422,18 +422,29 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   }
   if (map_src_w != src_w) {
     for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
-    for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)(((x * (src_w / 2)) / (DISP_W / 2)) * 2);
+    for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
     map_src_w = src_w;
   }
+  int prev_uv = -1;
+  u16 *scaled_uv16 = (u16 *)(void *)scaled_uv;
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
     const u8 *yr = y + sy * w + left;
-    const u8 *uvr = uv + (sy / 2) * w + left;
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
-    for (int x = 0; x < DISP_W / 2; x++) {
-      u32 u = map_uv[x];
-      scaled_uv[2 * x] = uvr[u];
-      scaled_uv[2 * x + 1] = uvr[u + 1];
+    int uv_row = sy >> 1;
+    if (uv_row != prev_uv) {
+      const u8 *uvr = uv + uv_row * w + left;
+      if (!((size_t)uvr & 1u)) {
+        const u16 *uvr16 = (const u16 *)(const void *)uvr;
+        for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
+      } else {
+        for (int x = 0; x < DISP_W / 2; x++) {
+          u32 u = (u32)map_uv[x] * 2u;
+          scaled_uv[2 * x] = uvr[u];
+          scaled_uv[2 * x + 1] = uvr[u + 1];
+        }
+      }
+      prev_uv = uv_row;
     }
     nv12_row_to_bgra(row_bgra, scaled_y, scaled_uv, DISP_W);
     sys_copy(dst, row_bgra, sizeof row_bgra);

@@ -20,6 +20,30 @@ void sys_init(void)
   if (add_veh) add_veh(1, on_fault);
 }
 
+void sys_zero(void *dst, size_t n)
+{
+  u8 *p = (u8 *)dst;
+  while (n && ((size_t)p & 3u)) {
+    *p++ = 0;
+    n--;
+  }
+  u32 *w = (u32 *)(void *)p;
+  while (n >= 16) {
+    w[0] = 0;
+    w[1] = 0;
+    w[2] = 0;
+    w[3] = 0;
+    w += 4;
+    n -= 16;
+  }
+  while (n >= 4) {
+    *w++ = 0;
+    n -= 4;
+  }
+  p = (u8 *)w;
+  while (n--) *p++ = 0;
+}
+
 __attribute__((noinline)) void sys_touch_stack(int pages)
 {
   char page[3800];
