@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,6 +18,7 @@ STORIES = [
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
+    "touchhistory",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -50,6 +52,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
+    "clusterstaged", "clustermixed", "clustershortmap",
     "clustercadence",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
@@ -273,6 +276,9 @@ class Cluster:
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     restore_failures = 0
+    patterned = STORY in ("clusterscale", "clusterscalestock", "clusterstaged", "clustermixed")
+    allocations, row_copies = {}, Counter()
+    nocache = set()
     pause_flip = False
     paused = False
     delays, flips = [], []
@@ -378,6 +384,11 @@ def on_call(_uc, at, _size, _):
         dst, src, count = arg(0), arg(1), arg(2)
         if STORY == "settingsframes" and count == 748:
             Decoder.copied += count
+        if count == 640 * 4:
+            for phys, buf in Cluster.buffers.items():
+                if buf <= dst < buf + 640 * 480 * 4:
+                    Cluster.row_copies[phys] += 1
+                    break
         if Decoder.copy_delay and count == 748:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -521,7 +532,12 @@ def on_call(_uc, at, _size, _):
         addr, out, sz = arg(0), arg(1), arg(2)
         for base_a, blk_n in sizes.items():
             if base_a <= addr < base_a + blk_n:
-                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, 0x04, 0x20000)
+                protect = 0x04
+                if addr in Cluster.buffers.values():
+                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
+                    if addr in Cluster.nocache:
+                        protect |= 0x200
+                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, 0x20000)
                 r = sz
                 break
     elif n == "ReadFile":
@@ -634,7 +650,19 @@ def on_call(_uc, at, _size, _):
     elif n == "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ":
         r = Cluster.surfaces[arg(0)]
     elif n == "NGFX_CreatePixmapSurface":
-        buf = alloc(arg(0) * arg(1) * 4)
+        size = arg(0) * arg(1) * 4
+        if Cluster.patterned or STORY == "clustershortmap":
+            base_a = alloc(size + 48)
+            buf = (base_a + 31) & ~15
+            if STORY == "clusterstaged" and not Cluster.buffers:
+                buf += 4
+            if STORY in ("clusterstaged", "clustermixed") and Cluster.buffers:
+                Cluster.nocache.add(buf)
+            Cluster.allocations[buf] = base_a
+            uc.mem_write(buf - 8, b"\xA5" * 8)
+            uc.mem_write(buf + size, b"\xA5" * 8)
+        else:
+            buf = alloc(size)
         phys_a = Cluster.next_phys
         Cluster.next_phys += 0x200000
         s = alloc(16)
@@ -647,6 +675,7 @@ def on_call(_uc, at, _size, _):
         Cluster.reserved.remove(s)
         phys_a = Cluster.surfaces.pop(s)
         buf = Cluster.buffers.pop(phys_a)
+        buf = Cluster.allocations.pop(buf, buf)
         spare.setdefault(sizes.pop(buf), []).append(buf)
         spare.setdefault(sizes.pop(s), []).append(s)
         r = 1
@@ -689,6 +718,9 @@ def on_call(_uc, at, _size, _):
         assert files[arg(0)] == "DiPO.exe"
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
             Car.put(0xD03AC, Car.INPUT + 0x400)
+        if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
+            assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
+            Car.touch_reads.append(a)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -967,6 +999,7 @@ def settings(w, h):
 
 
 class Car:
+    touch_reads = []
     blocked_write = None
     blocked_read, failed_reads = None, 0
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
@@ -1353,7 +1386,7 @@ def decode(d_):
                 uc.mem_write(u32(out + 8) + offset, bytes([value]) * 8)
             d_.deaf = not d_.burst
         w32(out + 0x10, filled, offset)
-        if STORY in ("clusterscale", "clusterscalestock"):
+        if Cluster.patterned:
             pitch, rows = p[14:16]
             padding = bytes(pitch - 748)
             luma = b"".join(row + padding for row in Cluster.luma)
@@ -3403,9 +3436,33 @@ def clusterscale():
             buf = Cluster.buffers[Cluster.regs[0x1B6]]
             check("mirror pixels match nearest-neighbor NV12 for mode %d trim %d" % (mode, trim),
                   uc.mem_read(buf, len(expected)) == expected)
+            check("mirror stores stay within the mapped image",
+                  uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
+    direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
+    flips = Counter(first for first, _ in Cluster.writes)
+    check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
+          set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
+    total = 0
+    for i, phys in enumerate(Cluster.buffers):
+        eligible = direct and (STORY != "clustermixed" or i == 0)
+        expected = 0 if eligible else 480 * flips[phys]
+        total += expected
+        copies = Cluster.row_copies[phys]
+        check("surface %d has %d BGRA row copies across %d flips" % (i, copies, flips[phys]),
+              copies == expected, (copies, expected))
+    check("total BGRA row copies match the selected paths", sum(Cluster.row_copies.values()) == total,
+          (Cluster.row_copies, total))
 
 
-clusterscalestock = clusterscale
+clusterscalestock = clusterstaged = clustermixed = clusterscale
+
+
+def clustershortmap():
+    connected()
+    live()
+    check("a mapping one byte short is released before rendering",
+          until(lambda: props.get("cluster") == -1, 1500) and Cluster.next_phys > 0x82000000
+          and not Cluster.reserved and not Cluster.writes and not Cluster.row_copies, props)
 
 
 def clusterunknown():
@@ -4136,6 +4193,212 @@ def touchorder():
     Car.touch(8, (300, 400), (300, 400))
     advance(500)
     check("closing Settings cancels the pending press", not Car.fingers and not Car.touches, Car.fingers)
+
+
+def touchhistory():
+    global now
+    connected()
+    live()
+    advance(300)
+    header = Car.THREAD + 0x108
+    start, limit = Car.LIST, Car.LIST + 2000
+    Car.blocked_read, Car.failed_reads = 0xD0390, 1
+    check("a transient session read failure retries the same tap once", tap() and Car.fingers == [1],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(800)
+    Car.touch(7, (300, 400), (340, 400), (350, 400))
+    advance(25)
+    now += 65536 - 175
+    press(8, 0)
+    advance(500)
+    check("Settings swipe stays queued across a full timestamp cycle",
+          Car.get(header + 4) == start + 73 * 20 and not Car.fingers and not Car.touches, Car.fingers)
+    check("a new tap still arrives after the rollover", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    for step, told in ((1, True), (2, False)):
+        press(8, 1)
+        Car.touch(6, *[(300 + step * i, 500) for i in range(90)])
+        advance(645)
+        Car.touch(8, *[(490, 430)] * 4)
+        advance(7)
+        press(8, 0)
+        advance(25)
+        if told:
+            press(3, 1)
+        advance(500)
+        check(f"interleaved Settings drag stays suppressed with told={told}",
+              not Car.fingers and not Car.touches, Car.fingers)
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, 1)
+        advance(500)
+        check("the same finger can tap again after release", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    Car.touch(6, (300, 400), (300, 400), (300, 400))
+    advance(5)
+    Car.touch(8, (500, 400), (500, 400))
+    advance(16)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("an intact interleaved tap arrives from its first down", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    def held_settings_contact():
+        press(8, 1)
+        Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+        Car.put(header + 4, start + 20)
+        Car.touch(8, *[(500 + i, 500) for i in range(70)])
+        advance(800)
+        press(8, 0)
+        advance(30)
+
+    for reconnect in (False, True):
+        held_settings_contact()
+        if reconnect:
+            check("another tap drains the queue before unplug", tap() and Car.fingers == [1])
+            session, device = Car.get(0xD0390), Car.get(0xD03AC)
+            Car.unplug()
+            advance(1200)
+            check("unplug ends the old phone connection", props["car"] == 1 and props["live"] != 2, props)
+            Car.connect()
+            live()
+            advance(300)
+            check("the new connection reuses both session value and input",
+                  (Car.get(0xD0390), Car.get(0xD03AC)) == (session, device))
+        else:
+            Car.blocked_read, Car.failed_reads = 0xD0390, 1
+            Car.touch(1, (300, 400), (300, 400))
+            advance(1)
+            press(3, (291 << 16) | 344)
+            advance(2)
+            check("the exact tap is waiting for its dispatch retry", not Car.failed_reads and not Car.fingers)
+            Car.touch(6, (300, 400))
+            advance(500)
+            check("retry forwards only the independent tap", Car.fingers == [1] and
+                  Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"fresh tap after {'reconnect' if reconnect else 'release during retry'}",
+              Car.fingers == [6] and Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for told, drain in ((False, False), (True, False), (False, True)):
+        held_settings_contact()
+        if drain:
+            check("another finger can drain the history while Settings contact remains down",
+                  tap() and Car.fingers == [1] and Car.get(header + 4) == start, Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
+        Car.touch(6, (300, 400), (340, 400), (350, 400))
+        advance(3)
+        if told:
+            press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"an evicted Settings down blocks the swipe suffix with told={told}, drain={drain}",
+              not Car.fingers and not Car.touches, (Car.fingers, Car.touches))
+        if drain:
+            check("an independent tap drains the queued release", tap() and Car.fingers == [1], Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check("a release ends suppression after the down leaves the window", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    press(8, 1)
+    Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+    Car.put(header + 4, start + 20)
+    advance(50)
+    press(8, 0)
+    advance(30)
+    check("a tap drains a still-held Settings down inside the window", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+    session = Car.get(0xD0390)
+    Car.put(0xD0390, 3 if session == 4 else 4)
+    advance(500)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(3)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("a replacement session can reuse a finger without its old release", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+    Car.put(0xD0390, session)
+    advance(500)
+
+    for count in (62, 64, 70):
+        if count == 70:
+            now += 65536 - (int(now) & 0xffff) - 850
+        press(8, 1)
+        Car.touch(6, *[(300 + i, 500) for i in range(count)])
+        advance(1000)
+        press(8, 0)
+        advance(300)
+        check(f"{count} Settings samples stay queued without replay",
+              Car.get(header + 4) == start + count * 20 and not Car.fingers and not Car.touches)
+        check(f"both taps arrive after {count} Settings samples",
+              tap() and tap(640, 350) and Car.fingers == [1, 1], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for i in range(70):
+        Car.put(start + i * 20, 7, int(now) & 0xffff, int(i < 69), 300 + i, 400)
+    Car.put(header + 4, start + 1400)
+    advance(25)
+    press(3, 1)
+    advance(500)
+    check("neither swipe fallback nor press forwards a truncated gesture", not Car.fingers and not Car.touches)
+    check("a complete gesture after the truncated one still works", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(650)
+    press(8, 0)
+    advance(20)
+    press(3, 1)
+    advance(500)
+    check("a gesture continuing across Settings close stays suppressed", not Car.fingers and not Car.touches)
+    check("the next complete tap is delivered", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    Car.touch_reads.clear()
+    for base, end, cap in ((start, start - 20, limit), (start, start + 41, limit),
+                           (start, start + 40, start + 20), (start, start + 40, limit - 1),
+                           (start + 1, start + 41, limit + 1), (0, start + 40, limit)):
+        Car.put(base or start, 8, int(now) & 0xffff, 1, 300, 400, 8, int(now) & 0xffff, 0, 300, 400)
+        Car.put(header, base, end, cap)
+        press(3, 1)
+        advance(500)
+        check("malformed history cannot dispatch a tap", not Car.fingers and not Car.touches, (base, end, cap))
+    check("invalid headers cause no history reads", not Car.touch_reads, Car.touch_reads)
+    Car.put(header, start, start, limit)
+    check("touch recovers after a valid header returns", tap())
 
 
 def swipes():

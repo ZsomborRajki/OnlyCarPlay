@@ -60,6 +60,7 @@ static gfx_obj ugm_obj[2] __attribute__((aligned(64)));
 static int ugm_ctor_done[2], ugm_opened[2];
 static void *pixmap[2];
 static u8 *buf_virt[2];
+static int direct_bgra[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
@@ -218,13 +219,22 @@ static int is_our_addr(u32 a)
   return a && (a == buf_phys[0] || a == buf_phys[1]);
 }
 
-static int is_writable(const u8 *p)
+static int is_writable(const u8 *p, int *direct)
 {
   mem_info m;
   memset(&m, 0, sizeof m);
-  if (!p || ((u32)(size_t)p & 3u) || !gfx.vquery(p, &m, sizeof m)) return 0;
+  u32 addr = (u32)(size_t)p;
+  if (!addr || (addr & 3u) || addr > 0xFFFFFFFFu - DISP_BYTES) return 0;
+  DWORD queried = gfx.vquery(p, &m, sizeof m);
+  if (!queried || addr < (u32)(size_t)m.base) return 0;
   if (m.state != 0x1000 || (m.protect & 0x101u) || !(m.protect & 0x44u)) return 0;
-  u32 off = (u32)(p - (const u8 *)m.base);
+  u32 off = addr - (u32)(size_t)m.base;
+#if IPLAYVIEW_DIRECT_BGRA
+  if (direct) *direct = queried == sizeof m && !(addr & 15u) && m.protect == 0x04 &&
+                        (m.type == 0x20000 || m.type == 0x40000);
+#else
+  (void)direct;
+#endif
   return off < m.size && DISP_BYTES <= m.size - off;
 }
 
@@ -287,7 +297,7 @@ static void release_surface(void)
       memset(&info, 0, sizeof info);
       if (uncovered) gfx.surf_info(0, 1, &info);
       if (uncovered && info.w == DISP_W && info.h == DISP_H &&
-          is_writable((u8 *)(size_t)info.shown) && is_writable((u8 *)(size_t)info.back)) {
+          is_writable((u8 *)(size_t)info.shown, 0) && is_writable((u8 *)(size_t)info.back, 0)) {
         sys_zero((void *)(size_t)info.shown, DISP_BYTES);
         sys_zero((void *)(size_t)info.back, DISP_BYTES);
       }
@@ -367,7 +377,7 @@ static int open_cluster(void)
     gfx.ugm_ctor(ugm_obj[i].body);
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
-    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va)) {
+    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, &direct_bgra[i])) {
       release_surface();
       return 0;
     }
@@ -392,11 +402,17 @@ static int open_cluster(void)
   return 1;
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
+static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
+{
+  static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
+  nv12_row_to_bgra(direct ? (u32 *)(void *)dst : row_bgra, y, uv, DISP_W);
+  if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
+}
+
+static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int direct)
 {
   static const u16 mode_w[4] = { 748, 704, 640, 748 };
   static const u16 mode_h[4] = { 560, 528, 480, 620 };
-  static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
   static u8 scaled_y[DISP_W] __attribute__((aligned(64)));
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
@@ -419,8 +435,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   if (top < 0) top = 0;
   if (src_w == DISP_W && src_h == DISP_H) {
     for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-      nv12_row_to_bgra(row_bgra, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, DISP_W);
-      sys_copy(dst, row_bgra, sizeof row_bgra);
+      render_row(dst, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, direct);
     }
     return;
   }
@@ -461,8 +476,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
       }
       prev_uv = uv_row;
     }
-    nv12_row_to_bgra(row_bgra, scaled_y, scaled_uv, DISP_W);
-    sys_copy(dst, row_bgra, sizeof row_bgra);
+    render_row(dst, scaled_y, scaled_uv, direct);
   }
 }
 
@@ -589,7 +603,7 @@ static DWORD cluster_thread(void *unused)
     seq = next_seq;
     if (y) {
       int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
-      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h);
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, direct_bgra[buf_idx]);
       mirror_generation generation = decoder_release_mirror();
       if (stopping || !enabled) close_cluster();
       else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
