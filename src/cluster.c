@@ -67,7 +67,8 @@ static volatile int owning, writing_regs, stopping;
 static volatile int enabled = 1;
 static u32 preferences = (1u << 16) | 32;
 static u32 saved_preferences;
-static int backup_ready;
+enum { CFG_PRIMARY, CFG_NEXT, CFG_BACKUP, CFG_SLOTS };
+static int saved_slot = -1;
 static HANDLE save_event;
 static int save_started, save_pending, save_stop, save_result;
 static volatile u32 cfg_rev;
@@ -77,8 +78,18 @@ static u32 frame_count, reclaim_count, last_flip_at;
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
 static void path_own(wchar_t *w) { wsprintfW(w, L"%splane.own", g_data_dir); }
-static void path_cfg(wchar_t *w) { wsprintfW(w, L"%scluster.cfg", g_data_dir); }
-static void path_backup(wchar_t *w) { wsprintfW(w, L"%scluster.bak", g_data_dir); }
+
+static void path_cfg(wchar_t *w, int slot)
+{
+  const wchar_t *name = slot == CFG_PRIMARY ? L"cluster.cfg" :
+                        slot == CFG_NEXT ? L"cluster.next" : L"cluster.bak";
+  wsprintfW(w, L"%s%s", g_data_dir, name);
+}
+
+static int next_slot(int slot)
+{
+  return (slot + 1) % CFG_SLOTS;
+}
 
 static void set_try_marker(int on)
 {
@@ -95,20 +106,29 @@ static u32 config_snapshot(void)
   return __atomic_load_n(&preferences, __ATOMIC_ACQUIRE);
 }
 
-static int write_config(const wchar_t *path, u32 value)
+static int write_config(u32 value)
 {
+  wchar_t path[320];
+  int target = saved_slot < 0 ? CFG_NEXT : next_slot(saved_slot);
   u8 cfg[3] = { (u8)(value >> 16), (u8)(value >> 8), (u8)value };
-  return sys_write_file(path, cfg, sizeof cfg);
+  path_cfg(path, target);
+  if (!sys_write_file(path, cfg, sizeof cfg)) {
+    if (saved_slot < 0) DeleteFileW(path);
+    return 0;
+  }
+  if (saved_slot >= 0) {
+    path_cfg(path, saved_slot);
+    if (!DeleteFileW(path)) return 0;
+  }
+  saved_slot = target;
+  return 1;
 }
 
 static DWORD save_thread(void *unused)
 {
-  wchar_t w[320], backup[320];
   u32 saved = __atomic_load_n(&saved_preferences, __ATOMIC_ACQUIRE);
   (void)unused;
   sys_touch_stack(3);
-  path_cfg(w);
-  path_backup(backup);
   for (;;) {
     WaitForSingleObject(save_event, INFINITE);
     int final = __atomic_load_n(&save_stop, __ATOMIC_ACQUIRE);
@@ -117,12 +137,7 @@ static DWORD save_thread(void *unused)
       if (attempt) Sleep(100);
       u32 value = config_snapshot();
       if (value == saved) break;
-      if (!backup_ready) {
-        if (!write_config(backup, saved)) continue;
-        backup_ready = 1;
-      }
-      if (!write_config(w, value) || !DeleteFileW(backup)) continue;
-      backup_ready = 0;
+      if (!write_config(value)) continue;
       saved = value;
       __atomic_store_n(&saved_preferences, saved, __ATOMIC_RELEASE);
       break;
@@ -157,30 +172,34 @@ static void update_config(int mode, int trim)
   wake_writer();
 }
 
-static int read_config(const wchar_t *path, int legacy)
+static int read_config(int slot, u32 *value)
 {
+  wchar_t path[320];
+  path_cfg(path, slot);
   DWORD n = 0;
   if (!ihu_file_exists(path)) return 0;
   u8 *raw = ihu_read_file(path, &n);
   if (!raw) return 0;
-  int valid = (n == 3 || (legacy && n == 2)) && raw[0] <= 1 && raw[1] < 4 &&
+  int valid = (n == 3 || (slot == CFG_PRIMARY && n == 2)) && raw[0] <= 1 && raw[1] < 4 &&
               (n == 2 || raw[2] <= 140);
-  if (valid) {
-    enabled = raw[0];
-    preferences = ((u32)enabled << 16) | (n == 2 ? 32 : ((u32)raw[1] << 8) | (raw[2] & ~1u));
-  }
+  if (valid) *value = ((u32)raw[0] << 16) | (n == 2 ? 32 : ((u32)raw[1] << 8) | (raw[2] & ~1u));
   ihu_free(raw);
   return valid;
 }
 
 static void load_config(void)
 {
-  wchar_t w[320];
-  path_backup(w);
-  backup_ready = read_config(w, 0);
-  if (!backup_ready) {
-    path_cfg(w);
-    read_config(w, 1);
+  u32 values[CFG_SLOTS];
+  int valid[CFG_SLOTS];
+  for (int i = 0; i < CFG_SLOTS; i++) valid[i] = read_config(i, &values[i]);
+  for (int i = 0; i < CFG_SLOTS; i++) {
+    if (!valid[i]) continue;
+    saved_slot = i;
+    if (valid[next_slot(i)]) break;
+  }
+  if (saved_slot >= 0) {
+    preferences = values[saved_slot];
+    enabled = preferences >> 16;
   }
   saved_preferences = preferences;
 }
