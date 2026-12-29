@@ -341,10 +341,11 @@ private:
   {
     unsigned prev = prev_state;
     prev_state = l.layoutState;
+    carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
     if (l.layoutState == 2) {
       auto_launch = false;
       auto_full_sent = false;
-      if (!carplay_busy && !carplay_requested()) rearm_on_open = true;
+      rearm_on_open = !carplay_busy && !carplay_requested();
     } else if (l.layoutState == 3) {
       if (prev == 4) {
         auto_launch = false;
@@ -367,7 +368,6 @@ private:
     }
     if (!fullView()) setOverlay(false);
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
-    carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
     setProp("safeX", l.x);
     setProp("safeY", l.y);
     setProp("safeWidth", l.width);
