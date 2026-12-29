@@ -1,46 +1,46 @@
 {
-  "waiting, per second": {
-    "code": 182278.0,
-    "written": 176.0,
-    "uploaded": 0.0,
-    "gl": 0.0,
-    "redraws": 0.0,
-    "calls": 793.0,
-    "wakes": 265.0,
-    "looks": 175.0,
-    "cluster_writes": 0.0
+  "waiting": {
+    "code": 729112,
+    "written": 704,
+    "uploaded": 0,
+    "gl": 0,
+    "redraws": 0,
+    "calls": 3172,
+    "wakes": 1060,
+    "looks": 700,
+    "cluster_writes": 0
   },
-  "full view, per frame": {
-    "code": 2615291.7,
-    "written": 1284609.2,
-    "uploaded": 960432.0,
-    "gl": 47.0,
-    "redraws": 1.0,
-    "calls": 1494.6,
-    "wakes": 11.3,
-    "looks": 7.3,
-    "cluster_writes": 0.2
+  "full view": {
+    "code": 313835002,
+    "written": 154153100,
+    "uploaded": 115251840,
+    "gl": 5640,
+    "redraws": 120,
+    "calls": 179356,
+    "wakes": 1355,
+    "looks": 874,
+    "cluster_writes": 30
   },
-  "full view (cluster off), per frame": {
-    "code": 47059.6,
-    "written": 977319.2,
-    "uploaded": 960432.0,
-    "gl": 47.0,
-    "redraws": 1.0,
-    "calls": 1373.0,
-    "wakes": 11.2,
-    "looks": 7.3,
-    "cluster_writes": 0.0
+  "full view (cluster off)": {
+    "code": 5647150,
+    "written": 117278300,
+    "uploaded": 115251840,
+    "gl": 5640,
+    "redraws": 120,
+    "calls": 164765,
+    "wakes": 1345,
+    "looks": 874,
+    "cluster_writes": 0
   },
-  "hidden, per second": {
-    "code": 18033.5,
-    "written": 176.0,
-    "uploaded": 0.0,
-    "gl": 0.0,
-    "redraws": 0.0,
-    "calls": 212.2,
-    "wakes": 83.0,
-    "looks": 16.2,
-    "cluster_writes": 0.0
+  "hidden": {
+    "code": 72134,
+    "written": 704,
+    "uploaded": 0,
+    "gl": 0,
+    "redraws": 0,
+    "calls": 849,
+    "wakes": 332,
+    "looks": 65,
+    "cluster_writes": 0
   }
 }

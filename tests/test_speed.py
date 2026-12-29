@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Deterministic Unicorn performance regression check for iPlayView.
-
-  build/tools/bin/python build.py && build/tools/bin/python tests/test_speed.py
-  build/tools/bin/python tests/test_speed.py --accept   # record new baseline in tests/speed.json
-
-Counts are deterministic across machines (code bytes executed, heap bytes written,
-OpenGL bytes uploaded, OpenGL calls, redraw requests, host calls, thread wakeups,
-DiPO memory reads, and cluster register flips). They catch CPU/syscall/transfer
-regressions automatically, while real head-unit latency still depends on hardware.
-"""
 import json
 import os
 import subprocess
@@ -16,7 +6,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "speed.json")
-TIGHT = {"gl": 1.02, "redraws": 1.02, "uploaded": 1.02, "written": 1.02}
+TIGHT = {"gl", "redraws", "uploaded", "written"}
+PHASES = {"waiting": (4, 0, 1), "full view": (2, 120, 2), "full view (cluster off)": (2, 120, 0), "hidden": (4, 0, 0)}
 METRICS = {
     "code": "bytes of code run",
     "written": "bytes written to memory",
@@ -29,76 +20,112 @@ METRICS = {
     "cluster_writes": "cluster display flips",
 }
 
-ran = subprocess.run(
-    [sys.executable, os.path.join(HERE, "test_unit.py"), "speed"],
-    text=True,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.STDOUT,
-)
-got = {}
-for line in ran.stdout.splitlines():
-    if line.startswith("count "):
-        head, _, data = line[6:].partition(" {")
-        got[head] = json.loads("{" + data)
-if ran.returncode or len(got) != 4:
-    sys.exit(ran.stdout + "FAILED: speed story did not complete as expected")
 
-fails, measured = [], {}
+def validate(name, g):
+    seconds, frames, cluster = PHASES[name]
+    if g["seconds"] != seconds or any(g[k] != frames for k in ("came", "decoded", "drawn")):
+        raise ValueError(f"{name}: expected {frames} frames in {seconds}s, got "
+                         "%(came)d sent, %(decoded)d decoded, %(drawn)d drawn in %(seconds)gs" % g)
+    if any(len(g[k]) != frames for k in ("sent", "outputs", "renders")):
+        raise ValueError(f"{name}: incomplete frame timestamps")
+    if frames and (g["size"] != [748, 856] or not g["gl"]):
+        raise ValueError(f"{name}: expected 748x856 playback")
+    if not frames and (g["gl"] or g["redraws"] or g["uploaded"]):
+        raise ValueError(f"{name}: graphics work while idle")
+    start = g["start"]
+    end = start + seconds * 1000
+    for i, (sent, (decoded, ready), (drawn, shown)) in enumerate(zip(g["sent"], g["outputs"], g["renders"])):
+        seq = g["first"] + i
+        if decoded != seq or drawn != seq:
+            raise ValueError(f"{name}: expected frame {seq}, decoded {decoded}, drew {drawn}")
+        if not (start <= sent <= ready <= shown <= end and shown - ready < 1 and shown - sent < 1000 / 60):
+            raise ValueError(f"{name}: frame {seq} sent at {sent}, decoded at {ready}, drawn at {shown}")
+        if i and abs(sent - g["sent"][i - 1] - 1000 / 60) > 0.01:
+            raise ValueError(f"{name}: frame {seq} outside 60 fps cadence")
+
+    if g["cluster"] != cluster or g["kind"] != 2 or g["cluster_writes"] != len(g["flips"]):
+        raise ValueError(f"{name}: unexpected 12.3-inch cluster state or write count")
+    if cluster != 2:
+        if g["flips"] or g["buffers"]:
+            raise ValueError(f"{name}: unexpected mirror activity")
+        return
+    if len(set(g["buffers"])) != 2 or len(g["flips"]) < 30:
+        raise ValueError(f"{name}: expected two mirror buffers and at least 30 flips")
+    previous, last = None, start
+    for when, r1, a, r2, b in g["flips"]:
+        if (r1, r2) != (0x1B6, 0x1B7) or a != b or a not in g["buffers"] or a == previous:
+            raise ValueError(f"{name}: mirror buffers did not alternate on both registers")
+        if not last <= when <= min(end, last + 100):
+            raise ValueError(f"{name}: irregular mirror cadence at {when}")
+        previous, last = a, when
+    if end - last > 100:
+        raise ValueError(f"{name}: mirror stopped before playback ended")
 
 
-def check(what, ok, detail=""):
-    print(("ok    " if ok else "FAILED") + " " + what + detail)
-    if not ok:
-        fails.append(what)
+def measurements(stdout):
+    got = {}
+    for line in stdout.splitlines():
+        if line.startswith("count "):
+            name, _, data = line[6:].partition(" {")
+            if name in got or name not in PHASES:
+                raise ValueError(f"duplicate or unknown phase {name}")
+            g = json.loads("{" + data)
+            validate(name, g)
+            got[name] = {k: g[k] for k in METRICS}
+    if list(got) != list(PHASES):
+        raise ValueError(f"expected phases {list(PHASES)}, got {list(got)}")
+    return got
 
 
-for name, g in got.items():
-    if g["came"]:
-        check(
-            "%s: every frame that comes is decoded and drawn once" % name,
-            abs(g["decoded"] - g["came"]) < 3 and abs(g["drawn"] - g["came"]) < 3,
-            "   %(came)d came, %(decoded)d decoded, %(drawn)d drawn" % g,
-        )
-        check(
-            "%s: drawn as soon as decoded" % name,
-            g["latest"] < 1.0,
-            "   at most %.2f ms later" % g["latest"],
-        )
-    else:
-        check(
-            "%s: nothing is drawn while idle" % name,
-            not g["drawn"] and not g["gl"],
-            "   %(drawn)d drawn, %(gl)d gl" % g,
-        )
-    per = g["came"] or g["seconds"]
-    measured[name + (", per frame" if g["came"] else ", per second")] = {
-        k: round(g[k] / per, 1) for k in METRICS
-    }
+def within_budget(metric, total, baseline):
+    return total * 100 <= baseline * (102 if metric in TIGHT else 110)
 
-if "--accept" in sys.argv:
-    if fails:
-        sys.exit("FAILED: refusing to record failing baseline")
-    with open(BASELINE, "w") as f:
-        json.dump(measured, f, indent=2)
-        f.write("\n")
-    print("Recorded baseline in tests/speed.json")
-    sys.exit(0)
 
-if not os.path.exists(BASELINE):
-    sys.exit("FAILED: tests/speed.json missing; run with --accept first")
+def main():
+    ran = subprocess.run(
+        [sys.executable, os.path.join(HERE, "test_unit.py"), "speed"],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    if ran.returncode:
+        sys.exit(ran.stdout + "FAILED: speed story did not complete as expected")
+    try:
+        measured = measurements(ran.stdout)
+    except (ValueError, KeyError, TypeError) as error:
+        sys.exit(f"FAILED: invalid speed measurements: {error}")
 
-noted, improved = json.load(open(BASELINE)), []
-for name, values in measured.items():
-    for k, v in values.items():
-        old = noted[name][k]
-        limit = old * TIGHT.get(k, 1.10) + (0.5 if k in TIGHT else 1.0)
-        pct = " (%+.0f%%)" % (100 * v / old - 100) if old else ""
-        check("%s: %s" % (name, METRICS[k]), v <= limit, "   %s vs %s%s" % (v, old, pct))
-        if old and v < old / 1.10 - 1.0:
-            improved.append("%s: %s (%s -> %s)" % (name, METRICS[k], old, v))
+    if "--accept" in sys.argv:
+        with open(BASELINE, "w") as f:
+            json.dump(measured, f, indent=2)
+            f.write("\n")
+        print("Recorded window totals in tests/speed.json")
+        return
 
-if improved:
-    print("\nImproved by >10%%; run with --accept to tighten tests/speed.json:\n  " + "\n  ".join(improved))
-if fails:
-    print("\nRegression detected. If intentional, run with --accept and commit tests/speed.json.")
-sys.exit(1 if fails else 0)
+    if not os.path.exists(BASELINE):
+        sys.exit("FAILED: tests/speed.json missing; run with --accept first")
+    with open(BASELINE) as f:
+        noted = json.load(f)
+    failed, improved = False, []
+    for name, values in measured.items():
+        seconds, frames, _ = PHASES[name]
+        per = frames or seconds
+        unit = "frame" if frames else "second"
+        for k, total in values.items():
+            old = noted[name][k]
+            ok = within_budget(k, total, old)
+            failed |= not ok
+            label = f"{name}, per {unit}: {METRICS[k]}"
+            pct = f" ({100 * total / old - 100:+.1f}%)" if old else ""
+            detail = f"{label}   {total / per:.3f} vs {old / per:.3f}{pct}"
+            print("ok    " if ok else "FAILED", detail)
+            if total * 100 < old * 90:
+                improved.append(detail)
+    if improved:
+        print("\nImproved by >10%. Run with --accept to tighten tests/speed.json:\n  " + "\n  ".join(improved))
+    if failed:
+        sys.exit("Regression detected. If intentional, run with --accept and commit tests/speed.json.")
+
+
+if __name__ == "__main__":
+    main()

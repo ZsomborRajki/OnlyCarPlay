@@ -232,8 +232,9 @@ def call(fn, *args):
 
 
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
-work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code", "cluster_writes"), 0)
-decode_out_at, frame_late = None, []
+work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
+track_frames = STORY in ("speed", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey")
+outputs, renders, flips = [], [], []
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -308,7 +309,7 @@ def omx_state(d, new):
 
 
 def on_call(_uc, at, _size, _):
-    global updates, last_error, decode_out_at
+    global updates, last_error
     n = names[(at - STUBS) // 4]
     r = 0
     if n not in ("EnterCriticalSection", "LeaveCriticalSection"):
@@ -454,7 +455,8 @@ def on_call(_uc, at, _size, _):
             else:
                 Cluster.regs[r1], Cluster.regs[r2] = v1, v2
                 Cluster.writes.append((v1, v2))
-                work["cluster_writes"] += 1
+                if STORY == "speed":
+                    flips.append((now, r1, v1, r2, v2))
                 w32(arg(6), 0)
                 r = 1
     elif n == "VirtualQuery":
@@ -801,7 +803,7 @@ def on_call(_uc, at, _size, _):
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
         work["uploaded"] += arg(4) * arg(5) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4)
-        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
+        if arg(6) == 0x1909 and track_frames:
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
     elif n == "glViewport":
@@ -820,12 +822,11 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
-            if decode_out_at is not None:
-                frame_late.append(now - decode_out_at)
-                decode_out_at = None
-            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
+            if track_frames and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
-                if seq < len(Car.sent_at):
+                if STORY == "speed":
+                    renders.append((seq, now))
+                elif seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
@@ -1160,7 +1161,6 @@ uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
 
 
 def decode(d_):
-    global decode_out_at
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
@@ -1172,14 +1172,15 @@ def decode(d_):
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
         for i in range(0, p[14] * p[13], p[14] * 100):
             uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
-        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
-            uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
+        if track_frames:
+            seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
+            uc.mem_write(u32(out + 8) + 4, struct.pack("<I", seq))
+            if STORY == "speed":
+                outputs.append((seq, now))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
         w32(out + 0x40, 0x10)
         d_.made += 1
-        if decode_out_at is None:
-            decode_out_at = now
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
 
 
@@ -3485,7 +3486,6 @@ def popupunread():
 
 
 def speed():
-    """Deterministic per-frame and idle work counts in Unicorn, consumed by tests/test_speed.py."""
     def on_block(_uc, _at, size, _):
         work["code"] += size
 
@@ -3495,16 +3495,28 @@ def speed():
     def measure(name, ms):
         for k in work:
             work[k] = 0
-        frame_late.clear()
-        came0, dec0, drawn0 = len(Car.sent), len(Decoder.given), drawn.get("n", 0)
+        outputs.clear()
+        renders.clear()
+        flips.clear()
+        start_at, first, made, drawn0 = now, len(Car.sent), Decoder.made, drawn.get("n", 0)
         advance(ms)
         got = dict(
             work,
             seconds=ms / 1000,
-            came=len(Car.sent) - came0,
-            decoded=len(Decoder.given) - dec0,
+            start=start_at,
+            first=first,
+            size=Car.size,
+            sent=Car.sent_at[first:],
+            came=len(Car.sent) - first,
+            decoded=Decoder.made - made,
             drawn=drawn.get("n", 0) - drawn0,
-            latest=round(max(frame_late, default=0.0), 3),
+            outputs=outputs,
+            renders=renders,
+            kind=Cluster.kind,
+            cluster=props.get("cluster"),
+            buffers=list(Cluster.buffers),
+            flips=flips,
+            cluster_writes=len(flips),
         )
         print("count", name, json.dumps(got))
 
