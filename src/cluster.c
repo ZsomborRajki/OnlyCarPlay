@@ -402,26 +402,6 @@ static int open_cluster(void)
   return 1;
 }
 
-#if IPLAYVIEW_NEON_SCALE
-static int build_lookups(nv12_lookup *luma, nv12_lookup *chroma, const u16 *map_y, const u16 *map_uv, int width)
-{
-  if (width < 24 || (width & 1) || DISP_W % 16) return 0;
-  for (int x = 0; x < DISP_W; x += 16, luma++, chroma++) {
-    int base = 2 * map_uv[x / 2];
-    if (base > width - 24) base = width - 24;
-    luma->offset = chroma->offset = (u16)base;
-    for (int j = 0; j < 16; j++) {
-      int y = map_y[x + j] - base;
-      int uv = 2 * map_uv[(x + j) / 2] + (j & 1) - base;
-      if ((unsigned)y >= 24 || (unsigned)uv >= 24) return 0;
-      luma->indices[j] = (u8)y;
-      chroma->indices[j] = (u8)uv;
-    }
-  }
-  return 1;
-}
-#endif
-
 static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
 {
   static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
@@ -463,7 +443,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int di
     for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
     for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
 #if IPLAYVIEW_NEON_SCALE
-    use_lookups = build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w);
+    use_lookups = nv12_build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w, DISP_W);
 #endif
     map_src_w = src_w;
   }

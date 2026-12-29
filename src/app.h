@@ -108,10 +108,7 @@ void gl_view_draw(void);
 extern volatile int gl_view_state;
 
 #if IPLAYVIEW_NEON_SCALE
-typedef struct {
-  u16 offset;
-  u8 indices[16];
-} nv12_lookup;
+#include "nv12_lookup.h"
 
 void nv12_scale_row(u8 *dst, const u8 *src, const nv12_lookup *map, int count);
 #endif

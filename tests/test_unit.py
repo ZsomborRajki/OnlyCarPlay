@@ -2607,6 +2607,11 @@ def cluster8():
 
 
 def clusterscale():
+    if STORY == "clusterscale":
+        test = Path(UNIT) / "test_lookup.exe"
+        source = Path(__file__).with_name("test_lookup.c")
+        subprocess.run([sys.executable, "-m", "ziglang", "cc", source, "-o", test], check=True)
+        subprocess.run([test], check=True)
     Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
     Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
     height = 480 if STORY == "clusterscalestock" else 856
