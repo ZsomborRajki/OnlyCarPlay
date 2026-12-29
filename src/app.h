@@ -108,6 +108,12 @@ void gl_view_invalidate(void);
 void gl_view_draw(void);
 extern volatile int gl_view_state;
 
+#if IPLAYVIEW_NEON_SCALE
+#include "nv12_lookup.h"
+
+void nv12_scale_row(u8 *dst, const u8 *src, const nv12_lookup *map, int count);
+#endif
+
 void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
 
 void cluster_init(void);

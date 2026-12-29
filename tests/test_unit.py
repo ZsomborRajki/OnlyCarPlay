@@ -51,6 +51,7 @@ STORIES = [
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
+    "clusterscale", "clusterscalestock",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
@@ -1291,6 +1292,14 @@ def decode(d_):
                 uc.mem_write(u32(out + 8) + offset, bytes([value]) * 8)
             d_.deaf = not d_.burst
         w32(out + 0x10, filled, offset)
+        if STORY in ("clusterscale", "clusterscalestock"):
+            pitch, rows = p[14:16]
+            padding = bytes(pitch - 748)
+            luma = b"".join(row + padding for row in Cluster.luma)
+            chroma = b"".join(row + padding for row in Cluster.chroma)
+            repeats = rows // len(Cluster.luma)
+            uc.mem_write(u32(out + 8), luma * repeats + chroma * repeats)
+            d_.deaf = True
         w32(out + 0x40, 0x10)
         d_.made += 1
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
@@ -3151,6 +3160,45 @@ def cluster8():
     press(4, 0)
     advance(300)
     check("clearing unavailable state returns toggle to OFF", props.get("cluster") == 0, props)
+
+
+def clusterscale():
+    if STORY == "clusterscale":
+        test = Path(UNIT) / "test_lookup.exe"
+        source = Path(__file__).with_name("test_lookup.c")
+        subprocess.run([sys.executable, "-m", "ziglang", "cc", source, "-o", test], check=True)
+        subprocess.run([test], check=True)
+    Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
+    Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
+    height = 480 if STORY == "clusterscalestock" else 856
+    connected(first_size=height == 856)
+    live((10, 244 if height == 480 else 56, 748, height))
+    check("the patterned frame reaches the mirror", until(lambda: Cluster.regs[0x1B6] in Cluster.buffers, 1500))
+
+    def pixel(x, y, width):
+        left = (748 - width) // 2
+        value = (Cluster.luma[y][left + x * width // 640] - 16) * 149 // 2
+        pair = left + 2 * ((x // 2) * width // 640)
+        u, v = (c - 128 for c in Cluster.chroma[y // 2][pair:pair + 2])
+        channels = (129 * u, -25 * u - 52 * v, 102 * v)
+        return bytes(max(0, min(255, (value + delta + 32) >> 6)) for delta in channels) + b"\xff"
+
+    for mode in (0, 1, 2, 3, 0):
+        width, rows = ((748, 560), (704, 528), (640, 480), (748, 620))[mode]
+        rows = min(rows, height)
+        lines = [b"".join(pixel(x, y, width) for x in range(640)) for y in range(len(Cluster.luma))]
+        press(5, mode)
+        for trim in (0, 32, 140):
+            press(7, trim)
+            advance(100)
+            top = max(0, height - rows - trim)
+            expected = b"".join(lines[(top + r * rows // 480) % len(lines)] for r in range(480))
+            buf = Cluster.buffers[Cluster.regs[0x1B6]]
+            check("mirror pixels match nearest-neighbor NV12 for mode %d trim %d" % (mode, trim),
+                  uc.mem_read(buf, len(expected)) == expected)
+
+
+clusterscalestock = clusterscale
 
 
 def clusterunknown():

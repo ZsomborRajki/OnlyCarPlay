@@ -401,6 +401,10 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
   static int map_src_w;
+#if IPLAYVIEW_NEON_SCALE
+  static nv12_lookup lookup_y[DISP_W / 16], lookup_uv[DISP_W / 16];
+  static int use_lookups;
+#endif
   int mode = crop_mode & 3;
   int src_w = mode_w[mode];
   int src_h = mode_h[mode];
@@ -423,6 +427,9 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   if (map_src_w != src_w) {
     for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
     for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
+#if IPLAYVIEW_NEON_SCALE
+    use_lookups = nv12_build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w, DISP_W);
+#endif
     map_src_w = src_w;
   }
   int prev_uv = -1;
@@ -430,10 +437,18 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
     const u8 *yr = y + sy * w + left;
+#if IPLAYVIEW_NEON_SCALE
+    if (use_lookups) nv12_scale_row(scaled_y, yr, lookup_y, DISP_W);
+    else
+#endif
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
     int uv_row = sy >> 1;
     if (uv_row != prev_uv) {
       const u8 *uvr = uv + uv_row * w + left;
+#if IPLAYVIEW_NEON_SCALE
+      if (use_lookups) nv12_scale_row(scaled_uv, uvr, lookup_uv, DISP_W);
+      else
+#endif
       if (!((size_t)uvr & 1u)) {
         const u16 *uvr16 = (const u16 *)(const void *)uvr;
         for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
