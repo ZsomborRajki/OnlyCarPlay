@@ -64,6 +64,7 @@ build/tools/bin/python build.py usb AE
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_page.py build/iplayview/screens
 build/tools/bin/python tests/test_unit.py
+build/tools/bin/python tests/test_speed.py
 ```
 
 ## License
