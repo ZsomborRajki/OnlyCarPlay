@@ -55,7 +55,7 @@ static struct {
   BOOL (*ioctl)(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, void *);
 } gfx;
 
-static HANDLE dtd_handle;
+static HANDLE dtd_handle, worker_event;
 static gfx_obj ugm_obj[2] __attribute__((aligned(64)));
 static int ugm_ctor_done[2], ugm_opened[2];
 static void *pixmap[2];
@@ -401,6 +401,10 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
   static int map_src_w;
+#if IPLAYVIEW_NEON_SCALE
+  static nv12_lookup lookup_y[DISP_W / 16], lookup_uv[DISP_W / 16];
+  static int use_lookups;
+#endif
   int mode = crop_mode & 3;
   int src_w = mode_w[mode];
   int src_h = mode_h[mode];
@@ -423,6 +427,9 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   if (map_src_w != src_w) {
     for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
     for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
+#if IPLAYVIEW_NEON_SCALE
+    use_lookups = nv12_build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w, DISP_W);
+#endif
     map_src_w = src_w;
   }
   int prev_uv = -1;
@@ -430,10 +437,18 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
     const u8 *yr = y + sy * w + left;
+#if IPLAYVIEW_NEON_SCALE
+    if (use_lookups) nv12_scale_row(scaled_y, yr, lookup_y, DISP_W);
+    else
+#endif
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
     int uv_row = sy >> 1;
     if (uv_row != prev_uv) {
       const u8 *uvr = uv + uv_row * w + left;
+#if IPLAYVIEW_NEON_SCALE
+      if (use_lookups) nv12_scale_row(scaled_uv, uvr, lookup_uv, DISP_W);
+      else
+#endif
       if (!((size_t)uvr & 1u)) {
         const u16 *uvr16 = (const u16 *)(const void *)uvr;
         for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
@@ -539,11 +554,13 @@ static DWORD cluster_thread(void *unused)
     }
     const u8 *uv = 0;
     int w = 0, h = 0;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &seq);
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &seq, worker_event);
     if (y) {
       if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
       decoder_release_mirror();
       Sleep(CADENCE_MS);
+    } else if (worker_event) {
+      WaitForSingleObject(worker_event, 20);
     } else {
       Sleep(20);
     }
@@ -564,6 +581,7 @@ static DWORD cluster_thread(void *unused)
 static void ensure_worker(void)
 {
   if (worker_started) return;
+  if (!worker_event) worker_event = CreateEventW(0, 0, 0, 0);
   if (!sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) {
     dev_state = -1;
     return;

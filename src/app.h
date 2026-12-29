@@ -69,7 +69,7 @@ void carplay_set_overlay(int open);
 void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
-void carplay_touch_press(void);
+void carplay_touch_press(u32 point);
 int carplay_can_reset(void);
 int carplay_resetting(void);
 void carplay_reset(void);
@@ -81,7 +81,9 @@ enum {
 };
 
 extern volatile int decoder_failed;
-extern volatile unsigned decoder_frames;
+extern volatile unsigned decoder_frames, decoder_deferred;
+void decoder_request_frame(void);
+int decoder_frame_pending(void);
 extern void (*volatile decoder_on_frame)(void);
 
 int decoder_prepare(void);
@@ -93,7 +95,7 @@ int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
 const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq, HANDLE wake);
 void decoder_release_mirror(void);
 
 int gl_view_init(void);
@@ -101,6 +103,12 @@ void gl_view_place(int x, int y, int w, int h);
 void gl_view_invalidate(void);
 void gl_view_draw(void);
 extern volatile int gl_view_state;
+
+#if IPLAYVIEW_NEON_SCALE
+#include "nv12_lookup.h"
+
+void nv12_scale_row(u8 *dst, const u8 *src, const nv12_lookup *map, int count);
+#endif
 
 void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
 

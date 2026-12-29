@@ -239,6 +239,7 @@ Item {
             objectName: "settings"
             anchors.fill: parent
             visible: view.modalOpen
+            enabled: view.settingsOpen === 1
             gradient: Gradient {
                 GradientStop { position: 0; color: "#121c22" }
                 GradientStop { position: 1; color: "#090e12" }
@@ -519,12 +520,12 @@ Item {
             anchors.centerIn: parent
             width: parent.width
             height: view.pictureHeight
-            enabled: view.showing && !view.modalOpen
+            enabled: view.showing && view.settingsOpen !== 1
             visible: enabled
 
             MouseArea {
                 anchors.fill: parent
-                onPressed: view.command(3, 1)
+                onPressed: view.command(3, ((mouseX + 1) << 16) | mouseY)
             }
         }
 
@@ -535,7 +536,7 @@ Item {
             width: 124
             height: 52
             z: 2
-            enabled: view.showing && !view.modalOpen
+            enabled: view.showing && view.settingsOpen !== 1
             visible: enabled
             onClicked: view.command(8, 1)
         }
