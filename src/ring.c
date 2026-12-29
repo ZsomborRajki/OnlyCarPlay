@@ -19,6 +19,7 @@ static u32 guard_put;
 static int guard_valid;
 
 static u32 ring_at, ring_seen, ring_behind;
+static u32 cover_bytes, cover_mark_ts;
 static u32 scan_at, scan_end;
 static int scan_valid;
 static u32 first_seen_at, got_prev, got_moved_at;
@@ -121,6 +122,8 @@ int ring_open(void)
   ring_at = ring_seen = ring_mem->put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
+  cover_bytes = 0;
+  cover_mark_ts = 0;
   scan_valid = 0;
   got_prev = ring_mem->got;
   got_moved_at = GetTickCount();
@@ -144,6 +147,13 @@ void ring_mark_fresh_key(void)
   ring_lost = 0;
 }
 
+void ring_mark_covered(u32 covered_ts)
+{
+  if (!ring_mem) return;
+  cover_bytes = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
+  cover_mark_ts = covered_ts;
+}
+
 void ring_on_poll(int active, u32 stream)
 {
   if (active && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
@@ -156,6 +166,8 @@ void ring_discard(void)
   ring_at = ring_seen = ring_mem->put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
+  cover_bytes = 0;
+  cover_mark_ts = 0;
   scan_valid = 0;
   need_sps = 1;
   active_has_pps = 0;
@@ -278,6 +290,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     return 0;
   }
   ring_rec_span cur_cfg[2], best_cfg[2], best_key = { 0, 0, 0 };
+  u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
   int cur_cfg_n = 0, cur_cfg_has_sps = 0, best_cfg_n = 0, found = 0;
   int have_sps = !need_sps, have_pps = active_has_pps;
   int skipped_inline_sps = 0, skipped_inline_pps = 0;
@@ -334,6 +347,8 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
               if (info.has_pps) have_pps = 1;
               if (have_pps && (info.has_pps || !skipped_inline_pps)) {
                 best_key = span;
+                best_key_start = scanned_bytes;
+                best_key_end = scanned_bytes + rec_bytes;
                 best_cfg_n = info.has_pps ? 0 : cur_cfg_n;
                 for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
                 found = 1;
@@ -353,6 +368,8 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
           } else if (have_sps && (have_pps || info.has_pps) &&
                      !skipped_inline_sps && (info.has_pps || !skipped_inline_pps)) {
             best_key = span;
+            best_key_start = scanned_bytes;
+            best_key_end = scanned_bytes + rec_bytes;
             best_cfg_n = cur_cfg_n;
             for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
             found = 1;
@@ -383,6 +400,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     }
     pos = next;
     rem -= rec_bytes;
+    scanned_bytes += rec_bytes;
   }
   if (!found) {
     scan_valid = 1;
@@ -414,6 +432,8 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   ring_copy_out(frame_scratch, best_key.from, 0, best_key.len);
   if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < *behind) {
     ring_at = ring_mem->put;
+    cover_bytes = 0;
+    cover_mark_ts = 0;
     ring_lost = 1;
     scan_valid = 0;
     return 0;
@@ -433,11 +453,16 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
 
   int cfg_mask = (have_cfg_sps ? DECODER_CFG_SPS : 0) | (have_cfg_pps ? DECODER_CFG_PPS : 0);
   int idr_cfg_mask = (kf.sps ? DECODER_CFG_SPS : 0) | (kf.has_pps ? DECODER_CFG_PPS : 0);
+  u32 frame_ts = now;
+  if (cover_bytes) {
+    if (best_key_start < cover_bytes) frame_ts = cover_mark_ts;
+    cover_bytes = best_key_end >= cover_bytes ? 0 : cover_bytes - best_key_end;
+  }
   *behind = (ring_mem->put - best_key.next + RING_SIZE) % RING_SIZE;
   ring_at = best_key.next;
   scan_valid = 0;
   frames_in++;
-  decoder_push_key(cfg_len ? cfg_buf : 0, cfg_len, frame_scratch, best_key.len, now, cfg_mask, idr_cfg_mask);
+  decoder_push_key(cfg_len ? cfg_buf : 0, cfg_len, frame_scratch, best_key.len, frame_ts, cfg_mask, idr_cfg_mask);
   return 1;
 }
 
@@ -477,6 +502,8 @@ void ring_pump(u32 now)
   if (behind < ring_behind) {
     ring_at = ring_seen;
     ring_behind = 0;
+    cover_bytes = 0;
+    cover_mark_ts = 0;
     scan_valid = 0;
     ring_lost = 1;
     return;
@@ -504,6 +531,8 @@ void ring_pump(u32 now)
       u32 part = RING_SIZE - from;
       if (!n || n > RING_SIZE - 8) {
         ring_at = ring_seen;
+        cover_bytes = 0;
+        cover_mark_ts = 0;
         ring_lost = 1;
         break;
       }
@@ -514,13 +543,21 @@ void ring_pump(u32 now)
       u32 next = part < n ? padded - part : from + padded;
       if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {
         ring_at = ring_mem->put;
+        cover_bytes = 0;
+        cover_mark_ts = 0;
         ring_lost = 1;
         break;
       }
       behind = (ring_mem->put - next + RING_SIZE) % RING_SIZE;
       ring_at = next;
       scan_valid = 0;
-      if (n != 8) dispatch_frame(n, now);
+      u32 rec_bytes = 4u + padded;
+      u32 frame_ts = now;
+      if (cover_bytes) {
+        frame_ts = cover_mark_ts;
+        cover_bytes = rec_bytes >= cover_bytes ? 0 : cover_bytes - rec_bytes;
+      }
+      if (n != 8) dispatch_frame(n, frame_ts);
     }
     if (ring_lost || decoder_room() > 1) break;
     if (!ring_skip_to_key(end, &behind, now)) break;
