@@ -2982,6 +2982,48 @@ def touchhistory():
     advance(300)
     header = Car.THREAD + 0x108
     start, limit = Car.LIST, Car.LIST + 2000
+    Car.blocked_read, Car.failed_reads = 0xD0390, 1
+    check("a transient session read failure retries the same tap once", tap() and Car.fingers == [1],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(800)
+    Car.touch(7, (300, 400), (340, 400), (350, 400))
+    advance(25)
+    now += 65536 - 175
+    press(8, 0)
+    advance(500)
+    check("Settings swipe stays queued across a full timestamp cycle",
+          Car.get(header + 4) == start + 73 * 20 and not Car.fingers and not Car.touches, Car.fingers)
+    check("a new tap still arrives after the rollover", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    for step, told in ((1, True), (2, False)):
+        press(8, 1)
+        Car.touch(6, *[(300 + step * i, 500) for i in range(90)])
+        advance(645)
+        Car.touch(8, *[(490, 430)] * 4)
+        advance(7)
+        press(8, 0)
+        advance(25)
+        if told:
+            press(3, 1)
+        advance(500)
+        check(f"interleaved Settings drag stays suppressed with told={told}",
+              not Car.fingers and not Car.touches, Car.fingers)
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, 1)
+        advance(500)
+        check("the same finger can tap again after release", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
     for count in (62, 64, 70):
         if count == 70:
             now += 65536 - (int(now) & 0xffff) - 850
