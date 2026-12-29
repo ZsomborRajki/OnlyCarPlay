@@ -90,7 +90,7 @@ STORIES = [
     "glvertices",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck",
-    "unsorted_input_error", "reorder_short_output",
+    "unsorted_input_error", "reorder_short_output", "reorder_offset_output",
     "late_unsorted_executing", "config_only", "home_during_open_retry", "short_unsorted_stream",
     "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
     "loss_drain", "loss_drain_failed", "rival_camera", "rival_popup", "rival_cluster", "rival_cluster_retry", "rival_cluster_stuck",
@@ -112,7 +112,8 @@ STORIES = [
 DIRECT_STORIES = [
     "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
     "direct_small", "direct_cluster_crop",
-    "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context", "direct_ambiguous",
+    "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context",
+    "direct_ambiguous", "direct_ambiguous_timeout", "direct_probe_stripe",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return", "direct_delayed_swap", "direct_no_fence",
     "direct_probe_sync_failure", "direct_probe_wait_failure",
@@ -356,7 +357,7 @@ class Direct:
     pending_gpu = {}
     last_drawn_addr = None
     in_render = False
-    ambiguous = STORY == "direct_ambiguous"
+    ambiguous = STORY in ("direct_ambiguous", "direct_ambiguous_timeout")
     return_delay, returning = 0, None
     gpu_delay = 80
     withhold_swaps = 0
@@ -1991,7 +1992,14 @@ def decode(d_):
             uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
             if STORY == "clusterstatic":
                 d_.deaf = True
-        if not Cluster.patterned and not (STORY == "clusterresize" and p[13] == 480):
+        if STORY == "direct_probe_stripe":
+            pixels = p[14] * p[15]
+            uc.mem_write(out_va, b"\x10" * pixels + b"\x80" * (pixels // 2))
+            frame_id = d_.made + 1
+            row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
+            for r_i in range(407, 413):
+                uc.mem_write(out_va + r_i * p[14], row_y)
+        elif not Cluster.patterned and not (STORY == "clusterresize" and p[13] == 480):
             frame_id = d_.made + 1
             row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
             row_uv = bytes(64 + ((x * 29 + frame_id * 11) % 128) for x in range(p[14]))
@@ -2029,6 +2037,9 @@ def decode(d_):
             d_.deaf = not d_.burst
         if STORY == "reorder_short_output" and not d_.reorder:
             filled = 748 * 856 * 3 // 2 - 1
+        elif STORY == "reorder_offset_output" and not d_.reorder:
+            offset = 16
+            filled = p[14] * p[15] * 3 // 2 - offset
         w32(out + 0x10, filled, offset)
         w32(out + 0x40, 0x10)
         d_.made += 1
@@ -6446,13 +6457,16 @@ def reorder_partial_stuck():
 
 def reorder_short_output():
     connected()
-    check("incomplete NV12 callbacks cannot publish a picture",
+    check("unusable unsorted NV12 callbacks cannot publish a picture",
           until(lambda: Car.says == [3, 6], 6000) and Decoder.made > 20 and not drawn.get("n", 0),
           (Decoder.made, drawn, Car.says))
     check("the next display claim recovers with complete stock output",
-          until(lambda: props["live"] == 2 and drawn.get("n", 0) > 5, 6000) and
-          Decoder.reorder == 1 and Decoder.reorder_sets == [0] and Car.says == [3, 6, 3],
-          (Decoder.reorder, Decoder.reorder_sets, Car.says, props))
+          until(lambda: props["live"] == 2 and Direct.direct_draws > 5, 6000) and
+          Decoder.reorder == 1 and Decoder.reorder_sets == [0] and Decoder.ports[1][4] == 8 and Car.says == [3, 6, 3],
+          (Decoder.reorder, Decoder.reorder_sets, Decoder.ports[1][4], Direct.direct_draws, Car.says, props))
+
+
+reorder_offset_output = reorder_short_output
 
 
 def late_unsorted_executing():
@@ -6617,20 +6631,23 @@ def direct_probe_loss():
 
 def direct_partial():
     connected()
+    live()
+    advance(800)
     if STORY == "direct_partial":
-        live()
-        advance(800)
         check("one transient unsorted allocation failure recovers in sorted mode with zero-copy buffers",
               Decoder.allocation_failures == Decoder.freed == 1 and Decoder.ports[1][4] == 8
               and Decoder.reorder_sets == [0] and Decoder.reorder == 1
               and Direct.direct_draws > 20 and props["live"] == 2,
               (Decoder.reorder_sets, Decoder.freed, Direct.direct_draws, props))
     else:
-        advance(6000)
-        check("partial allocation without reorder retry or Idle confirmation retains the component",
-              Decoder.allocation_failures == 1 and not Decoder.freed and not Direct.direct_draws
-              and now_is("live", "car", "requested", "stopping") == (-6, -1, 0, 0),
-              (Decoder.allocation_failures, Decoder.freed, props))
+        check("one transient sorted allocation failure retries in place and plays zero-copy with eight buffers",
+              Decoder.allocation_failures == 1 and Decoder.freed == 0 and Decoder.ports[1][4] == 8
+              and not Decoder.reorder_sets and Decoder.reorder == 1
+              and Direct.direct_draws > 20 and props["live"] == 2,
+              (Decoder.allocation_failures, Decoder.freed, Decoder.ports[1][4], Direct.direct_draws, props))
+        host_quit()
+        advance(3000)
+        check_clean_exit()
 
 
 direct_partial_no_reorder = direct_partial
@@ -6754,6 +6771,31 @@ def direct_ambiguous():
           (Direct.reads, Direct.direct_draws, Direct.finishes))
     Direct.ambiguous = False
     check("informative colour selects RGBA", until(lambda: Direct.direct_draws > 20, 1500) and props["live"] == 2)
+
+
+def direct_ambiguous_timeout():
+    connected()
+    advance(4500)
+    check("persistently ambiguous frames fail cleanly within the probe budget and release the display",
+          Direct.direct_draws == 0 and Direct.finishes == 1
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+
+
+def direct_probe_stripe():
+    connected()
+    live()
+    advance(2000)
+    check("rotating probe rows finds a narrow stripe off row 16n+3 and draws zero-copy",
+          Direct.direct_draws > 80 and Direct.finishes == 0 and props["live"] == 2,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, props))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
 
 
 def direct_import_failure():

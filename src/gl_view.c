@@ -51,6 +51,7 @@ enum {
   PIXMAP_BGRA8888 = 2,
   TEST_H = 16,
   MAX_TEST_W = 800,
+  PROBE_MAX_LOOKS = 180,
   DIRECT_RELEASE_WAIT_MS = 1000
 };
 
@@ -129,6 +130,8 @@ static const float quad_verts[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 
 static direct_prog_t direct_progs[2];
 static int direct_order = -1;
+static int direct_looks;
+static u32 direct_cur_gen;
 
 typedef struct {
   void *display;
@@ -231,6 +234,7 @@ void gl_view_invalidate(void)
   direct_cache_count = remaining;
   if (!remaining && ok) direct_cache_gen = 0;
   if (!ok) direct_release_failed = 1;
+  direct_looks = 0;
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
   if (ev_direct_released) SetEvent(ev_direct_released);
   decoder_release_gl(ok && !direct_release_failed, ok && !direct_release_failed ? -2 : -1);
@@ -549,11 +553,16 @@ static int direct_verify(const decoder_image *image, direct_slot *slot, int cw, 
   const u8 *src = image->data;
   int stride = image->stride, rows = image->rows;
   if (cw <= 0 || cw > MAX_TEST_W || ch < TEST_H) return -2;
+  int row_off = (direct_looks * 5 + 3) % TEST_H;
+  int x_off = direct_looks % 5;
+  int n_bands = ch / TEST_H;
+  int start_band = direct_looks >= TEST_H ? (direct_looks - TEST_H) % n_bands : 0;
   int best_start = -1, best_span = 40;
-  for (int s = 0; s <= ch - TEST_H; s += TEST_H) {
-    const u8 *row = src + (u32)(s + 3) * (u32)stride;
+  for (int b = 0; b < n_bands; b++) {
+    int s = ((start_band + b) % n_bands) * TEST_H;
+    const u8 *row = src + (u32)(s + row_off) * (u32)stride;
     int low = 255, high = 0;
-    for (int x = 0; x < cw; x += 5) {
+    for (int x = x_off; x < cw; x += 5) {
       int v = row[x];
       if (v < low) low = v;
       if (v > high) high = v;
@@ -561,6 +570,7 @@ static int direct_verify(const decoder_image *image, direct_slot *slot, int cw, 
     if (high - low > best_span) {
       best_span = high - low;
       best_start = s;
+      if (direct_looks >= TEST_H) break;
     }
   }
   if (best_start < 0) return -1;
@@ -708,13 +718,22 @@ static void draw_locked(void)
 
   int drew = 0;
   if (direct_order < 0) {
+    if (direct_cur_gen != image.gen) {
+      direct_cur_gen = image.gen;
+      direct_looks = 0;
+    }
     int res = direct_verify(&image, slot, fw, fh);
-    if (gl_ready < 0 || res == -1) goto restore_attrib;
+    if (gl_ready < 0) goto restore_attrib;
+    if (res == -1) {
+      if (++direct_looks >= PROBE_MAX_LOOKS) fatal = 1;
+      goto restore_attrib;
+    }
     if (res < 0) {
       fatal = 1;
       goto restore_attrib;
     }
     direct_order = res;
+    direct_looks = 0;
   }
 
   const direct_prog_t *dp = &direct_progs[direct_order];

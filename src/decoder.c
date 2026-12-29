@@ -154,8 +154,8 @@ static void configure_output_layout(void)
 
 static int complete_picture(const omx_buf *b)
 {
-  return b && b->data && output_span && b->offset <= b->room && b->filled >= output_payload &&
-         b->filled >= output_span && b->filled <= b->room - b->offset;
+  return b && b->data && !b->offset && output_span && b->filled >= output_payload &&
+         b->filled >= output_span && b->filled <= b->room;
 }
 
 static int on_fill_done(omx_comp *h, void *app, omx_buf *b)
@@ -353,7 +353,7 @@ static int open_omx(int w, int h, int gen)
     for (u32 i = 0; i < port_def[k][4]; i++) {
       omx_buf *b = 0;
       if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) {
-        if (!omx_unsorted || allocation_failed || b) return 0;
+        if (allocation_failed || b) return 0;
         allocation_failed = 1;
         if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) return 0;
       }
@@ -365,8 +365,8 @@ static int open_omx(int w, int h, int gen)
       }
     }
   }
-  if (allocation_failed) {
-    if (omx_unsorted) __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
+  if (allocation_failed && omx_unsorted) {
+    __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
     return 0;
   }
   if (!wait_omx_state(OMX_IDLE)) return 0;
@@ -664,16 +664,19 @@ static void publish_batch(omx_buf **batch, u32 count)
     const omx_buf *out = batch[i];
     if (!out || !out->filled) continue;
     omx_errors = 0;
-    if (!complete_picture(out) || out->offset) continue;
+    if (!complete_picture(out)) continue;
     if (!is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
   }
   if (!latest) return;
   omx_buf *b = *latest;
   u32 ts = buf_timestamp(b);
-  int k = find_out_buf(b);
-  if (k < 0) return;
   sys_lock_enter(&dec_lock);
   if (!capture_active_locked() || is_covered_frame(ts, start_gen)) {
+    sys_lock_leave(&dec_lock);
+    return;
+  }
+  int k = find_out_buf(b);
+  if (k < 0) {
     sys_lock_leave(&dec_lock);
     return;
   }
