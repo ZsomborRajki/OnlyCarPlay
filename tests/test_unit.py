@@ -50,7 +50,7 @@ STORIES = [
     "settingssaves",
     "settingsslow",
     "settingsfail",
-    "settingsclose", "settingscloseflush", "settingswrite", "settingsshort", "settingsrecover",
+    "settingsretryclose", "settingsretrycloseflush", "settingswrite", "settingsshort", "settingsrecover",
     "settingsrecoverempty", "settingspartialbackup", "settingsstuck",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
@@ -3346,11 +3346,11 @@ def settingsfail():
           and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
 
 
-def settingsclose():
+def settingsretryclose():
     connected()
     live()
     press(8, 1)
-    if STORY == "settingsclose":
+    if STORY == "settingsretryclose":
         Cluster.open_failures = 3
     else:
         Cluster.flush_failures = 3
@@ -3362,7 +3362,7 @@ def settingsclose():
     advance(600)
     cfg = Path(real(HOME + "data\\cluster.cfg"))
     check("closing Settings retries the unsaved choice while still running",
-          Cluster.opens == 4 and Cluster.flushes == (1 if STORY == "settingsclose" else 4)
+          Cluster.opens == 4 and Cluster.flushes == (1 if STORY == "settingsretryclose" else 4)
           and cfg.read_bytes() == bytes([1, 0, 44]), Cluster.opens)
     press(8, 1)
     press(9, 44)
@@ -3372,7 +3372,7 @@ def settingsclose():
           Cluster.opens == 4 and len(Cluster.backups) == 1, (Cluster.opens, Cluster.backups))
 
 
-settingscloseflush = settingsclose
+settingsretrycloseflush = settingsretryclose
 
 
 def settingswrite():
