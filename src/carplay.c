@@ -164,6 +164,7 @@ static int try_resume_after_pause(int *lent, u32 changed, u32 covered_at, u32 *s
   dipo_prev_status = SAID_CARPLAY;
   *since = *decoded_at = changed;
   *given = ring_frames_in();
+  decoder_watch_output();
   *lent = 0;
   return resumed;
 }
@@ -422,6 +423,7 @@ static DWORD carplay_worker(void *unused)
       decoded = decoder_frames;
       ring_mark_fresh_key();
       given = ring_frames_in();
+      decoder_watch_output();
       continue;
     }
     ring_pump(now);
@@ -434,6 +436,7 @@ static DWORD carplay_worker(void *unused)
       decoded = decoder_frames;
       decoded_at = now;
       given = ring_frames_in();
+      decoder_watch_output();
       if (carplay_live != CARPLAY_LIVE_ACTIVE) {
         live_since = now;
         covered_at = 0;
@@ -456,12 +459,12 @@ static DWORD carplay_worker(void *unused)
       continue;
     }
     int stalled_decode = ring_frames_in() - given > 20 && now - decoded_at > 3000;
+    int first_timeout = decoded_at == since && now - since > 12000;
     int retry_stream = ring_was_lost() ||
                        (decoded_at != since && !dipo_st.stream && dipo_st.owner == OWNER_PHONE) ||
-                       (decoded_at == since && now - since > 12000) ||
-                       stalled_decode;
+                       first_timeout || stalled_decode;
     if (retry_stream) {
-      if (stalled_decode) decoder_force_sorted();
+      if (first_timeout || stalled_decode) decoder_fallback_if_stalled();
       if (!dipo_release_display()) {
         live_open = 0;
         end_session(CARPLAY_LIVE_RESTORE_FAILED);

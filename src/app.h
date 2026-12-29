@@ -90,7 +90,8 @@ enum {
 };
 
 int decoder_prepare(void);
-void decoder_force_sorted(void);
+void decoder_watch_output(void);
+void decoder_fallback_if_stalled(void);
 void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
 void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
