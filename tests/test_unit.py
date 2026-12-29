@@ -34,7 +34,7 @@ STORIES = [
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
-    "frameburst", "framealloc", "frameresize",
+    "frameburst", "framebounds", "framealloc", "frameresize",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
@@ -1185,17 +1185,14 @@ def decode(d_):
         if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
-        w32(out + 0x10, p[14] * p[15] * 3 // 2)
-        w32(out + 0x40, 0x10)
+        filled, offset = p[14] * p[15] * 3 // 2, 0
         if d_.burst:
-            value = d_.burst.pop(0)
-            if value > 0:
-                uc.mem_write(u32(out + 8), bytes([value]) * 8)
-                if STORY == "frameburst":
-                    w32(out + 0x10, 748 * 856 * 3 // 2)
-            else:
-                w32(out + 0x10, -value)
+            value, filled, offset = d_.burst.pop(0)
+            if value:
+                uc.mem_write(u32(out + 8) + offset, bytes([value]) * 8)
             d_.deaf = not d_.burst
+        w32(out + 0x10, filled, offset)
+        w32(out + 0x40, 0x10)
         d_.made += 1
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
 
@@ -2829,9 +2826,26 @@ def clusterpersist():
           not Cluster.writes and not Cluster.opened_dtd, props)
 
 
+def bounded_frames(height, marker):
+    rows = (height + 15) & ~15
+    span = 768 * (rows + height // 2 - 1) + 748
+    return [(marker, span, 12), (marker + 1, 748 * height * 3 // 2, 0), (marker + 2, span - 1, 12)]
+
+
 def frameburst():
     connected()
-    Decoder.burst = [81, 92, 0, -1] if STORY == "frameburst" else [81, 92]
+    full = 768 * 864 * 3 // 2
+    Decoder.burst = [(81, full, 0), (92, full, 0)]
+    if STORY == "frameburst":
+        Decoder.burst += [(0, 0, 0), (0, 1, 0)]
+    if STORY == "framebounds":
+        Decoder.burst = bounded_frames(856, 92)[1:]
+        check("truncated frames are recycled", until(lambda: Decoder.deaf and len(Decoder.free_out) == 6, 5000))
+        advance(300)
+        check("truncated frames cannot activate playback", not Decoder.notifications and "at" not in drawn and
+              now_is("live", "pictureHeight") == (1, 0), props)
+        Decoder.burst = [(81, full, 0)] + bounded_frames(856, 92)
+        Decoder.deaf = False
     if STORY == "framealloc":
         Decoder.failing = "full frame"
     check("the output burst returns every buffer", until(lambda: Decoder.deaf and len(Decoder.free_out) == 6, 5000))
@@ -2850,7 +2864,7 @@ def frameburst():
     if STORY == "frameburst":
         flips = len(Cluster.writes)
         Decoder.failing = "full frame"
-        Decoder.burst = [104, 0]
+        Decoder.burst = [(104, full, 0), (0, 0, 0)]
         Decoder.deaf = False
         advance(400)
         check("a dropped burst cannot replay the previous picture on the mirror",
@@ -2862,14 +2876,14 @@ def frameburst():
         advance(400)
         check("the old image cannot activate a new size", Decoder.freed == 1 and
               now_is("live", "pictureHeight") == (1, 0), props)
-        Decoder.burst = [103, 0]
+        Decoder.burst = bounded_frames(480, 103) + [(0, 0, 0)]
         Decoder.deaf = False
         live((10, 244, 748, 480))
         check("one usable resized picture suffices", Decoder.notifications == 2 and
               drawn[0x1909] == (748, 480, bytes([103]) * 8), drawn)
 
 
-framealloc = frameresize = frameburst
+framebounds = framealloc = frameresize = frameburst
 
 
 def framebuffergrow():
@@ -3325,7 +3339,7 @@ def settingsframes():
           Decoder.made - made >= 200 and Decoder.copied == copied and Decoder.notifications == signals
           and len(Decoder.free_out) == 5 and Car.says == [3] and props["live"] == 2,
           (Decoder.made - made, Decoder.copied - copied, Decoder.notifications - signals, Car.says))
-    Decoder.burst = [193]
+    Decoder.burst = [(193, 768 * 864 * 3 // 2, 0)]
     advance(25)
     check("one final picture is pending", Decoder.deaf and len(Decoder.free_out) == 5)
     press(8, 0)
@@ -3334,7 +3348,7 @@ def settingsframes():
           drawn.get("sample") == 193 and len(Decoder.free_out) == 6 and Decoder.copied == copied + size, drawn)
     press(8, 1)
     Decoder.deaf = False
-    Decoder.burst = [165]
+    Decoder.burst = [(165, 768 * 864 * 3 // 2, 0)]
     signals = Decoder.notifications
     advance(150)
     check("an idle stream gives the last output back without a center wakeup",

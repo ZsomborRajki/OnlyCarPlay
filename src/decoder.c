@@ -574,7 +574,7 @@ static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
     if (!out->data || out->offset > out->room || out->filled < payload) continue;
     u32 available = out->room - out->offset;
     if (out == previous && deferred_gen != start_gen) continue;
-    if (out->filled <= available && span <= available && !is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
+    if (span <= out->filled && out->filled <= available && !is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
   }
   if (!latest) return;
   omx_buf *b = *latest;
