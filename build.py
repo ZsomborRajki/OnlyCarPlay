@@ -102,6 +102,11 @@ def build_usb(letters):
         sys.executable, HERE / "ihu" / "vbf.py", "pack", PKG, out,
         "--sw-version", letters, "--app-version", CONF["VersionName"],
     ])
+    vbf = next(out.glob("*.vbf"))
+    target = out / f"{CONF['ApplicationName']}_v{CONF['VersionName']}.vbf"
+    if vbf != target:
+        vbf.rename(target)
+        print(f"renamed {vbf.name} -> {target.name}")
 
 
 if __name__ == "__main__":

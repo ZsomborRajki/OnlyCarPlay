@@ -19,26 +19,29 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 - A Volvo SPA head unit running **Sensus IHU 3.2** with working factory Apple CarPlay.
 - **Homebrew** ([aaayd/SPAppstore](https://github.com/aaayd/SPAppstore/tree/main)) installed on the head unit. If you do not have it yet, follow the install instructions in the [SPAppstore README](https://github.com/aaayd/SPAppstore/tree/main#install) using the latest release.
-- A USB stick formatted as **FAT32**.
 
-### Steps
+### Option 1: Direct from Homebrew (recommended)
 
-1. Build the deployment VBF package (use any two uppercase letters, e.g. `AE`):
+1. Open **Homebrew** on the center display.
+2. Go to **Repositories** -> **Add repository** and type:
+   ```
+   ZsomborRajki/iPlayView
+   ```
+   *(Or find `iPlayView` under **Repositories** -> **Discover**.)*
+3. Open the **Apps** tab and tap **iPlayView** to install. Future updates will appear automatically in Homebrew.
+
+### Option 2: Install from USB via Homebrew
+
+1. Download `iPlayView_v1.0.0.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
    build/tools/bin/python build.py usb AE
    ```
-   This creates `build/iplayview/usb/iPlayVie_v1.0.0.vbf`.
-2. Copy the `.vbf` file to the **root** of your FAT32 USB stick (not inside a subfolder).
-3. Plug the USB stick into the car and open **Homebrew** on the center display.
-4. Open the **Repositories** tab and tap **Install from USB**.
-5. Select the `iPlayView` VBF file to install it. Homebrew installs it in seconds and keeps any replaced version so you can roll back or remove it later from the **Installed** tab.
-6. Safely remove the USB stick and launch **iPlayView** from your apps list.
+   This creates `build/iplayview/usb/iPlayView_v1.0.0.vbf`.
+2. Copy `iPlayView_v1.0.0.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
+4. Select `iPlayView_v1.0.0.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
-> **Note:** `iPlayView` uses PackageID `0x000000CE`. If you previously installed Lysview Lite in that slot, installing `iPlayView` replaces it in place.
-
-## TODO
-
-- [ ] Publish `iPlayView` as a Homebrew-discoverable repository (or submit it to [SPAppstore-Repo](https://github.com/aaayd/SPAppstore-Repo)) so users can install and update it directly from **Homebrew -> Repositories -> Discover** without a USB stick.
+> **Note:** `iPlayView` uses PackageID `0x000000CE`. If you previously installed Lysview in that slot via Homebrew, Homebrew will warn you and replace it in place.
 
 ## Build and test locally
 
