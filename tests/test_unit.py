@@ -21,6 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
+    "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -377,6 +378,8 @@ def on_call(_uc, at, _size, _):
         raise AssertionError("unexpected process control")
     elif n == "WaitForSingleObject":
         e, ms = arg(0), arg(1)
+        if STORY == "pendingqueue" and files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.stream and Car.says == [3]:
+            Car.put(0xD0390, 3)
         if files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.locked:
             def ours():
                 held.append(files[e])
@@ -618,6 +621,8 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
+            Car.put(0xD03AC, Car.INPUT + 0x400)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -837,6 +842,7 @@ class Car:
     signalled, woken, locked, waits, todo, busy, slow = False, False, False, False, [], 0, 0
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
+    grant_delay = 300
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
@@ -955,7 +961,7 @@ class Car:
             c.mem[0xD03B9] = 0
             if not c.mem[0xD03BC] and c.get(0xD0398) == 0:
                 c.asked_phone.append(now)
-                soon_done.append((now + 300, lambda: c.event(c.phone_takes)))
+                soon_done.append((now + c.grant_delay, lambda: c.event(c.phone_takes)))
         if v != 3 or not c.mem[0xD03ED]:
             c.mem[0xD03BC] = 0
 
@@ -2105,6 +2111,60 @@ def cancelrace():
     check("cancel during take() exits cleanly with no error", now_is("car", "live", "requested") == (2, 0, 0)
           and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
     live()
+
+
+def pendingdeadline():
+    if STORY == "pendingdeadline":
+        Car.grant_delay = 12500
+    elif STORY == "pendinggap":
+        Car.phone_sends = False
+    elif STORY == "pendingecho":
+        said = Car.said
+
+        def interrupt(status):
+            said(status)
+            if status == 3 and Car.asked_phone:
+                said(0)
+
+        Car.said = interrupt
+    connected()
+    if STORY == "pendingprevious":
+        Car.put(0xC2ADC, 3)
+    check("the start is outstanding", until(lambda: Car.asked_phone, 5000) and not Car.stream)
+    if STORY == "pendingdeadline":
+        advance(11500)
+    elif STORY == "pendinggap":
+        check("the unanswered attempt has just been released", until(lambda: Car.says == [3, 6], 15000))
+    before = len(Car.written)
+    press(2, 0)
+    if STORY in ("pendingdeadline", "pendingprevious"):
+        advance(750 if STORY == "pendingdeadline" else 150)
+        check("the handoff still waits for the grant", Car.says == [3] and picture_size() == Car.OURS, props)
+        advance(1500)
+        check("the grant was stopped and the original status restored",
+              Car.says == [3, 6] and not Car.stream and not Car.asked_menu and Car.get(Car.SCREEN + 0x1C) == 0
+              and Car.get(0xC2ADC) == (3 if STORY == "pendingprevious" else 6)
+              and now_is("live", "requested", "stopping") == (0, 0, 0), (props, Car.says))
+        return
+    advance(2200)
+    check("an unresolved or replaced start cannot report a clean handoff",
+          now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
+    if STORY == "pendinggap":
+        check("cancel prevents another attempt", Car.says == [3, 6])
+        return
+    check("no stop was sent against another claim", Car.says == [3] and Car.stream, Car.says)
+    if STORY == "pendingqueue":
+        check("the session changed at queue acquisition", Car.get(0xD0390) == 3)
+    else:
+        check("no request or status writes after takeover",
+              not any(a in (0xD03B9, 0xC2ADC) for a, _ in Car.written[before:]))
+        if STORY == "pendingrace":
+            check("the input changed before release", Car.get(0xD03AC) != Car.INPUT)
+        else:
+            check("the camera keeps its display", Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2)
+
+
+pendingprevious = pendingecho = pendingrace = pendingqueue = pendinggap = pendingdeadline
 
 
 def pendingcancel():

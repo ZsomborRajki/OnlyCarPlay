@@ -96,7 +96,7 @@ static void end_session(int reason)
   carplay_live = CARPLAY_LIVE_IDLE;
   decoder_stop();
   int restored = dipo_restore_touch_rects();
-  int released = dipo_release_display();
+  int released = dipo_release_display(reason == CARPLAY_LIVE_NO_PICTURE ? DIPO_EXHAUSTED : DIPO_HANDOFF);
   if (!restored || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
   else carplay_live = reason;
   carplay_w = 0;
@@ -431,6 +431,7 @@ static DWORD carplay_worker(void *unused)
       if (!sync_touch_and_size(now, &looked)) continue;
     }
     if (fresh && carplay_w && !ring_needs_sps()) {
+      dipo_confirm_start();
       decoded = decoder_frames;
       decoded_at = now;
       given = ring_frames_in();
@@ -460,7 +461,7 @@ static DWORD carplay_worker(void *unused)
                        (decoded_at == since && now - since > PHONE_START_MS) ||
                        (ring_frames_in() - given > 20 && now - decoded_at > 3000);
     if (retry_stream) {
-      if (!dipo_release_display()) {
+      if (!dipo_release_display(DIPO_RETRY)) {
         live_open = 0;
         end_session(CARPLAY_LIVE_RESTORE_FAILED);
         continue;

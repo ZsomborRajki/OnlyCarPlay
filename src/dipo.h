@@ -63,8 +63,10 @@ int dipo_apply_sizes(int on, int allow_now);
 int dipo_place_touch_rects(const u32 rect[4], int allow_now);
 int dipo_restore_touch_rects(void);
 int dipo_claim_display(int (*allow)(void));
+void dipo_confirm_start(void);
 int dipo_display_released(void);
-int dipo_release_display(void);
+enum dipo_release_mode { DIPO_HANDOFF, DIPO_RETRY, DIPO_EXHAUSTED };
+int dipo_release_display(enum dipo_release_mode mode);
 
 void ring_init(void);
 void ring_wake(void);
