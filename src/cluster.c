@@ -55,7 +55,7 @@ static struct {
   BOOL (*ioctl)(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, void *);
 } gfx;
 
-static HANDLE dtd_handle;
+static HANDLE dtd_handle, worker_event;
 static gfx_obj ugm_obj[2] __attribute__((aligned(64)));
 static int ugm_ctor_done[2], ugm_opened[2];
 static void *pixmap[2];
@@ -470,14 +470,13 @@ static int fail_cluster(void)
 
 static int push_frame(const u8 *y, const u8 *uv, int w, int h)
 {
-  u32 a = 0, b = 0, order = 0, t = GetTickCount();
+  u32 a = 0, b = 0, order = 0;
   if (held || dev_state <= 0) return 0;
   if (stopping || !enabled) {
     close_cluster();
     return 0;
   }
   if (w < DISP_W || h < DISP_H) return 0;
-  if (frame_count && t - last_flip_at < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - (t - last_flip_at));
   render_nv12(buf_virt[buf_idx], y, uv, w, h);
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
   if (owning && !(is_our_addr(a) && is_our_addr(b))) {
@@ -517,9 +516,20 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   return 1;
 }
 
+static void wake_cluster(void)
+{
+  if (worker_event) SetEvent(worker_event);
+}
+
+static void wait_cluster(u32 ms)
+{
+  if (worker_event) WaitForSingleObject(worker_event, ms);
+  else Sleep(ms);
+}
+
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0, seen_rev = 0;
+  u32 seq = 0, seen_rev = 0, deadline = GetTickCount();
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
@@ -527,7 +537,13 @@ static DWORD cluster_thread(void *unused)
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       seq = 0;
       seen_rev = cfg_rev;
-      Sleep(100);
+      wait_cluster(100);
+      deadline = GetTickCount();
+      continue;
+    }
+    u32 start = GetTickCount();
+    if ((int)(deadline - start) > 0) {
+      wait_cluster(deadline - start);
       continue;
     }
     if (seen_rev != cfg_rev) {
@@ -537,7 +553,7 @@ static DWORD cluster_thread(void *unused)
     const u8 *uv = 0;
     int w = 0, h = 0;
     u32 next_seq = seq;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &next_seq);
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &next_seq, worker_event);
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
       if (stopping || !enabled || !carplay_is_showing()) continue;
@@ -556,9 +572,12 @@ static DWORD cluster_thread(void *unused)
     if (y) {
       if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
       decoder_release_mirror();
-      Sleep(CADENCE_MS);
+      u32 end = GetTickCount();
+      deadline = (end - start >= CADENCE_MS ? end : start) + CADENCE_MS;
+      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline = last_flip_at + MIN_FLIP_MS;
     } else {
-      Sleep(20);
+      wait_cluster(20);
+      deadline = GetTickCount();
     }
   }
   close_cluster();
@@ -577,6 +596,7 @@ static DWORD cluster_thread(void *unused)
 static void ensure_worker(void)
 {
   if (worker_started) return;
+  if (!worker_event) worker_event = CreateEventW(0, 0, 0, 0);
   if (!sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) {
     dev_state = -1;
     return;
@@ -599,6 +619,7 @@ void cluster_set_enabled(int on)
   if (stopping) return;
   if (!on) {
     enabled = 0;
+    wake_cluster();
     if (dev_state < 0 && !owning) dev_state = 0;
     save_config();
     return;
@@ -614,6 +635,7 @@ void cluster_set_enabled(int on)
   ensure_worker();
   if (dev_state >= 0) {
     enabled = 1;
+    wake_cluster();
     save_config();
   }
 }
@@ -631,6 +653,7 @@ void cluster_set_mode(int mode)
   if ((unsigned)mode < 4) {
     crop_mode = mode;
     cfg_rev++;
+    wake_cluster();
     save_config();
   }
 }
@@ -646,6 +669,7 @@ void cluster_set_trim(int trim)
   if (trim > 140) trim = 140;
   crop_trim = trim & ~1;
   cfg_rev++;
+  wake_cluster();
   save_config();
 }
 
@@ -660,6 +684,7 @@ int cluster_shutdown(void)
   stopping = 1;
   __sync_synchronize();
   if (!worker_started) return 1;
+  wake_cluster();
   for (u32 t = GetTickCount(); !worker_done && GetTickCount() - t < 4000; ) Sleep(20);
   if (!worker_done) {
     cluster_emergency_restore();

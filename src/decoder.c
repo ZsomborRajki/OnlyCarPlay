@@ -62,7 +62,7 @@ typedef struct { int w, h, x, y, cw, ch; } stream_spec;
 static stream_spec want_spec, active_spec;
 static volatile int gen_asked, gen_done, running, shutdown_failed, threads_ready;
 static sys_lock dec_lock;
-static HANDLE ev_work, ev_room, ev_state, ev_filled;
+static HANDLE ev_work, ev_room, ev_state, ev_filled, mirror_waiter;
 
 volatile unsigned decoder_frames;
 volatile int decoder_failed;
@@ -552,8 +552,11 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   gl_fresh = 1;
   frame_ts[slot] = ts;
   frame_gen[slot] = gen_done;
-  sys_lock_leave(&dec_lock);
   decoder_frames++;
+  HANDLE wake = mirror_waiter;
+  mirror_waiter = 0;
+  sys_lock_leave(&dec_lock);
+  if (wake) SetEvent(wake);
   if (decoder_on_frame) decoder_on_frame();
 }
 
@@ -877,7 +880,7 @@ const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh)
   return y;
 }
 
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq, HANDLE wake)
 {
   const u8 *y = 0;
   if (!threads_ready) return 0;
@@ -890,6 +893,7 @@ const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
     *uv = y + frame_w * frame_h;
     *seq = decoder_frames;
   }
+  mirror_waiter = y ? 0 : wake;
   sys_lock_leave(&dec_lock);
   return y;
 }
