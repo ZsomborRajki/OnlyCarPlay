@@ -146,7 +146,8 @@ static unsigned gl_tex[4];
 static int tex_w[2], tex_h[2], tex_slot;
 static const float quad_verts[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
 
-static int direct_policy, direct_try_marked;
+static volatile int direct_policy;
+static int direct_try_marked;
 static direct_prog_t direct_progs[2];
 static int direct_order = -1;
 static int direct_looks;
@@ -251,7 +252,7 @@ int gl_view_init(void)
 #undef LOAD_OPT
   gl_finish = sys_sym(dll, "glFinish");
   int egl_ok = have_opt && gl_finish ? load_egl() : 0;
-  direct_policy = init_direct_policy(egl_ok == 2);
+  __atomic_store_n(&direct_policy, init_direct_policy(egl_ok == 2), __ATOMIC_RELEASE);
   int status = GL_DIRECT_PENDING;
   if (!have_opt || !gl_finish || egl_ok == 0) status = GL_DIRECT_NO_EGL;
   else if (egl_ok == 1) status = GL_DIRECT_NO_FENCE;
@@ -267,9 +268,17 @@ int gl_view_direct_status(void)
   return __atomic_load_n(&direct_status, __ATOMIC_ACQUIRE);
 }
 
+void gl_view_note_direct_open(void)
+{
+  if (__atomic_load_n(&direct_policy, __ATOMIC_ACQUIRE) != DIRECT_POLICY_NO) {
+    __atomic_store_n(&direct_status, GL_DIRECT_PENDING, __ATOMIC_RELEASE);
+  }
+}
+
 void gl_view_note_no_bufs(void)
 {
-  if (__atomic_load_n(&direct_status, __ATOMIC_ACQUIRE) == GL_DIRECT_PENDING) {
+  int s = __atomic_load_n(&direct_status, __ATOMIC_ACQUIRE);
+  if (s == GL_DIRECT_PENDING || s == GL_DIRECT_ACTIVE) {
     __atomic_store_n(&direct_status, GL_DIRECT_NO_BUFS, __ATOMIC_RELEASE);
   }
 }
@@ -515,8 +524,8 @@ static void poll_direct_fences_locked(void)
 
 static int release_direct_cache_gl(void)
 {
-  if (!direct_cache_count) {
-    set_try_mark(0);
+  if (!direct_cache_count && !__atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) {
+    if (!direct_release_failed) set_try_mark(0);
     return !direct_release_failed;
   }
   if (direct_release_failed || gl_ready <= 0) {
@@ -612,7 +621,7 @@ static direct_slot *ensure_cached_slot(const decoder_image *image)
       return 0;
     }
     if (!release_direct_cache_gl()) return 0;
-    direct_policy = DIRECT_POLICY_NO;
+    __atomic_store_n(&direct_policy, DIRECT_POLICY_NO, __ATOMIC_RELEASE);
     __atomic_store_n(&direct_status, GL_DIRECT_FALLBACK, __ATOMIC_RELEASE);
     decoder_set_direct_enabled(0);
   } else if (handle) {
@@ -733,9 +742,15 @@ static int direct_verify(const decoder_image *image, int cw, int ch)
       void *sync = slot->display ? egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0) : 0;
       if (!sync) {
         result = -3;
-      } else if (!egl_api.destroy_sync(slot->display, sync)) {
-        direct_release_failed = 1;
-        result = -3;
+      } else {
+        int st = egl_api.client_wait_sync(slot->display, sync, 0, 0);
+        if (st != EGL_CONDITION_SATISFIED_KHR && st != EGL_TIMEOUT_EXPIRED_KHR) result = -3;
+        if (!egl_api.destroy_sync(slot->display, sync)) {
+          slot->sync = sync;
+          slot->sync_display = slot->display;
+          __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image->idx, __ATOMIC_RELEASE);
+          result = -3;
+        }
       }
     }
   }
@@ -777,7 +792,7 @@ static int probe_image(const decoder_image *image, int cw, int ch)
     __atomic_store_n(&direct_status, GL_DIRECT_NO_FENCE, __ATOMIC_RELEASE);
   }
   if (res == -2 || res == -3) {
-    direct_policy = DIRECT_POLICY_NO;
+    __atomic_store_n(&direct_policy, DIRECT_POLICY_NO, __ATOMIC_RELEASE);
     decoder_set_direct_enabled(0);
   }
   return DECODER_DIRECT_OFF;
@@ -1004,7 +1019,7 @@ release:
         } else {
           mode = DECODER_DIRECT_OFF;
           gpu_slot = -2;
-          direct_policy = DIRECT_POLICY_NO;
+          __atomic_store_n(&direct_policy, DIRECT_POLICY_NO, __ATOMIC_RELEASE);
           __atomic_store_n(&direct_status, sync_failed ? GL_DIRECT_NO_FENCE : GL_DIRECT_FALLBACK, __ATOMIC_RELEASE);
           decoder_set_direct_enabled(0);
         }
@@ -1022,7 +1037,7 @@ release:
           __atomic_store_n(&direct_status, GL_DIRECT_ACTIVE, __ATOMIC_RELEASE);
         }
         if (fresh && direct_policy != DIRECT_POLICY_GOOD && ++direct_frames >= 100) {
-          direct_policy = DIRECT_POLICY_GOOD;
+          __atomic_store_n(&direct_policy, DIRECT_POLICY_GOOD, __ATOMIC_RELEASE);
           set_mark(L"direct.good", 1);
           set_mark(L"direct.try2", 0);
           set_try_mark(0);

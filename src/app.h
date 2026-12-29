@@ -133,6 +133,7 @@ void gl_view_invalidate(void);
 void gl_view_draw(void);
 void gl_view_poll_direct(void);
 int gl_view_direct_status(void);
+void gl_view_note_direct_open(void);
 void gl_view_note_no_bufs(void);
 int gl_view_needs_release(void);
 int gl_view_release_direct(void);
