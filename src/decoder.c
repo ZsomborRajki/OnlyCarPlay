@@ -1341,12 +1341,18 @@ mirror_generation decoder_release_mirror(void)
   return generation;
 }
 
+int decoder_mirror_current(mirror_generation generation)
+{
+  sys_lock_enter(&dec_lock);
+  int current = mirror_current(generation);
+  sys_lock_leave(&dec_lock);
+  return current;
+}
+
 int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes)
 {
   sys_lock_enter(&mirror_lock);
-  sys_lock_enter(&dec_lock);
-  int ok = mirror_flip == FLIP_IDLE && mirror_current(generation);
-  sys_lock_leave(&dec_lock);
+  int ok = mirror_flip == FLIP_IDLE && decoder_mirror_current(generation);
   if (ok) {
     mirror_pixels = pixels;
     mirror_bytes = bytes;

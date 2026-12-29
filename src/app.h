@@ -121,6 +121,7 @@ void decoder_stop(void);
 int decoder_stopped(void);
 int decoder_take_gl(int *w, int *h, decoder_image *image);
 mirror_generation decoder_release_mirror(void);
+int decoder_mirror_current(mirror_generation generation);
 int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
 int decoder_end_mirror_flip(void);
 
