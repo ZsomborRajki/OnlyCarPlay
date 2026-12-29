@@ -128,7 +128,7 @@ int gl_view_release_direct(void);
 void gl_view_shutdown(void);
 extern volatile int gl_view_state;
 
-void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
+void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *uv, int count);
 
 void cluster_init(void);
 void cluster_wake(void);

@@ -163,7 +163,6 @@ typedef struct {
 static direct_slot direct_cache[DECODER_MAX_DIRECT];
 static int direct_cache_count;
 static u32 direct_cache_gen;
-static int direct_use_fence;
 static volatile u32 direct_sync_mask;
 static volatile int direct_release_req;
 static int direct_release_failed;
@@ -228,8 +227,8 @@ static int load_egl(void)
   egl_api.create_sync = get_proc("eglCreateSyncKHR");
   egl_api.destroy_sync = get_proc("eglDestroySyncKHR");
   egl_api.client_wait_sync = get_proc("eglClientWaitSyncKHR");
-  direct_use_fence = egl_api.create_sync && egl_api.destroy_sync && egl_api.client_wait_sync;
-  return egl_api.create_image && egl_api.destroy_image;
+  return egl_api.create_image && egl_api.destroy_image &&
+         egl_api.create_sync && egl_api.destroy_sync && egl_api.client_wait_sync;
 }
 
 int gl_view_init(void)
@@ -710,6 +709,15 @@ static int direct_verify(const decoder_image *image, int cw, int ch)
     int bgra = verify_order(0, slot->tex, best_start, cw, ch, stride, rows, got);
     int rgba = gl_ready > 0 ? verify_order(1, slot->tex, best_start, cw, ch, stride, rows, got) : -1;
     if (bgra >= 0 && rgba >= 0 && (bgra || rgba)) result = bgra && rgba ? -1 : rgba;
+    if (result >= 0) {
+      void *sync = slot->display ? egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0) : 0;
+      if (!sync) {
+        result = -3;
+      } else if (!egl_api.destroy_sync(slot->display, sync)) {
+        direct_release_failed = 1;
+        result = -3;
+      }
+    }
   }
   if (gl_ready > 0) {
     glBindFramebuffer(GL_FRAMEBUFFER, (unsigned)prev_fbo);
@@ -742,6 +750,8 @@ static int probe_image(const decoder_image *image, int cw, int ch)
   if (res == -2) {
     set_mark(L"direct.bad", 1);
     set_mark(L"direct.try2", 0);
+  }
+  if (res == -2 || res == -3) {
     direct_policy = DIRECT_POLICY_NO;
     decoder_set_direct_enabled(0);
   }
@@ -919,33 +929,25 @@ static void draw_locked(void)
     glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (use_direct) {
-      if (direct_use_fence) {
-        if (slot->sync) {
-          if (slot->sync_display && egl_api.destroy_sync(slot->sync_display, slot->sync)) {
-            slot->sync = 0;
-            slot->sync_display = 0;
-            __atomic_and_fetch(&direct_sync_mask, ~(1u << (unsigned)image.idx), __ATOMIC_RELEASE);
-          } else {
-            direct_release_failed = 1;
-          }
+      if (slot->sync) {
+        if (slot->sync_display && egl_api.destroy_sync(slot->sync_display, slot->sync)) {
+          slot->sync = 0;
+          slot->sync_display = 0;
+          __atomic_and_fetch(&direct_sync_mask, ~(1u << (unsigned)image.idx), __ATOMIC_RELEASE);
+        } else {
+          direct_release_failed = 1;
         }
-        if (!direct_release_failed) {
-          void *sync = slot->display ? egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0) : 0;
-          if (sync) {
-            slot->sync = sync;
-            slot->sync_display = slot->display;
-            __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image.idx, __ATOMIC_RELEASE);
-            gpu_slot = image.idx;
-          } else {
-            direct_use_fence = 0;
-            gl_finish();
-            if (!destroy_direct_syncs_locked()) direct_release_failed = 1;
-            else gpu_slot = -2;
-          }
+      }
+      if (!direct_release_failed) {
+        void *sync = slot->display ? egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0) : 0;
+        if (sync) {
+          slot->sync = sync;
+          slot->sync_display = slot->display;
+          __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image.idx, __ATOMIC_RELEASE);
+          gpu_slot = image.idx;
+        } else {
+          draw_error = 1;
         }
-      } else {
-        gl_finish();
-        gpu_slot = -2;
       }
     }
     if (mode == DECODER_DIRECT_PROBE) {
@@ -957,7 +959,7 @@ static void draw_locked(void)
     glVertexAttribPointer(0, size, (unsigned)type, (unsigned char)normalized, stride, ptr);
     gl_view_state = 1;
 release:
-    if (use_direct && gl_ready > 0) draw_error = drain_errors();
+    if (use_direct && gl_ready > 0 && drain_errors()) draw_error = 1;
     if (gl_ready < 0 && !gl_view_state) {
       if (image.mode) {
         if (direct_cache_count) direct_release_failed = 1;

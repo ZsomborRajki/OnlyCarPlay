@@ -117,7 +117,7 @@ DIRECT_STORIES = [
     "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context", "direct_ambiguous",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return", "direct_delayed_swap", "direct_no_fence",
-    "direct_delayed_release",
+    "direct_probe_sync_failure", "direct_sync_failure", "direct_delayed_release",
     "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
     "direct_draw_failure", "direct_draw_host_error", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
     "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_teardown_host_error",
@@ -364,6 +364,7 @@ class Direct:
     reads = 0
     imports = destroys = finishes = swap_seq = 0
     import_failure = False
+    sync_failure = STORY == "direct_probe_sync_failure"
     draw_failure = False
     gl_error = draw_errors = rejected_imports = context_losses = 0
 
@@ -631,7 +632,7 @@ def on_call(_uc, at, _size, _):
         if STORY == "framepitch" and Decoder.source <= src < Decoder.limit:
             assert src + count <= Decoder.limit, "copy exceeds decoder output"
             Decoder.transfers.append(count)
-        if count == 640 * 4:
+        if count == 640 * 8:
             for phys, buf in Cluster.buffers.items():
                 if buf <= dst < buf + 640 * 480 * 4:
                     Cluster.row_copies[phys] += 1
@@ -1369,7 +1370,7 @@ def on_call(_uc, at, _size, _):
         if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR") and (Direct.fence_enabled or not fence_sym):
             r = stub(name)
     elif n == "eglCreateSyncKHR":
-        r = Direct.create_sync(arg(0))
+        r = 0 if Direct.sync_failure else Direct.create_sync(arg(0))
     elif n == "eglClientWaitSyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
         r = 0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5
@@ -4540,12 +4541,12 @@ def clustercrop():
     total = 0
     for i, phys in enumerate(Cluster.buffers):
         eligible = direct and (STORY != "clustermixed" or i == 0)
-        expected = 0 if eligible else 480 * flips[phys]
+        expected = 0 if eligible else 240 * flips[phys]
         total += expected
         copies = Cluster.row_copies[phys]
-        check("surface %d has %d BGRA row copies across %d flips" % (i, copies, flips[phys]),
+        check("surface %d has %d BGRA row-pair copies across %d flips" % (i, copies, flips[phys]),
               copies == expected, (copies, expected))
-    check("total BGRA row copies match the selected paths", sum(Cluster.row_copies.values()) == total,
+    check("total BGRA row-pair copies match the selected paths", sum(Cluster.row_copies.values()) == total,
           (Cluster.row_copies, total))
 
 
@@ -7102,20 +7103,45 @@ def direct_delayed_swap():
 def direct_no_fence():
     connected()
     live()
-    check("without fence sync, direct mode preserves texture caching with synchronized draws",
-          until(lambda: Direct.direct_draws >= 20, 1500)
-          and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0
-          and Direct.finishes >= Direct.direct_draws and Direct.sub_after_direct == 0,
-          (Direct.direct_draws, Direct.imports, Direct.destroys, Direct.finishes, Direct.sub_after_direct))
-    Direct.withhold_swaps = 3
-    advance(600)
-    check("synchronized cached fallback remains safe when swaps are withheld",
-          not Direct.overwrite_errors and props["live"] == 2, (Direct.overwrite_errors, props))
-    place(3)
-    check("Home teardown releases cached images cleanly without fence sync",
-          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures and not Direct.syncs)
+    advance(1600)
+    check("missing EGL_KHR_fence_sync keeps stock OMX capacity and packed playback without per-frame glFinish",
+          Decoder.ports[1][4] == 6 and not Direct.reads and not Direct.direct_draws
+          and Direct.finishes == 0 and drawn["n"] > 65 and props["live"] == 2,
+          (Decoder.ports[1][4], Direct.reads, Direct.direct_draws, Direct.finishes, drawn["n"], props))
     host_quit()
-    advance(3000)
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_probe_sync_failure():
+    connected()
+    live()
+    advance(1600)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("failing eglCreateSyncKHR during probe releases probe cache with one teardown glFinish and resumes packed video",
+          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and drawn["n"] > 65 and props["live"] == 2 and "direct.bad" not in files_now and "direct.try" not in files_now,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, drawn["n"], props, files_now))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_sync_failure():
+    connected()
+    live()
+    check("direct rendering starts before fence creation fails", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.sync_failure = True
+    before = Direct.direct_draws
+    advance(1200)
+    check("mid-session eglCreateSyncKHR failure drains once and falls back to packed video without per-frame glFinish",
+          Direct.direct_draws == before + 1 and Direct.finishes == 1 and Direct.sub_after_direct > 50
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and props["live"] == 2,
+          (Direct.direct_draws, before, Direct.finishes, Direct.sub_after_direct, Direct.images, Direct.textures, Direct.syncs, props))
+    host_quit()
+    advance(5000)
     check_clean_exit()
 
 
