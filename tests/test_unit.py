@@ -47,6 +47,7 @@ STORIES = [
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
+    "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
 ]
@@ -1015,12 +1016,22 @@ class Car:
                                 c.sent.append(b"\0\0\0\1" + pad_u)
                                 c.sent_at.append(now)
                 before_put = u32(c.DATA + 4)
-                if key and STORY in ("guardaud", "guardstock"):
+                if key and STORY in ("guardaud", "guardstock", "guardzero", "guardoversize", "guardedge"):
                     units.insert(0, b"\x09\xf0")
-                if STORY == "guardannex":
+                if key and STORY in ("guardzero", "guardoversize", "guardedge"):
+                    filler = 252 - sum(4 + len(u) for u in units[:-1]) - 4
+                    units.insert(-1, b"\x0c" + b"\xff" * (filler - 2) + b"\x80")
+                if key and STORY in ("guard362", "guard363", "guard364", "guard368"):
+                    units[0] = b"\x67" + units[0][1:]
+                    units[-1] = units[-1][:int(STORY[-3:]) - 9 - sum(map(len, units[:-1]))]
+                    payload = b"".join(b"\0\0\1" + u for u in units)
+                elif STORY == "guardannex":
                     payload = b"".join(b"\0\0\0\1" + u for u in units)
                 else:
                     payload = b"".join(struct.pack(">I", len(u)) + u for u in units)
+                if key and STORY in ("guardzero", "guardoversize"):
+                    size = 0 if STORY == "guardzero" else len(payload) - 256 + 1
+                    payload = payload[:252] + struct.pack(">I", size) + payload[256:]
                 if key and STORY == "guardshort":
                     payload = struct.pack(">I", len(units[0]) + 1) + units[0]
                 wait = c.write(struct.pack("<Q", 0), payload)
@@ -3117,7 +3128,34 @@ def guardaud():
           (Car.played, Car.lost, n))
 
 
-guardannex = guardaud
+guardannex = guardedge = guardaud
+
+
+def guard362():
+    connected()
+    live()
+    advance(500)
+    check("three-byte Annex B start codes retain full-height playback beside the AVCC length match",
+          Car.played == Car.lost == 0 and len(Decoder.given) > 25,
+          (Car.played, Car.lost, len(Decoder.given)))
+
+
+guard364 = guard368 = guard362
+
+
+def guardzero():
+    connected()
+    check("an invalid AVCC length ending at the snapshot boundary preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardoversize = guardzero
+
+
+def guard363():
+    connected()
+    check("exact AVCC framing without an AVCC SPS preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
 
 
 def guardstock():
