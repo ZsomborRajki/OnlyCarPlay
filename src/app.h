@@ -84,10 +84,15 @@ extern volatile int decoder_failed;
 extern volatile unsigned decoder_frames;
 extern void (*volatile decoder_on_frame)(void);
 
+enum {
+  DECODER_CFG_SPS = 1,
+  DECODER_CFG_PPS = 2
+};
+
 int decoder_prepare(void);
 void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
-void decoder_push(const u8 *data, u32 len, u32 ts, int kind);
-void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int self_contained);
+void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
+void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
 int decoder_room(void);
 int decoder_frame_since(u32 since);
 void decoder_stop(void);

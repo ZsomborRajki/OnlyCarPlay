@@ -278,8 +278,9 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     return 0;
   }
   ring_rec_span cur_cfg[2], best_cfg[2], best_key = { 0, 0, 0 };
-  int cur_cfg_n = 0, best_cfg_n = 0, best_self = 0, found = 0;
-  int have_sps = !need_sps, have_pps = active_has_pps, skipped_inline_sps = 0;
+  int cur_cfg_n = 0, cur_cfg_has_sps = 0, best_cfg_n = 0, found = 0;
+  int have_sps = !need_sps, have_pps = active_has_pps;
+  int skipped_inline_sps = 0, skipped_inline_pps = 0;
   for (int recs = 0; recs < MAX_SCAN_RECS && rem > 4u; recs++) {
     if (pos == RING_SIZE) {
       if (end == RING_SIZE) break;
@@ -304,43 +305,78 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
             if (info.sps_ok) {
               cur_cfg[0] = span;
               cur_cfg_n = 1;
+              cur_cfg_has_sps = 1;
               have_sps = 1;
-              if (info.has_pps) have_pps = 1;
               skipped_inline_sps = 0;
+              if (info.has_pps) {
+                have_pps = 1;
+                skipped_inline_pps = 0;
+              }
             } else {
               cur_cfg_n = 0;
+              cur_cfg_has_sps = 0;
               have_sps = 0;
             }
           } else if (info.has_pps) {
-            if (cur_cfg_n < 2) cur_cfg[cur_cfg_n++] = span;
+            if (cur_cfg_n == 0 || !cur_cfg_has_sps) {
+              cur_cfg[0] = span;
+              cur_cfg_n = 1;
+            } else {
+              cur_cfg[1] = span;
+              cur_cfg_n = 2;
+            }
             have_pps = 1;
+            skipped_inline_pps = 0;
           }
         } else if (info.has_idr) {
           if (info.has_sps) {
             if (info.sps_ok) {
               if (info.has_pps) have_pps = 1;
-              if (have_pps) {
+              if (have_pps && (info.has_pps || !skipped_inline_pps)) {
                 best_key = span;
-                best_self = info.has_pps;
                 best_cfg_n = info.has_pps ? 0 : cur_cfg_n;
                 for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
                 found = 1;
               }
               have_sps = 1;
-              cur_cfg_n = 0;
               skipped_inline_sps = 1;
+              if (info.has_pps) {
+                cur_cfg_n = 0;
+                cur_cfg_has_sps = 0;
+                skipped_inline_pps = 1;
+              }
             } else {
               have_sps = 0;
               cur_cfg_n = 0;
+              cur_cfg_has_sps = 0;
             }
-          } else if (have_sps && (have_pps || info.has_pps) && !skipped_inline_sps) {
+          } else if (have_sps && (have_pps || info.has_pps) &&
+                     !skipped_inline_sps && (info.has_pps || !skipped_inline_pps)) {
             best_key = span;
-            best_self = 0;
             best_cfg_n = cur_cfg_n;
             for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
             found = 1;
-            if (info.has_pps) have_pps = 1;
-            cur_cfg_n = 0;
+            if (info.has_pps) {
+              have_pps = 1;
+              skipped_inline_pps = 1;
+            }
+          }
+        } else {
+          if (info.has_sps) {
+            if (info.sps_ok) {
+              have_sps = 1;
+              skipped_inline_sps = 1;
+              cur_cfg_n = 0;
+              cur_cfg_has_sps = 0;
+            } else {
+              have_sps = 0;
+              cur_cfg_n = 0;
+              cur_cfg_has_sps = 0;
+            }
+          }
+          if (info.has_pps) {
+            have_pps = 1;
+            skipped_inline_pps = 1;
           }
         }
       }
@@ -395,11 +431,13 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   }
   if (have_cfg_pps || kf.has_pps) active_has_pps = 1;
 
+  int cfg_mask = (have_cfg_sps ? DECODER_CFG_SPS : 0) | (have_cfg_pps ? DECODER_CFG_PPS : 0);
+  int idr_cfg_mask = (kf.sps ? DECODER_CFG_SPS : 0) | (kf.has_pps ? DECODER_CFG_PPS : 0);
   *behind = (ring_mem->put - best_key.next + RING_SIZE) % RING_SIZE;
   ring_at = best_key.next;
   scan_valid = 0;
   frames_in++;
-  decoder_push_key(cfg_len ? cfg_buf : 0, cfg_len, frame_scratch, best_key.len, now, best_self && !cfg_len);
+  decoder_push_key(cfg_len ? cfg_buf : 0, cfg_len, frame_scratch, best_key.len, now, cfg_mask, idr_cfg_mask);
   return 1;
 }
 
@@ -419,9 +457,10 @@ static void dispatch_frame(u32 len, u32 now)
   }
   if (f.has_pps) active_has_pps = 1;
   if (need_sps) return;
-  if (!f.has_vcl) decoder_push(frame_scratch, len, now, 1);
-  else if (f.has_idr) decoder_push_key(0, 0, frame_scratch, len, now, f.sps && f.has_pps);
-  else decoder_push(frame_scratch, len, now, 0);
+  int cfg_mask = (f.sps ? DECODER_CFG_SPS : 0) | (f.has_pps ? DECODER_CFG_PPS : 0);
+  if (!f.has_vcl) decoder_push(frame_scratch, len, now, 1, cfg_mask);
+  else if (f.has_idr) decoder_push_key(0, 0, frame_scratch, len, now, 0, cfg_mask);
+  else decoder_push(frame_scratch, len, now, 0, cfg_mask);
 }
 
 void ring_pump(u32 now)

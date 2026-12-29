@@ -42,6 +42,7 @@ STORIES = [
     "clustercamerastart",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
+    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
@@ -2758,6 +2759,77 @@ def backlog_nokey():
     check("queued P-frames drain in exact order and return to live once decoder catches up",
           props["live"] == 2 and Decoder.given == Car.sent[:n_end] and len(Car.sent) - n_end < 4,
           (n_end, len(Car.sent)))
+
+
+def backlog_splitcfg_multi_idr():
+    connected()
+    live()
+    advance(120)
+    orig_write = Car.write
+    Car.write = lambda *_: 20
+    Decoder.delay = 5000
+    Decoder.ready = now + 5000
+    for i in range(30):
+        p = b"\x21" + bytes([1 + (i * 13 + j) % 250 for j in range(600)])
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
+    advance(80)
+    sps480, pps_base = settings(748, 480)
+    pps_new = pps_base + b"\x55"
+    idr_a = b"\x25" + b"\xAA" * 600
+    idr_b = b"\x25" + b"\xBB" * 600
+    for u in (sps480, pps_new, idr_a, idr_b):
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(u)) + u)
+    advance(40)
+    Decoder.delay = 0
+    Decoder.ready = now
+    advance(500)
+    expected_b = b"\0\0\0\1" + sps480 + b"\0\0\0\1" + pps_new + b"\0\0\0\1" + idr_b
+    fed_a = any(b"\xAA" * 600 in d for d in Decoder.given)
+    fed_b = any(d == expected_b for d in Decoder.given)
+    check("saturated scan carries split SPS/PPS forward past IDR A to IDR B and switches to 480 lines",
+          fed_b and not fed_a and props["pictureHeight"] == 480 and
+          drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
+          (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_inline_cfg_trim():
+    connected()
+    live()
+    advance(120)
+    orig_write = Car.write
+    Car.write = lambda *_: 20
+    Decoder.delay = 5000
+    Decoder.ready = now + 5000
+    for i in range(6):
+        p = b"\x21" + bytes([10 + i]) * 400
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
+    advance(40)
+    sps856, pps_base = settings(748, 856)
+    pps_new = pps_base + b"\x77"
+    idr1 = b"\x25" + b"\xD1" * 600
+    inline_rec = b"".join(struct.pack(">I", len(u)) + u for u in (sps856, pps_new, idr1))
+    orig_write(struct.pack("<Q", 0), inline_rec)
+    mid_ps = []
+    for i in range(3):
+        p = b"\x21" + bytes([0xE0 + i]) * 400
+        mid_ps.append(p)
+        orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
+    advance(30)
+    idr2 = b"\x25" + b"\xCC" * 600
+    orig_write(struct.pack("<Q", 0), struct.pack(">I", len(idr2)) + idr2)
+    advance(30)
+    Decoder.delay = 0
+    Decoder.ready = now
+    advance(400)
+    expected_idr1 = b"\0\0\0\1" + sps856 + b"\0\0\0\1" + pps_new + b"\0\0\0\1" + idr1
+    expected_idr2 = b"\0\0\0\1" + idr2
+    idx1 = next((i for i, d in enumerate(Decoder.given) if d == expected_idr1), -1)
+    idx2 = next((i for i, d in enumerate(Decoder.given) if d == expected_idr2), -1)
+    dropped_mid = all(not any(p in d for d in Decoder.given) for p in mid_ps)
+    check("trimming for a bare IDR preserves queued inline SPS/PPS while dropping stale P-frames",
+          idx1 >= 0 and idx2 > idx1 and dropped_mid and
+          props["live"] == 2 and Car.says == [3] and Car.lost == 0,
+          (idx1, idx2, dropped_mid, props["live"], Car.says, Car.lost))
 
 
 def swipes():
