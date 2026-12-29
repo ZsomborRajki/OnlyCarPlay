@@ -3420,6 +3420,41 @@ def touchhistory():
         Car.fingers.clear()
         Car.touches.clear()
 
+    Car.touch(6, (300, 400), (300, 400), (300, 400))
+    advance(5)
+    Car.touch(8, (500, 400), (500, 400))
+    advance(16)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("an intact interleaved tap arrives from its first down", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    for told in (False, True):
+        press(8, 1)
+        Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+        Car.put(header + 4, start + 20)
+        Car.touch(8, *[(500 + i, 500) for i in range(70)])
+        advance(800)
+        press(8, 0)
+        advance(30)
+        Car.touch(6, (300, 400), (340, 400), (350, 400))
+        advance(3)
+        if told:
+            press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"an evicted Settings down blocks the swipe suffix with told={told}",
+              not Car.fingers and not Car.touches, (Car.fingers, Car.touches))
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check("a release ends suppression after the down leaves the window", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
     for count in (62, 64, 70):
         if count == 70:
             now += 65536 - (int(now) & 0xffff) - 850

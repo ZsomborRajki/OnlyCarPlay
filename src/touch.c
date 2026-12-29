@@ -84,7 +84,32 @@ static int press_distance(u32 point, const touch_sample *sample, int *exact)
   return dx * dx + dy * dy;
 }
 
-static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u32 picture, u32 seq, int pressed)
+typedef struct {
+  u32 fingers[64];
+  int count;
+} touch_prefix;
+
+static int prefix_index(const touch_prefix *prefix, u32 finger)
+{
+  int i = 0;
+  while (i < prefix->count && prefix->fingers[i] != finger) i++;
+  return i;
+}
+
+static void evict_samples(touch_prefix *prefix, const touch_sample *hist, int n)
+{
+  for (int i = 0; i < n; i++) {
+    int index = prefix_index(prefix, hist[i].finger);
+    if (hist[i].down) {
+      if (index == prefix->count && index < 64) prefix->fingers[prefix->count++] = hist[i].finger;
+    } else if (index < prefix->count) {
+      prefix->fingers[index] = prefix->fingers[--prefix->count];
+    }
+  }
+}
+
+static int find_gesture(const touch_sample *hist, int n, const touch_prefix *prefix,
+                        u32 now, u32 before, u32 picture, u32 seq, int pressed)
 {
   const touch_press *press = &presses[seq & 1];
   u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
@@ -98,9 +123,11 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
     const touch_sample *first = &hist[from], *last = &hist[end - 1];
     if ((before && (int)(first->time - before) <= 0) || (int)(first->time - picture) < 0 ||
         (int)(now - first->time) > 1500) break;
+    if (!pressed && finger != hist[n - 1].finger) continue;
     int prev = from - 1;
     while (prev >= 0 && hist[prev].finger != finger) prev--;
-    if (prev >= 0 && hist[prev].down) {
+    if (prev >= 0 && hist[prev].down) continue;
+    if (prev < 0 && prefix_index(prefix, finger) < prefix->count) {
       if (!pressed) return -1;
       continue;
     }
@@ -114,10 +141,10 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
     int i = end;
     for (; i < n; i++) {
       if (hist[i].finger != finger) continue;
-      if (!last->down || hist[i].down) break;
+      if (!last->down) break;
       last = &hist[i];
     }
-    if (i < n || (last->down && delta < 0 && end < n)) continue;
+    if (i < n || (last->down && delta < 0 && last != &hist[n - 1])) continue;
     best = from;
     distance = d;
     if (point != 1 && d == 0 && (delta >= 0 || (exact && last->down))) return best;
@@ -155,7 +182,8 @@ static DWORD touch_worker(void *unused)
 {
   static touch_sample hist[64], samples[64];
   int retained = 0;
-  u32 retained_base = 0;
+  touch_prefix prefix = { 0 };
+  u32 retained_offset = 0;
   int waits = 0;
   u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0, overlay_gen = 0;
   (void)unused;
@@ -200,22 +228,22 @@ static DWORD touch_worker(void *unused)
         (end - start) % sizeof(touch_sample) == 0 && (limit - start) % sizeof(touch_sample) == 0) {
       u32 bytes = end - start;
       if (bytes > sizeof hist) bytes = sizeof hist;
-      u32 base = end - bytes;
+      u32 base = end - bytes, offset = base - start;
       if (dipo_read(base, samples, bytes)) {
         n = (int)(bytes / sizeof(touch_sample));
         now = GetTickCount();
-        u32 shift = base - retained_base;
-        if (shift && retained) {
-          if (shift >= (u32)retained * sizeof(touch_sample) || shift % sizeof(touch_sample)) {
-            retained = 0;
-          } else {
-            int skipped = (int)(shift / sizeof(touch_sample));
-            retained -= skipped;
-            for (int i = 0; i < retained; i++) hist[i] = hist[i + skipped];
-          }
+        if (!retained || offset < retained_offset || n < retained) {
+          prefix.count = 0;
+          retained = 0;
+        } else if (offset > retained_offset) {
+          int skipped = (int)((offset - retained_offset) / sizeof(touch_sample));
+          if (skipped > retained) skipped = retained;
+          evict_samples(&prefix, hist, skipped);
+          retained -= skipped;
+          for (int i = 0; i < retained; i++) hist[i] = hist[i + skipped];
         }
         update_history(hist, samples, n, retained, now);
-        retained_base = base;
+        retained_offset = offset;
         retained = n;
       }
     }
@@ -224,7 +252,7 @@ static DWORD touch_worker(void *unused)
       waits = 0;
       continue;
     }
-    int from = find_gesture(hist, n, now, before, picture, seq, pressed);
+    int from = find_gesture(hist, n, &prefix, now, before, picture, seq, pressed);
     if (from == 0 && end - start > sizeof hist) from = -1;
     int swipe = 0;
     if (from >= 0 && !pressed && now - last_sent > 100) {
@@ -234,7 +262,7 @@ static DWORD touch_worker(void *unused)
                     f->y >= (u32)FULL_Y && f->y < (u32)(FULL_Y + 52);
       if (!in_pill) {
         for (int i = from + 1; i < n; i++) {
-          if (hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
+          if (hist[i].finger == f->finger && hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
         }
         if (from && !f[-1].down && f[-1].x == (u32)carplay_x && f[-1].y == (u32)carplay_y &&
             f->time - f[-1].time < 60) {
