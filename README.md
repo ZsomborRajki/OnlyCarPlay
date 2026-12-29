@@ -32,6 +32,8 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 ### Option 2: Install from USB via Homebrew
 
+The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a standalone USB package as installable on other generations when the repository listing is unavailable. Confirm your unit is IHU 3.2 before using USB installation.
+
 1. Download `iPlayView_v1.0.3.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
    build/tools/bin/python build.py usb AH
