@@ -40,7 +40,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "clusterpersist1",
+    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "clusterpersist1", "clusterpersist2",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
@@ -1160,6 +1160,15 @@ def decode(d_):
             for rx, ry, val in ((54, 338, 235), (53, 338, 120), (54, 337, 120),
                                 (154, 538, 80), (693, 817, 160), (694, 817, 235), (693, 818, 235)):
                 uc.mem_write(y_base + ry * p[14] + rx, bytes([val]))
+        elif STORY == "small":
+            stride = p[14]
+            y_base = u32(out + 8)
+            uv_base = y_base + stride * p[15]
+            top = 0 if p[13] == 480 else 338
+            for x, y, uv in ((54, top, (112, 152)), (692, top + 478, (152, 112))):
+                uc.mem_write(y_base + y * stride + x, bytes([80, 100]))
+                uc.mem_write(y_base + (y + 1) * stride + x, bytes([120, 140]))
+                uc.mem_write(uv_base + (y // 2) * stride + x, bytes(uv if top == 0 else uv[::-1]))
         else:
             for i in range(0, p[14] * p[13], p[14] * 100):
                 uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
@@ -1444,6 +1453,19 @@ def edge(w, h):
           Car.normalized == [((w - 1) / w, (h - 1) / h)] * 2, Car.normalized)
 
 
+def check_cluster_crop(height):
+    check(f"driver display mirrors the 748x{height} frame",
+          props.get("cluster") == 2 and Cluster.regs[0x1B6] in Cluster.buffers, props)
+    buf = Cluster.buffers[Cluster.regs[0x1B6]]
+    warm = (0xFF713D2A, 0xFF885542, 0xFF9F6C59, 0xFFB78370)
+    cool = (0xFF314E7B, 0xFF486592, 0xFF607DA9, 0xFF7794C1)
+    first, last = (warm, cool) if height == 480 else (cool, warm)
+    for x, y, expected in ((0, 0, first), (638, 478, last)):
+        pixels = tuple(u32(buf + ((y + dy) * 640 + x + dx) * 4) for dy in range(2) for dx in range(2))
+        check(f"748x{height} 1:1 crop preserves 2x2 chroma at ({x}, {y})",
+              pixels == expected, [hex(pixel) for pixel in pixels])
+
+
 def small():
     connected(first_size=False)
     check("an iPhone that was there before keeps its size, touches with it, and that is said", now_is("car", "size") == (2, 1) and picture_size() == Car.UNIT and told() == Car.OURS[:4], (props, told()))
@@ -1455,12 +1477,14 @@ def small():
     check("touches count from the small picture's corner", Car.touches == [(1, 0, 0), (0, 747, 479)], Car.touches)
     check("the unit's player gets every picture of its own size", len(Car.sent) - Car.played < 2 and Car.player in ("waits", "reads"), (Car.played, len(Car.sent)))
     edge(748, 480)
+    check_cluster_crop(480)
     Car.unplug()
     advance(1500)
     check("the iPhone is pulled out: now the size is set", now_is("car", "size", "live") == (1, 2, 0) and picture_size() == Car.OURS and Decoder.freed == 1 and Car.says == [3], (props, Car.says))
     Car.connect()
     check("and comes back with the full size, shown at once", until(lambda: props["pictureHeight"] == 856, 6000) and drawn["at"] == place_of(10, 56, 748, 856), props)
     edge(748, 856)
+    check_cluster_crop(856)
 
 
 def menu():
@@ -2663,6 +2687,21 @@ def clusterpersist1():
     check("1-byte OFF preference is loaded and never touches DTD1:",
           props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
           not Cluster.writes and not Cluster.opened_dtd, props)
+
+
+def clusterpersist2():
+    path = HOME + "data\\cluster.cfg"
+    put(path, bytes([0, 3]))
+    connected()
+    live()
+    advance(1500)
+    check("legacy 2-byte OFF preference is loaded and never touches DTD1:",
+          props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
+          not Cluster.writes and not Cluster.opened_dtd, props)
+    press(4, 1)
+    check("enabling the driver display replaces the legacy preference with one byte",
+          until(lambda: props.get("cluster") == 2, 1500) and Cluster.writes and
+          open(real(path), "rb").read() == bytes([1]), props)
 
 
 def framebuffergrow():
