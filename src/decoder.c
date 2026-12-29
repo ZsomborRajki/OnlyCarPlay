@@ -80,7 +80,8 @@ static u32 frame_ts[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
 static int gl_fresh, capture_on, copying, recovering, mirror_requested;
-static u32 rejected_outputs;
+static u32 rejected_outputs, out_done, requested_output;
+static int frame_requested;
 static u32 cover_ts, cover_gen;
 
 static struct {
@@ -176,6 +177,7 @@ static int close_omx(void)
   if (!comp) return close_core();
   sys_lock_enter(&dec_lock);
   capture_on = 0;
+  frame_requested = 0;
   deferred = 0;
   sys_lock_leave(&dec_lock);
   for (u32 t = GetTickCount(); ; Sleep(2)) {
@@ -219,7 +221,7 @@ static int open_omx(int w, int h)
   omx_errors = 0;
   cur_state = OMX_LOADED;
   sys_lock_enter(&dec_lock);
-  in_put = in_got = out_put = out_got = 0;
+  in_put = in_got = out_put = out_got = out_done = 0;
   sys_lock_leave(&dec_lock);
   if (omx_lib.init()) return 0;
   core_up = 1;
@@ -555,6 +557,12 @@ static int capture_active_locked(void)
   return capture_on && running && gen_done == gen_asked;
 }
 
+static int spare_output_locked(void)
+{
+  const u32 *p = port_def[1];
+  return p[5] && p[4] > p[5] && rejected_outputs < p[4] - p[5];
+}
+
 static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
 {
   const u32 *p = port_def[1];
@@ -578,9 +586,10 @@ static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
   }
   if (!latest) return;
   omx_buf *b = *latest;
-  if (p[5] && p[4] > p[5] && __atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE)) {
+  if (__atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE)) {
     sys_lock_enter(&dec_lock);
-    if (capture_active_locked() && slot_newest >= 0 && !mirror_requested && carplay_is_showing() &&
+    if (capture_active_locked() && spare_output_locked() && slot_newest >= 0 && !mirror_requested &&
+        carplay_is_showing() && __atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE) &&
         (b != previous || GetTickCount() - deferred_at < DEFER_MS)) {
       if (b != previous) {
         decoder_deferred++;
@@ -629,7 +638,6 @@ static void publish_batch(omx_buf **batch, u32 count, omx_buf *previous)
   mirror_requested = 0;
   sys_lock_leave(&dec_lock);
   if (wake) SetEvent(wake);
-  if (decoder_on_frame && !__atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE)) decoder_on_frame();
 }
 
 static DWORD capture_thread(void *unused)
@@ -648,7 +656,7 @@ static DWORD capture_thread(void *unused)
       if (capture_active_locked()) {
         if (deferred) {
           u32 age = GetTickCount() - deferred_at;
-          if (out_got != out_put || mirror_requested || age >= DEFER_MS ||
+          if (out_got != out_put || mirror_requested || age >= DEFER_MS || !spare_output_locked() ||
               !__atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE)) {
             batch[count++] = previous = deferred;
             deferred = 0;
@@ -661,7 +669,15 @@ static DWORD capture_thread(void *unused)
       }
       sys_lock_leave(&dec_lock);
       if (!count) break;
+      u32 before = decoder_frames;
       publish_batch(batch, count, previous);
+      sys_lock_enter(&dec_lock);
+      if (!deferred) out_done = out_got;
+      int acknowledged = frame_requested && (int)(out_done - requested_output) >= 0;
+      if (acknowledged) frame_requested = 0;
+      sys_lock_leave(&dec_lock);
+      if ((acknowledged || before != decoder_frames) && decoder_on_frame &&
+          !__atomic_load_n(&carplay_overlay, __ATOMIC_ACQUIRE)) decoder_on_frame();
       int rejected = 0;
       for (u32 n = 0; n < count; n++) {
         omx_buf *b = batch[n];
@@ -701,7 +717,21 @@ static DWORD capture_thread(void *unused)
 
 void decoder_request_frame(void)
 {
-  if (threads_ready) SetEvent(ev_filled);
+  if (!threads_ready) return;
+  sys_lock_enter(&dec_lock);
+  requested_output = out_put;
+  frame_requested = capture_active_locked() && out_done != requested_output;
+  sys_lock_leave(&dec_lock);
+  SetEvent(ev_filled);
+}
+
+int decoder_frame_pending(void)
+{
+  if (!threads_ready) return 0;
+  sys_lock_enter(&dec_lock);
+  int pending = capture_active_locked() && frame_requested;
+  sys_lock_leave(&dec_lock);
+  return pending;
 }
 
 int decoder_prepare(void)

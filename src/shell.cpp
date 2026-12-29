@@ -86,7 +86,7 @@ public:
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
       asked_back(false), auto_launch(true), auto_full_sent(false), auto_full_expired(false), rearm_on_open(false),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
-      frame_pending(0), covered(0), prev_state(0), auto_full_at(0), last()
+      frame_pending(0), overlay_state(0), close_started(0), covered(0), prev_state(0), auto_full_at(0), last()
   {
     for (int i = 0; i < P_COUNT; i++) cached[i] = 0x7FFFFFFF;
   }
@@ -152,9 +152,15 @@ public:
     armWatch();
   }
 
+  void onDraw()
+  {
+    if (!__atomic_load_n(&overlay_state, __ATOMIC_ACQUIRE)) gl_view_draw();
+  }
+
   void onFrame()
   {
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
+    if (handlePendingClose()) return;
     if (shown_key && window_visible && !carplay_overlay && carplay_is_showing() && seen_frames != decoder_frames) {
       seen_frames = decoder_frames;
       view->quickWindow()->update();
@@ -294,11 +300,31 @@ private:
     return fullView() && carplay_is_showing() ? carplay_w * 4096 + carplay_h : 0;
   }
 
+  enum { SettingsClosing = 2, CloseTimeoutMs = 100 };
+
+  bool handlePendingClose()
+  {
+    if (cached[P_SETTINGS_OPEN] != SettingsClosing) return false;
+    if (!changing && pictureKey() && GetTickCount() - close_started < CloseTimeoutMs && decoder_frame_pending()) return true;
+    setProp(P_SETTINGS_OPEN, "settingsOpen", 0);
+    __atomic_store_n(&overlay_state, 0, __ATOMIC_RELEASE);
+    view->quickWindow()->update();
+    return true;
+  }
+
   void setOverlay(bool open)
   {
     int want = open && fullView() && !carplay_busy ? 1 : 0;
-    if (carplay_overlay == want) return;
+    if (carplay_overlay == want) {
+      if (!want) handlePendingClose();
+      return;
+    }
     carplay_set_overlay(want);
+    if (!want && !changing && pictureKey() && decoder_frame_pending()) {
+      close_started = GetTickCount();
+      want = SettingsClosing;
+    }
+    __atomic_store_n(&overlay_state, want, __ATOMIC_RELEASE);
     setProp(P_SETTINGS_OPEN, "settingsOpen", want);
     view->quickWindow()->update();
   }
@@ -470,6 +496,7 @@ private:
     }
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
+    else handlePendingClose();
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
     setProp(P_STOPPING, "stopping", carplay_stopping());
     setProp(P_REQUESTED, "requested", carplay_requested());
@@ -496,7 +523,9 @@ private:
   unsigned frames, blank_ticks;
   int described;
   unsigned beats, seen_frames;
-  int shown_key, frame_pending, covered;
+  int shown_key, frame_pending, overlay_state;
+  u32 close_started;
+  int covered;
   unsigned prev_state;
   u32 auto_full_at;
   SystemUI_LayoutInfo last;
@@ -513,7 +542,7 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 3) s->onSwapped();
   else if (id == 4) s->onFull();
   else if (id == 5) s->onCommand(a);
-  else if (id == 6) gl_view_draw();
+  else if (id == 6) s->onDraw();
   else if (id == 7) s->onFrame();
 }
 

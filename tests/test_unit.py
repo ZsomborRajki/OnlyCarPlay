@@ -48,7 +48,7 @@ STORIES = [
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "settingsframes",
-    "settingsminimum",
+    "settingsminimum", "settingscapacity", "settingslast", "settingsclose",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
@@ -809,7 +809,7 @@ def on_call(_uc, at, _size, _):
         if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
-        if STORY == "settingsframes" and arg(6) == 0x1909:
+        if STORY in ("settingsframes", "settingsclose") and arg(6) == 0x1909:
             drawn["sample"] = uc.mem_read(arg(8), 1)[0]
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
@@ -827,6 +827,8 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
+            if STORY == "settingsclose":
+                drawn.setdefault("samples", []).append(drawn.get("sample"))
             if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
@@ -1167,6 +1169,8 @@ def decode(d_):
     if len(d_.inputs) < len(d_.burst):
         return
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
+        if STORY == "settingscapacity" and len(d_.free_out) < d_.ports[1][5]:
+            return
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
@@ -3370,6 +3374,93 @@ def settingsframes():
     press(2, 0)
     advance(600)
     check("stop reclaims the pending output with its pool", Decoder.freed == 2 and not Decoder.buffers[1])
+
+
+def settingsclose():
+    connected()
+    live()
+    advance(1500)
+    press(4, 0)
+    advance(200)
+
+    def close_on_still(value, delay):
+        press(8, 1)
+        Decoder.deaf = False
+        Decoder.burst = [(value, 768 * 864 * 3 // 2, 0)]
+        advance(25)
+        assert Decoder.deaf and len(Decoder.free_out) == 5
+        Decoder.copy_delay = delay
+        drawn["samples"].clear()
+        press(8, 0)
+        advance(2)
+        emit("afterRendering()")
+        check("even a forced draw stays covered during the copy",
+              Decoder.copying and props["settingsOpen"] and not drawn["samples"], drawn["samples"])
+
+    close_on_still(193, 18)
+    advance(18)
+    check("first draw on close uses the final still",
+          not props["settingsOpen"] and drawn["samples"][:1] == [193] and len(Decoder.free_out) == 6,
+          drawn["samples"])
+    close_on_still(167, 30)
+    press(8, 1)
+    advance(50)
+    check("the previous close cannot uncover reopened Settings",
+          props["settingsOpen"] == 1 and not drawn["samples"])
+    press(8, 0)
+    check("a completed copy needs no wait", not props["settingsOpen"])
+    advance(2)
+    check("reopening preserves the still", drawn["samples"][:1] == [167])
+    close_on_still(156, 250)
+    advance(140)
+    check("a stalled capture cannot trap the user in Settings", Decoder.copying and not props["settingsOpen"])
+    advance(130)
+    check("a late copy still refreshes the picture", drawn["sample"] == 156)
+    close_on_still(143, 250)
+    Car.menu(0)
+    advance(300)
+    emit("afterRendering()")
+    check("camera takeover cancels the pending reveal",
+          now_is("covered", "settingsOpen") == (1, 0) and not drawn["samples"], drawn["samples"])
+
+
+def settingscapacity():
+    connected()
+    live()
+    press(4, 0)
+    advance(200)
+    rejected = []
+    limit = 1 if STORY == "settingscapacity" else 5
+
+    def reject(buf):
+        if len(rejected) < limit:
+            rejected.append(buf)
+            return 0x80001005
+        return 0
+
+    Decoder.refill = reject
+    advance(150)
+    assert len(Decoder.free_out) == 6 - limit
+    made = Decoder.made
+    advance(1000)
+    check("visible playback keeps up after hard refill failures", Decoder.made - made == 60)
+    press(8, 1)
+    if STORY == "settingscapacity":
+        advance(40)
+        check("one spare is still available for Settings", len(Decoder.free_out) == 4)
+        limit = 2
+        advance(25)
+        check("losing the spare returns the deferred buffer in the same cycle",
+              len(rejected) == 2 and len(Decoder.free_out) == 4)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(1000)
+    check("Settings maintains 60 fps without withholding any remaining outputs",
+          Decoder.made - made == 60 and len(Decoder.free_out) == 6 - limit
+          and Decoder.notifications == signals and Car.says == [3],
+          (Decoder.made - made, len(Decoder.free_out), Car.says))
+
+
+settingslast = settingscapacity
 
 
 def settingsminimum():

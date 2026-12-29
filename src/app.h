@@ -83,6 +83,7 @@ enum {
 extern volatile int decoder_failed;
 extern volatile unsigned decoder_frames, decoder_deferred;
 void decoder_request_frame(void);
+int decoder_frame_pending(void);
 extern void (*volatile decoder_on_frame)(void);
 
 enum {
