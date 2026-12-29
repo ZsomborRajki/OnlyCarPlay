@@ -325,10 +325,21 @@ static u32 resolve_told_screen(u32 client_told)
   return first ? first : client_told;
 }
 
-int dipo_poll(int refused, int recheck)
+static int read_touch_rects(u32 expected, u32 inp[13], u32 cur[4])
+{
+  u32 input;
+  if (!dipo_read(DIPO_INPUT, &input, 4)) return DIPO_UNAVAILABLE;
+  if (!input || input != expected || ((input_rect.addr || thread_rect.addr) && input != dipo_owned_input)) return 0;
+  if (!dipo_read(input + 8, inp, 13 * sizeof *inp)) return DIPO_UNAVAILABLE;
+  u32 thread = inp[0];
+  if (!thread || (thread_rect.addr && thread_rect.addr != thread + 0xF0)) return 0;
+  if (!dipo_read(thread + 0xF0, cur, 4 * sizeof *cur)) return DIPO_UNAVAILABLE;
+  return 1;
+}
+
+static int read_state(dipo_state *out, const dipo_state *expected, int require_status)
 {
   u32 globals[25];
-  if (recheck && find_dipo_pid() != dipo_pid) return 0;
   if (!dipo_read(DIPO_CLIENT, globals, 0x62)) return 0;
   u32 client_told = 0;
   dipo_state next = {0};
@@ -337,8 +348,8 @@ int dipo_poll(int refused, int recheck)
   next.screen = globals[7];
   next.input = globals[8];
   next.stream = ((const u8 *)globals)[0x61];
-  if (recheck && (next.client != dipo_st.client || next.session != dipo_st.session ||
-                  next.screen != dipo_st.screen || next.input != dipo_st.input)) return 0;
+  if (expected && (next.client != expected->client || next.session != expected->session ||
+                  next.screen != expected->screen || next.input != expected->input)) return 0;
   if (next.client) {
     u32 cli[5];
     if (!dipo_read(next.client + 0x2C, cli, sizeof cli)) return 0;
@@ -346,12 +357,29 @@ int dipo_poll(int refused, int recheck)
     next.settings = cli[4] ? cli[4] + 0x60 : 0;
   }
   next.told = resolve_told_screen(client_told);
-  if (recheck && (next.settings != dipo_st.settings || next.told != dipo_st.told)) return 0;
+  if (expected && (next.settings != expected->settings || next.told != expected->told)) return 0;
   if (next.screen && !dipo_read(next.screen + 0x1C, &next.owner, 4)) return 0;
   if (!dipo_read(DIPO_STATUS, &next.status, 4)) {
-    if (dipo_taken && !recheck) return 0;
+    if (require_status) return 0;
     next.status = ~0u;
   }
+  *out = next;
+  return 1;
+}
+
+static int confirm_state(const dipo_state *expected)
+{
+  dipo_state current;
+  return read_state(&current, expected, expected->status != ~0u) &&
+         current.owner == expected->owner && current.status == expected->status && current.stream == expected->stream;
+}
+
+int dipo_poll(int refused, int recheck)
+{
+  dipo_state next;
+  if (recheck && find_dipo_pid() != dipo_pid) return 0;
+  if (!read_state(&next, recheck ? &dipo_st : 0, dipo_taken && !recheck)) return 0;
+  if (recheck && !confirm_state(&next)) return 0;
   dipo_st = next;
   if (dipo_pending_echo) {
     if (dipo_status_available(dipo_st.status) && dipo_st.status != (u32)dipo_pending_echo) dipo_pending_echo = 0;
@@ -371,7 +399,7 @@ static int classify_geom(const u32 *v, int n)
   return -1;
 }
 
-int dipo_apply_sizes(int on, int allow_now)
+int dipo_apply_sizes(int on, int allow_now, int recheck)
 {
   u32 cur[6], told_blk[6], next_g[4], rate = FRAME_RATE;
   if (!dipo_st.settings) return DIPO_SIZE_ERR;
@@ -383,7 +411,18 @@ int dipo_apply_sizes(int on, int allow_now)
     next = classify_geom(told_blk + 2, 4);
   }
   if (has < 0 || next < 0 || (rate != FRAME_RATE && rate != 30)) return DIPO_SIZE_ERR;
-  if (on && (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status)) return DIPO_SIZE_RETRY;
+  if (recheck) {
+    u32 inp[13], rect[4];
+    if (on && (dipo_taken || dipo_owned_input) && read_touch_rects(dipo_st.input, inp, rect) != 1)
+      return DIPO_UNAVAILABLE;
+    if (dipo_st.status == ~0u || !confirm_state(&dipo_st)) return DIPO_UNAVAILABLE;
+  }
+  if (on) {
+    u32 status;
+    if (!allow_now || carplay_busy) return DIPO_SIZE_RETRY;
+    if (!dipo_read(DIPO_STATUS, &status, 4)) return DIPO_UNAVAILABLE;
+    if (status != dipo_st.status) return DIPO_SIZE_RETRY;
+  }
   int visible_full = on;
   if (on && dipo_st.session > 1 && dipo_st.told) {
     visible_full = carplay_w == FULL_W ? (carplay_h == FULL_H) : has;
@@ -454,16 +493,17 @@ int dipo_restore_touch_rects(void)
   return ok;
 }
 
-int dipo_place_touch_rects(const u32 rect[4], int allow_now)
+int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
 {
-  u32 input, inp[13], cur[4];
-  if (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status) return -1;
-  if (!dipo_read(DIPO_INPUT, &input, 4)) return DIPO_UNAVAILABLE;
-  if (!input || input != dipo_st.input || ((input_rect.addr || thread_rect.addr) && input != dipo_owned_input)) return 0;
-  if (!dipo_read(input + 8, inp, sizeof inp)) return DIPO_UNAVAILABLE;
+  u32 input, inp[13], cur[4], status;
+  if (!allow_now || carplay_busy) return -1;
+  if (!dipo_read(DIPO_STATUS, &status, 4)) return DIPO_UNAVAILABLE;
+  if (status != dipo_st.status) return -1;
+  int got = read_touch_rects(dipo_st.input, inp, cur);
+  if (got != 1) return got;
+  if (recheck && !confirm_state(&dipo_st)) return DIPO_UNAVAILABLE;
+  input = dipo_st.input;
   u32 thread = inp[0], en = inp[12];
-  if (!thread || (thread_rect.addr && thread_rect.addr != thread + 0xF0)) return 0;
-  if (!dipo_read(thread + 0xF0, cur, sizeof cur)) return DIPO_UNAVAILABLE;
   dipo_owned_input = input;
   if (!write_rect_have(&input_rect, input + 0xC, inp + 1, rect) ||
       !write_rect_have(&thread_rect, thread + 0xF0, cur, rect)) return 0;

@@ -22,6 +22,8 @@ STORIES = [
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
+    "readcovered", "readidle", "readfinish", "readstatus", "readclientrace", "readthreadrace",
+    "readsettingsrace", "readtoldrace", "readownerrace",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -626,6 +628,8 @@ def on_call(_uc, at, _size, _):
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
+        if Car.on_read:
+            Car.on_read(a)
         if a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
             if STORY == "readcamera":
@@ -858,6 +862,7 @@ def settings(w, h):
 class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    on_read = None
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
@@ -1012,7 +1017,8 @@ class Car:
         def picture():
             if not c.stream:
                 return
-            if STORY == "readstill" and sent[0] >= 10:
+            if STORY in ("readstill", "readstatus", "readclientrace", "readthreadrace",
+                          "readsettingsrace", "readtoldrace", "readownerrace") and sent[0] >= 10:
                 return
             if STORY == "camerastill" and len(c.asked_phone) > 1 and sent[0]:
                 return
@@ -2680,6 +2686,99 @@ def readstill():
     advance(1000)
     check("a confirmed static picture does not wait for another frame", not Car.failed_reads
           and frames == len(Car.sent) and now_is("live", "pictureHeight") == (2, 856) and Car.says == [3], props)
+
+
+def readstatus():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    for skip in range(4):
+        def miss_status(address):
+            nonlocal skip
+            if address == 0xC2ADC:
+                if not skip:
+                    Car.on_read = None
+                    Car.blocked_read, Car.failed_reads = address, 1
+                skip -= 1
+
+        Car.on_read = miss_status
+        advance(500)
+        check("one missed status guard preserves the static picture",
+              not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and Car.says == [3]
+              and len(Car.written) == before and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856), props)
+
+
+def readidle():
+    connected()
+    live()
+    advance(2000)
+    covered = STORY == "readcovered"
+    if covered:
+        Car.said(0)
+    else:
+        def miss_finish(address):
+            if address == 0xD038C:
+                Car.on_read = None
+                Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+
+        if STORY == "readfinish":
+            Car.on_read = miss_finish
+        press(2, 0)
+    advance(1500)
+    if STORY == "readfinish":
+        check("a missed owner read during finish still restores both sizes",
+              not Car.on_read and not Car.failed_reads and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+              and now_is("car", "live", "requested", "canRestart") == (2, 0, 0, 0) and Car.says == [3, 6], props)
+        return
+    before = len(Car.written)
+    for address in (Car.SCREEN + 0x1C, Car.CLIENT + 0x2C, 0xD038C):
+        Car.blocked_read, Car.failed_reads = address, 1
+        advance(750)
+        check("a missed attached read at %x preserves the link without reclaiming the display" % address,
+              not Car.failed_reads and len(Car.written) == before and Car.says == ([3] if covered else [3, 6])
+              and now_is("car", "live", "requested") == ((2, 3, 1) if covered else (2, 0, 0))
+              and not props["pictureHeight"] and (not covered or props["covered"]), props)
+
+
+readcovered = readfinish = readidle
+
+
+def readclientrace():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    owner = Car.SCREEN + 0x1C
+
+    def replace(address):
+        if STORY == "readthreadrace":
+            if address != Car.THREAD + 0xF0:
+                return
+            Car.put(Car.INPUT + 8, Car.THREAD + 0x400)
+        elif Car.failed_reads or address != (0xC2ADC if STORY == "readownerrace" else owner):
+            return
+        elif STORY == "readclientrace":
+            Car.put(0xD038C, Car.CLIENT + 0x400)
+            Car.mem[Car.CLIENT + 0x400:Car.CLIENT + 0x600] = Car.mem[Car.CLIENT:Car.CLIENT + 0x200]
+        elif STORY == "readsettingsrace":
+            Car.put(Car.CLIENT + 0x3C, Car.CLIENT + 0x500)
+        elif STORY == "readtoldrace":
+            Car.put(Car.CLIENT + 0x2C, Car.TOLD + 0x400)
+        else:
+            Car.put(owner, 0)
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+        Car.on_read = None
+
+    Car.blocked_read, Car.failed_reads = (Car.THREAD + 0xF0 if STORY == "readthreadrace" else owner), 1
+    Car.on_read = replace
+    advance(1000)
+    check("recovery rejects a changed identity before any write or presentation",
+          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
+          and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+
+
+readthreadrace = readsettingsrace = readtoldrace = readownerrace = readclientrace
 
 
 def readresize():

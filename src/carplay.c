@@ -107,7 +107,9 @@ static void finish_request(int ready)
 {
   cam_state = CAM_NONE;
   ring_set_all_policy();
-  if (dipo_resized && (!ready || !dipo_poll(refused, 0) || dipo_apply_sizes(0, 0) != 0)) mark_restore_failed();
+  int recheck = dipo_resized && ready && !dipo_poll(refused, 0);
+  if (dipo_resized && (!ready || (recheck && !dipo_poll(refused, 1)) ||
+                       dipo_apply_sizes(0, 0, recheck) != 0)) mark_restore_failed();
   else carplay_size = 0;
   dipo_resized = 0;
   active = 0;
@@ -170,14 +172,16 @@ static int try_resume_after_pause(int *lent, u32 changed, u32 *since, u32 *decod
 static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
 {
   const u32 rect[4] = { (u32)carplay_x, (u32)carplay_y, (u32)carplay_w, (u32)carplay_h };
-  if (dipo_u32(DIPO_STATUS) != dipo_prev_status) {
+  u32 status;
+  if (!dipo_read(DIPO_STATUS, &status, 4)) return DIPO_UNAVAILABLE;
+  if (status != dipo_prev_status) {
     carplay_live = CARPLAY_LIVE_PAUSED;
     *looked = now - 250;
     return 0;
   }
   if (carplay_size != (carplay_h == FULL_H ? 2 : 1)) {
-    int sz = dipo_apply_sizes(1, is_requested());
-    if (sz == DIPO_UNAVAILABLE && !recheck) return DIPO_UNAVAILABLE;
+    int sz = dipo_apply_sizes(1, is_requested(), recheck);
+    if (sz == DIPO_UNAVAILABLE) return DIPO_UNAVAILABLE;
     if (sz == DIPO_SIZE_RETRY) {
       if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
       *looked = now - 250;
@@ -191,8 +195,8 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
     }
     carplay_size = sz;
   }
-  int placed = dipo_place_touch_rects(rect, is_requested());
-  if (placed == DIPO_UNAVAILABLE && !recheck) return DIPO_UNAVAILABLE;
+  int placed = dipo_place_touch_rects(rect, is_requested(), recheck);
+  if (placed == DIPO_UNAVAILABLE) return DIPO_UNAVAILABLE;
   if (placed == -1) {
     if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
     *looked = now - 250;
@@ -296,13 +300,7 @@ poll_again:
         }
         continue;
       }
-      if (!dipo_poll(refused, recheck)) {
-        if (!recheck && dipo_taken) goto unavailable;
-        handle_dipo_lost(&ready, &live_open, &lent, &displaced);
-        was_busy = 0;
-        covered_at = 0;
-        continue;
-      }
+      if (!dipo_poll(refused, recheck)) goto unavailable;
       polled = 1;
       ring_on_poll(active, dipo_st.stream);
     }
@@ -343,8 +341,8 @@ poll_again:
     }
     if (carplay_live == CARPLAY_LIVE_PAUSED) carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
     if (polled) {
-      int sz = dipo_apply_sizes(1, is_requested());
-      if (sz == DIPO_UNAVAILABLE && !recheck && dipo_taken) goto unavailable;
+      int sz = dipo_apply_sizes(1, is_requested(), recheck);
+      if (sz == DIPO_UNAVAILABLE) goto unavailable;
       if (sz == DIPO_SIZE_RETRY) {
         looked = now - 250;
         continue;
@@ -489,9 +487,15 @@ poll_again:
     continue;
 
 unavailable:
+    if (recheck) {
+      handle_dipo_lost(&ready, &live_open, &lent, &displaced);
+      was_busy = 0;
+      covered_at = 0;
+      continue;
+    }
     carplay_busy = 1;
     resume_picture = carplay_live == CARPLAY_LIVE_ACTIVE;
-    carplay_live = CARPLAY_LIVE_PAUSED;
+    if (active) carplay_live = CARPLAY_LIVE_PAUSED;
     recheck = 1;
     goto poll_again;
   }
