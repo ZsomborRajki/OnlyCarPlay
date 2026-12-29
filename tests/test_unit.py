@@ -40,6 +40,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
+    "clusterstaged", "clustershortmap",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
@@ -250,6 +251,8 @@ class Cluster:
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     restore_failures = 0
+    patterned = STORY in ("clusterscale", "clusterscalestock", "clusterstaged")
+    allocations, row_copies = {}, 0
 
 
 class Decoder:
@@ -335,6 +338,8 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
+        if count == 640 * 4 and any(buf <= dst < buf + 640 * 480 * 4 for buf in Cluster.buffers.values()):
+            Cluster.row_copies += 1
         if Decoder.copy_delay and count == 748:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -452,7 +457,12 @@ def on_call(_uc, at, _size, _):
         addr, out, sz = arg(0), arg(1), arg(2)
         for base_a, blk_n in sizes.items():
             if base_a <= addr < base_a + blk_n:
-                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, 0x04, 0x20000)
+                protect = 0x04
+                if addr in Cluster.buffers.values():
+                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
+                    if STORY == "clusterstaged" and addr % 16 == 0:
+                        protect |= 0x200
+                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, 0x20000)
                 r = sz
                 break
     elif n == "ReadFile":
@@ -565,7 +575,17 @@ def on_call(_uc, at, _size, _):
     elif n == "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ":
         r = Cluster.surfaces[arg(0)]
     elif n == "NGFX_CreatePixmapSurface":
-        buf = alloc(arg(0) * arg(1) * 4)
+        size = arg(0) * arg(1) * 4
+        if Cluster.patterned or STORY == "clustershortmap":
+            base_a = alloc(size + 48)
+            buf = (base_a + 31) & ~15
+            if STORY == "clusterstaged" and not Cluster.buffers:
+                buf += 4
+            Cluster.allocations[buf] = base_a
+            uc.mem_write(buf - 8, b"\xA5" * 8)
+            uc.mem_write(buf + size, b"\xA5" * 8)
+        else:
+            buf = alloc(size)
         phys_a = Cluster.next_phys
         Cluster.next_phys += 0x200000
         s = alloc(16)
@@ -578,6 +598,7 @@ def on_call(_uc, at, _size, _):
         Cluster.reserved.remove(s)
         phys_a = Cluster.surfaces.pop(s)
         buf = Cluster.buffers.pop(phys_a)
+        buf = Cluster.allocations.pop(buf, buf)
         spare.setdefault(sizes.pop(buf), []).append(buf)
         spare.setdefault(sizes.pop(s), []).append(s)
         r = 1
@@ -1159,7 +1180,7 @@ def decode(d_):
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
-        if STORY in ("clusterscale", "clusterscalestock"):
+        if Cluster.patterned:
             pitch, rows = p[14:16]
             padding = bytes(pitch - 748)
             luma = b"".join(row + padding for row in Cluster.luma)
@@ -2614,9 +2635,23 @@ def clusterscale():
             buf = Cluster.buffers[Cluster.regs[0x1B6]]
             check("mirror pixels match nearest-neighbor NV12 for mode %d trim %d" % (mode, trim),
                   uc.mem_read(buf, len(expected)) == expected)
+            check("mirror stores stay within the mapped image",
+                  uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
+    direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
+    check("%d BGRA row copies across %d flips match the selected path" % (Cluster.row_copies, len(Cluster.writes)),
+          Cluster.row_copies == (0 if direct else 480 * len(Cluster.writes)),
+          (Cluster.row_copies, len(Cluster.writes)))
 
 
-clusterscalestock = clusterscale
+clusterscalestock = clusterstaged = clusterscale
+
+
+def clustershortmap():
+    connected()
+    live()
+    check("a mapping one byte short is released before rendering",
+          until(lambda: props.get("cluster") == -1, 1500) and Cluster.next_phys > 0x82000000
+          and not Cluster.reserved and not Cluster.writes and not Cluster.row_copies, props)
 
 
 def clusterunknown():
