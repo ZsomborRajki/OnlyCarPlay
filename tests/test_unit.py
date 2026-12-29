@@ -21,7 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
-    "steadypoll",
+    "steadypoll", "camerapollhidden", "camerapolltile",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
     "lingeringowner", "lingeringstream", "streamread", "statuswrite",
@@ -1546,9 +1546,16 @@ def displaced(state=2, overlay=0):
         if STORY == "cameraread":
             Car.blocked_read, Car.failed_reads = 0xC2ADC, 1000
             Car.car_takes(0)
+        elif STORY in ("camerapollhidden", "camerapolltile"):
+            writes = len(Car.written)
+            camera_on_read[0] = True
         else:
             Car.menu(overlay)
         advance(600)
+        if STORY in ("camerapollhidden", "camerapolltile"):
+            check("camera takeover during the settings read pauses playback without writes",
+                  not camera_on_read[0] and Car.get(0xC2ADC) == 0 and props["live"] == 3
+                  and len(Car.written) == writes, (props, Car.written[writes:]))
         before = drawn["n"], len(activations)
         place(state)
     advance(1100)
@@ -1563,7 +1570,7 @@ def displaced(state=2, overlay=0):
 def camerahidden():
     global layout
     height = 480 if STORY == "camerasmall" else 856
-    before = displaced(3 if STORY == "cameratile" else 2)
+    before = displaced(3 if STORY in ("cameratile", "camerapolltile") else 2)
     if STORY in ("cameragrant", "camerabounce"):
         place(4)
         advance(500)
@@ -1624,6 +1631,7 @@ def camerahidden():
 
 
 cameratile = cameragrant = cameraquick = camerakey = cameraslowgrant = camerabounce = camerahidden
+camerapollhidden = camerapolltile = camerahidden
 camerastill = camerahome = cameratwice = camerasmall = camerahidden
 
 

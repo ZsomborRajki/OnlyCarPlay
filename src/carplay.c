@@ -193,7 +193,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
   }
   int placed = dipo_place_touch_rects(rect, is_requested());
   if (placed < 0) {
-    if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
+    if (is_requested()) carplay_busy = 1;
     *looked = now - 250;
     return 0;
   }
