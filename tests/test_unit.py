@@ -36,6 +36,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
+    "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
@@ -1758,6 +1759,20 @@ def leave():
     check("the page is ended: the next iPhone gets the car's own size", picture_size() == Car.UNIT and told() == Car.UNIT[:4], (picture_size(), told()))
     check("and the program does end cleanly with cluster restored", gui not in threads and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS)
     check("no mark is left", not os.path.exists(real(HOME + "data\\full-try")))
+
+
+def autolaunch_direct_hide():
+    connected()
+    live()
+    place(2)
+    check("going directly from full screen to hidden cleans up",
+          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000), props)
+    check("the hidden application stays idle", not requests, requests)
+    place(3)
+    check("reopening a directly hidden app requests full screen automatically",
+          until(lambda: len(requests) == 1, 1000), (requests, props))
+    place(4)
+    check("reopening resumes playback", until(lambda: props["live"] == 2, 5000), props)
 
 
 def reopen():
