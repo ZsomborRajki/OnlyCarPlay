@@ -157,11 +157,16 @@ public:
   void onDraw()
   {
     if (!__atomic_load_n(&overlay_state, __ATOMIC_ACQUIRE)) gl_view_draw();
+    else if (gl_view_needs_release()) gl_view_release_gl();
   }
 
   void onFrame()
   {
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
+    if (gl_view_needs_release() && window_visible) {
+      view->quickWindow()->update();
+      return;
+    }
     if (handlePendingClose()) return;
     if (shown_key && window_visible && !carplay_overlay && carplay_is_showing() && seen_frames != decoder_frames) {
       seen_frames = decoder_frames;
@@ -178,6 +183,7 @@ public:
 
   void onSwapped()
   {
+    gl_view_poll_direct();
     awaiting_frame = false;
     if (!frames++ && plain_surface) DeleteFileW(plain_marker);
   }
@@ -446,6 +452,7 @@ private:
     bool show = last.layoutState == 3 || last.layoutState == 4;
     if (show == window_visible || (show && (!loaded || carplay_busy))) return;
     window_visible = show;
+    gl_view_set_visible(show ? 1 : 0);
     if (!show) {
       view->window()->hide();
       return;
