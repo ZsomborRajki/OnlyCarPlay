@@ -90,6 +90,8 @@ These measurements cover `LocalAlloc` requests, OMX payloads, GL buffer and text
 
 ## Benchmark the 1:1 driver display conversion
 
+The [unchanged-crop experiment](docs/cluster-crop.md) measures the cost of checking visible pixels before converting a new decoder frame. It remains opt-in because it adds about 904 KiB of static storage and increases work during continuous scrolling.
+
 After setting up the local build environment below, run `build/tools/bin/python tests/test_nv12.py --bench`. Add `--exhaustive` to compare all 16,777,216 YUV triplets. The tests check both kernels against a scalar reference on individual rows and compare complete 640 × 480 frames byte for byte.
 
 Each timed frame runs 240 row pairs in ARM Unicorn. The staged cases reuse three 64-byte-aligned source buffers and one output pair, just as the default mirror does. A 748-pixel image starts at column 54, leaving a two-byte offset after staging. The other cases walk synthetic pitched planes directly to vary alignment. Timings exclude staging copies and display flips. Host milliseconds and instruction counts cannot predict IHU 3.2 latency.

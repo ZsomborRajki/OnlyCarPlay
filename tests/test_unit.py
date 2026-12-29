@@ -71,7 +71,7 @@ STORIES = [
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
     "clusterstaged", "clustermixed", "clustershortmap",
-    "clustercadence",
+    "clustercadence", "clusteridentical",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld",
@@ -151,12 +151,14 @@ MARKER_STORIES = {
 READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
 marker = OUT / "connect-marker"
 diag_flag = OUT / "diag"
+crop_flag = OUT / "crop-check"
+crop_enabled = crop_flag.exists() and crop_flag.read_text() == "1"
 diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
 excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
 if not diag_enabled:
     excluded.update(DIAG_STORIES)
 
-INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "diag_build_nomirror"}
+INTERNAL_STORIES = {"clustercost", "speed", "speed8", "clusterheld_recover", "diag_build_nomirror"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     STORIES = [s for s in STORIES if s not in excluded]
@@ -536,6 +538,9 @@ class Cluster:
     paused = False
     delays, flips = [], []
     worker, wait_late = None, 0
+    motion = "scroll" if STORY in ("speed", "direct_cluster_crop", "clustercadence", "diag_matched_runs") else None
+    y, u, v, samples = 80, 128, 128, 0
+    sources = set()
 
     @classmethod
     def active(cls):
@@ -811,7 +816,9 @@ def on_call(_uc, at, _size, _):
             r = int(wstr(arg(2)) == "11.103")
         elif code == 0x8000000C:
             reg = u32(arg(2))
-            if STORY in ("clusterprecommit", "clustercovercommit") and Cluster.pause_flip and reg == 0x27D:
+            if reg == 0x27D:
+                Cluster.samples += 1
+            if STORY in ("clusterprecommit", "clustercovercommit", "clusteridentical") and Cluster.pause_flip and reg == 0x27D:
                 Cluster.paused = True
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             w32(arg(4), Cluster.regs[reg])
@@ -2093,6 +2100,17 @@ def decode(d_):
                 uc.mem_write(out_va + (band + r_i) * p[14], row_y)
             for r_i in range(max(0, band // 2 - 1), min(p[15] // 2, (band + 16) // 2 + 1)):
                 uc.mem_write(out_va + (p[15] + r_i) * p[14], row_uv)
+        if Cluster.motion and p[13] >= 856:
+            pitch, rows = p[14:16]
+            crop = out_va + 338 * pitch
+            if Cluster.motion == "scroll":
+                uc.mem_write(crop, row_y * 480)
+            elif Cluster.motion == "map":
+                uc.mem_write(crop + 240 * pitch + 372, bytes([16 + (d_.made // 12) % 220]) * 8)
+            elif STORY == "clusteridentical":
+                Cluster.sources.add(out_va)
+                uc.mem_write(crop + 479 * pitch + 693, bytes([Cluster.y, d_.made % 256]))
+                uc.mem_write(out_va + (rows + 408) * pitch + 692, bytes([Cluster.u, Cluster.v]))
         if track_frames:
             seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
             uc.mem_write(out_va + 4, struct.pack("<I", seq))
@@ -4994,6 +5012,66 @@ def clusterheld_recover():
     host_quit()
     advance(3000)
     check_clean_exit()
+
+
+def clusteridentical():
+    Cluster.motion = "static"
+    connected()
+    live()
+    check("first crop reaches the display", until(Cluster.active, 500))
+    advance(2500)
+    count = len(Cluster.flips)
+    copies = sum(Cluster.row_copies.values())
+    advance(500)
+    check("reused buffers with changing padding follow the selected crop policy",
+          (count == len(Cluster.flips) == 30 and sum(Cluster.row_copies.values()) == copies
+           if crop_enabled else len(Cluster.flips) > count)
+          and Decoder.made > 150 and len(Cluster.sources) < Decoder.made and not Direct.overwrite_errors,
+          (len(Cluster.flips), Decoder.made, Cluster.sources))
+
+    def last_pixel():
+        return u32(Cluster.buffers[Cluster.regs[0x1B6]] + 640 * 480 * 4 - 4)
+
+    for plane, value in (("y", 160), ("u", 160), ("v", 160), ("y", 80)):
+        before = last_pixel()
+        setattr(Cluster, plane, value)
+        advance(200)
+        count += 1
+        check("one changed %s sample at the crop edge reaches the display" % plane,
+              (not crop_enabled or len(Cluster.flips) == count) and last_pixel() != before, (Cluster.flips, hex(last_pixel())))
+    Cluster.regs[0x1B6], Cluster.regs[0x1B7] = Cluster.CARS
+    check("an unchanged picture reclaims a displaced display", until(Cluster.active, 200))
+    Cluster.regs[0x27D] = 0
+    check("an unchanged picture restores plane order", until(lambda: Cluster.regs[0x27D] == 0x20, 200))
+    before = last_pixel()
+    Cluster.pause_flip = True
+    check("the unchanged picture still checks ownership", until(lambda: Cluster.paused, 200))
+    count = len(Cluster.flips)
+    Cluster.sources.clear()
+    check("all decoder buffers can be reused during a stalled register read",
+          until(lambda: len(Cluster.sources) == len(Decoder.buffers[1]), 500), Cluster.sources)
+    Car.menu(5)
+    check("popup covers the picture during the register read",
+          until(lambda: now_is("covered", "live") == (1, 3), 500), props)
+    Car.menu(3)
+    check("CarPlay resumes before the register read completes",
+          until(lambda: now_is("covered", "live") == (0, 2), 500), props)
+    Cluster.pause_flip = False
+    check("the stale picture releases both surfaces without another flip",
+          until(Cluster.restored, 500) and len(Cluster.flips) == count)
+    check("the resumed picture repaints fresh surfaces", until(Cluster.active, 5000) and last_pixel() == before)
+    Cluster.paused = False
+    Cluster.pause_flip = True
+    check("another register read stalls before camera takeover", until(lambda: Cluster.paused, 200))
+    count = len(Cluster.flips)
+    Car.menu(0)
+    check("the camera takes over during the register read", until(lambda: props["live"] == 3, 500))
+    Cluster.pause_flip = False
+    check("camera releases both surfaces without another flip", until(Cluster.restored, 1000)
+          and len(Cluster.flips) == count)
+    Car.menu(6)
+    check("an identical crop repaints fresh surfaces after camera takeover",
+          until(Cluster.active, 5000) and last_pixel() == before and not Direct.overwrite_errors)
 
 
 def clustercadence():
@@ -8941,6 +9019,29 @@ def speed():
     Car.connect()
     live()
     advance(2500)
+    if STORY == "clustercost":
+        for motion in ("static", "map", "scroll"):
+            Cluster.motion = motion
+            for key in work:
+                work[key] = 0
+            samples, writes, copies = Cluster.samples, len(Cluster.flips), sum(Cluster.row_copies.values())
+            made, shown = Decoder.made, drawn["n"]
+            advance(2000)
+            samples = Cluster.samples - samples
+            pairs = sum(Cluster.row_copies.values()) - copies
+            check("120 new center frames during " + motion,
+                  Decoder.made - made == drawn["n"] - shown == 120 and not Direct.overwrite_errors)
+            flips_now = len(Cluster.flips) - writes
+            check("each staged conversion yields a flip during " + motion,
+                  samples >= 30 and pairs == flips_now * 240, (samples, pairs, flips_now))
+            if crop_enabled and motion != "scroll":
+                check("duplicate crops skip work during " + motion,
+                      0 < flips_now < samples if motion == "map" else flips_now == 0, flips_now)
+            else:
+                check("every sample reaches the cluster during " + motion, flips_now == samples, flips_now)
+            print(motion, dict(samples=samples, conversions=pairs // 240, flips=flips_now,
+                               code=work["code"], written=work["written"], staged=samples * 644 * 720), flush=True)
+        return
     measure("full view (8-inch cluster)" if STORY == "speed8" else "full view", 2000)
     place(3)
     advance(2000)
@@ -8958,7 +9059,7 @@ def speed():
            Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures, Direct.syncs))
 
 
-speed8 = speed
+clustercost = speed8 = speed
 
 
 def refused():
