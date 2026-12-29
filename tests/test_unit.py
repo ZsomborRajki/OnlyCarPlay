@@ -18,6 +18,7 @@ STORIES = [
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
+    "touchhistory",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -29,6 +30,15 @@ STORIES = [
     "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
+    "readcovered", "readidle", "readfinish", "readstatus", "readclientrace", "readthreadrace",
+    "readsettingsrace", "readtoldrace", "readownerrace",
+    "readnewclient", "readlateclient", "readcamerarace", "readcallrace", "readfinishgeometry", "readfinishverify",
+    "readcamerasize", "readcameratouch", "readcamerasizeguard", "readcamerasyncguard", "readcameratouchguard",
+    "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
+    "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
+    "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
+    "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
+    "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
     "lingeringowner", "lingeringstream", "streamread", "statuswrite",
     "latecamera", "latehome", "queuedcamera", "queuedhome",
@@ -707,11 +717,30 @@ def on_call(_uc, at, _size, _):
         assert files[arg(0)] == "DiPO.exe"
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
             Car.put(0xD03AC, Car.INPUT + 0x400)
+        if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
+            assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
+            Car.touch_reads.append(a)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
+        if Car.on_read:
+            Car.on_read(a)
         if a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
+            if STORY == "readcamera":
+                Car.said(0)
+            elif STORY == "readtake":
+                Car.car_takes(0)
+            elif STORY == "readscreen":
+                Car.put(0xD03A8, Car.SCREEN + 0x400)
+            elif STORY == "readsession":
+                Car.put(0xD0390, 3)
+            elif STORY == "readchanged":
+                Car.put(Car.CLIENT + 0x160, 999, 888)
+            elif STORY == "readprocess":
+                running.insert(2, "replacement.exe")
+            elif STORY == "readinput":
+                Car.put(0xD03AC, Car.INPUT + 0x400)
         elif Car.lives and Car.LOW <= a and a + size <= Car.HIGH:
             uc.mem_write(arg(2), bytes(Car.mem[a:a + size]))
             w32(arg(4), size)
@@ -723,6 +752,8 @@ def on_call(_uc, at, _size, _):
         if Car.lives and STORY != "refused" and a != Car.blocked_write:
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
             Car.written.append((a, size))
+            if STORY == "readverify" and a == Car.THREAD + 0xF0:
+                Car.blocked_read, Car.failed_reads = a, 1
             w32(arg(4), size)
             r = 1
     elif n == "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z":
@@ -987,8 +1018,10 @@ def settings(w, h, seq=0):
 
 
 class Car:
+    touch_reads = []
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    on_read = None
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
@@ -1144,11 +1177,19 @@ class Car:
         def picture():
             if not c.stream:
                 return
+            if STORY in ("readstill", "readstatus", "readclientrace", "readthreadrace",
+                          "readsettingsrace", "readtoldrace", "readownerrace", "readnewclient", "readlateclient") and sent[0] >= 10:
+                return
             if STORY == "camerastill" and len(c.asked_phone) > 1 and sent[0]:
                 return
             n = sent[0]
             sent[0] += 1
             key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short") and n % 30 == 0)
+            if STORY == "readresize" and n == 10:
+                c.size = (748, 480)
+                c.blocked_read, c.failed_reads = c.SCREEN + 0x1C, 1
+                Decoder.deaf = True
+                key = True
             if STORY in ("backlog_splitcfg", "backlog_splitcfg_short") and key:
                 sps_u, pps_u = settings(*c.size)
                 if STORY == "backlog_splitcfg":
@@ -1216,7 +1257,10 @@ class Car:
                         c.wrapped_key = True
                     c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
                     c.sent_at.append(now)
-            soon_done.append((now + (wait or (1000 / c.get(c.TOLD + 0x10))), picture))
+            interval = 1000 / c.get(c.TOLD + 0x10)
+            if STORY == "readresize" and n == 9:
+                interval += 2
+            soon_done.append((now + (wait or interval), picture))
         soon_done.append((now + (0 if STORY == "camerakey" else 200), picture))
 
     def stop():
@@ -3264,6 +3308,347 @@ def guardretry():
     check("explicit retry starts guard and shows video", props["live"] == 2 and "at" in drawn, props)
 
 
+def livecheck():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    for address in (Car.SCREEN + 0x1C, 0xD038C, Car.CLIENT + 0x2C, Car.CLIENT + 0x160,
+                    Car.TOLD + 0x10, 0xD03AC, Car.INPUT + 8, Car.THREAD + 0xF0):
+        frames = drawn["n"]
+        Car.blocked_read, Car.failed_reads = address, 1
+        advance(500)
+        check("one missed read at %x keeps the original playback session" % address,
+              not Car.failed_reads and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856)
+              and Car.stream and Car.says == [3] and drawn["n"] > frames and not Decoder.freed
+              and len(Car.written) == before and picture_size() == Car.OURS and told() == Car.OURS[:4], props)
+    press(2, 0)
+    advance(1500)
+    check("restoration survives interrupted observations", now_is("car", "live", "requested") == (2, 0, 0)
+          and not Car.stream and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+          and struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480), props)
+
+
+def readstill():
+    connected()
+    live()
+    advance(2000)
+    frames = len(Car.sent)
+    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    advance(1000)
+    check("a confirmed static picture does not wait for another frame", not Car.failed_reads
+          and frames == len(Car.sent) and now_is("live", "pictureHeight") == (2, 856) and Car.says == [3], props)
+
+
+def readstatus():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    for skip in range(4):
+        def miss_status(address):
+            nonlocal skip
+            if address == 0xC2ADC:
+                if not skip:
+                    Car.on_read = None
+                    Car.blocked_read, Car.failed_reads = address, 1
+                skip -= 1
+
+        Car.on_read = miss_status
+        advance(500)
+        check("one missed status guard preserves the static picture",
+              not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and Car.says == [3]
+              and len(Car.written) == before and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856), props)
+
+
+def readidle():
+    connected()
+    live()
+    advance(2000)
+    covered = STORY == "readcovered"
+    finish = {"readfinish": Car.SCREEN + 0x1C, "readfinishgeometry": Car.TOLD + 0x10,
+              "readfinishverify": Car.TOLD + 0x18}
+    if covered:
+        Car.said(0)
+    else:
+        def miss_finish(address):
+            if address == 0xD038C:
+                Car.on_read = None
+                Car.blocked_read, Car.failed_reads = finish[STORY], 1
+
+        if STORY in finish:
+            Car.on_read = miss_finish
+        press(2, 0)
+    advance(1500)
+    if STORY == "readfinishverify":
+        check("a missed verification read after writing the size cannot be retried",
+              not Car.on_read and not Car.failed_reads and now_is("car", "live", "requested", "canRestart") == (-1, -6, 0, 1)
+              and Car.says == [3, 6], props)
+        return
+    if STORY in finish:
+        check("a missed observation during finish still restores both sizes",
+              not Car.on_read and not Car.failed_reads and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+              and now_is("car", "live", "requested", "canRestart") == (2, 0, 0, 0) and Car.says == [3, 6], props)
+        return
+    before = len(Car.written)
+    for address in (Car.SCREEN + 0x1C, Car.CLIENT + 0x2C, 0xD038C):
+        Car.blocked_read, Car.failed_reads = address, 1
+        advance(750)
+        check("a missed attached read at %x preserves the link without reclaiming the display" % address,
+              not Car.failed_reads and len(Car.written) == before and Car.says == ([3] if covered else [3, 6])
+              and now_is("car", "live", "requested") == ((2, 3, 1) if covered else (2, 0, 0))
+              and not props["pictureHeight"] and (not covered or props["covered"]), props)
+
+
+readcovered = readfinish = readfinishgeometry = readfinishverify = readidle
+
+
+def readclientrace():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    owner = Car.SCREEN + 0x1C
+
+    def replace(address):
+        if STORY == "readthreadrace":
+            if address != Car.THREAD + 0xF0:
+                return
+            Car.put(Car.INPUT + 8, Car.THREAD + 0x400)
+        elif Car.failed_reads or address != (0xC2ADC if STORY == "readownerrace" else owner):
+            return
+        elif STORY == "readclientrace":
+            Car.put(0xD038C, Car.CLIENT + 0x400)
+            Car.mem[Car.CLIENT + 0x400:Car.CLIENT + 0x600] = Car.mem[Car.CLIENT:Car.CLIENT + 0x200]
+        elif STORY == "readsettingsrace":
+            Car.put(Car.CLIENT + 0x3C, Car.CLIENT + 0x500)
+        elif STORY == "readtoldrace":
+            Car.put(Car.CLIENT + 0x2C, Car.TOLD + 0x400)
+        else:
+            Car.put(owner, 0)
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+        Car.on_read = None
+
+    Car.blocked_read, Car.failed_reads = (Car.THREAD + 0xF0 if STORY == "readthreadrace" else owner), 1
+    Car.on_read = replace
+    advance(1000)
+    check("recovery rejects a changed identity before any write or presentation",
+          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
+          and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+
+
+readthreadrace = readsettingsrace = readtoldrace = readownerrace = readclientrace
+
+
+def readnewclient():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    client = Car.CLIENT + 0x400
+    late = STORY == "readlateclient"
+    guards = 0
+
+    def replace(address):
+        nonlocal guards
+        if late:
+            if address != 0xC2ADC or Car.failed_reads:
+                return
+            guards += 1
+            if guards != 4:
+                return
+        elif address != 0xD038C:
+            return
+        Car.on_read = None
+        Car.put(0xD038C, client)
+        Car.mem[client:client + 0x200] = Car.mem[Car.CLIENT:Car.CLIENT + 0x200]
+        Car.put(client + 0x3C, client + 0x100)
+        Car.put(client + 0x160, *Car.UNIT)
+        if not late:
+            Car.blocked_read, Car.failed_reads = client + 0x160, 1
+
+    if late:
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    Car.on_read = replace
+    advance(1000)
+    check("neither client receives writes or the previous static picture after replacement",
+          not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and len(Car.written) == before
+          and Car.says == [3] and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+
+
+readlateclient = readnewclient
+
+
+def readinputenable():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    enable = Car.INPUT + 0x38
+    status = 0xC2ADC
+    reads = 0
+    target = {"readthreadsize": 4, "readstatusenable": 5, "readinputplace": 6, "readthreadplace": 7}.get(STORY, 8)
+
+    def intercept(address):
+        nonlocal reads
+        if address != status:
+            return
+        reads += 1
+        if reads != target:
+            return
+        Car.on_read = None
+        if STORY == "readstatusenable":
+            Car.blocked_read, Car.failed_reads = status, 1
+        elif STORY == "readownerenable":
+            Car.put(Car.SCREEN + 0x1C, 0)
+        elif STORY in ("readinputenable", "readinputplace"):
+            replacement = Car.INPUT + 0x400
+            Car.mem[replacement:replacement + 0x40] = Car.mem[Car.INPUT:Car.INPUT + 0x40]
+            Car.put(0xD03AC, replacement)
+        else:
+            Car.put(Car.INPUT + 8, Car.THREAD + 0x400)
+
+    Car.put(enable, 0)
+    if STORY == "readthreadsize":
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+    if STORY == "readthreadplace":
+        Car.put(Car.THREAD + 0xF0, 10, 424, 748, 480)
+    if STORY not in ("readenable", "readstatusenable"):
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    if STORY not in ("readenable", "readrecoverenable"):
+        Car.on_read = intercept
+    advance(1000)
+    check("touch enable exercise consumed the configured observations", not Car.on_read and not Car.failed_reads)
+    if STORY in ("readenable", "readrecoverenable", "readstatusenable"):
+        check("the same input is enabled exactly once without interrupting playback",
+              Car.get(enable) == 1 and Car.written[before:] == [(enable, 4)] and Car.says == [3]
+              and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856), props)
+    else:
+        check("late identity or owner changes block all writes and display release",
+              Car.get(enable) == 0 and len(Car.written) == before and Car.says == [3]
+              and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), (props, Car.written[before:]))
+
+
+readthreadenable = readstatusenable = readenable = readrecoverenable = readinputenable
+readthreadsize = readthreadplace = readinputplace = readownerenable = readinputenable
+
+
+def readcamerarace():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    owner = Car.SCREEN + 0x1C
+    status = 0xC2ADC
+    trigger, count, view = {
+        "readcamerarace": (owner, 3, 0), "readcamerasize": (owner, 4, 0), "readcameratouch": (owner, 5, 0),
+        "readcamerasizeguard": (status, 3, 0), "readcamerasyncguard": (status, 5, 0), "readcameratouchguard": (status, 6, 0),
+        "readcameraenable": (status, 8, 0),
+        "readcallrace": (owner, 3, 1), "readcalltouch": (owner, 5, 1),
+        "readpopuprace": (owner, 3, 5), "readpopupsize": (owner, 4, 5), "readpopuptouch": (owner, 5, 5),
+    }[STORY]
+    reads = 0
+
+    def cover(address):
+        nonlocal reads
+        if address == trigger:
+            reads += 1
+            if reads == count:
+                Car.on_read = None
+                Car.said(view)
+
+    Car.blocked_read, Car.failed_reads = owner, 1
+    if STORY == "readcameraenable":
+        Car.put(Car.INPUT + 0x38, 0)
+    Car.on_read = cover
+    advance(1000)
+    check("a system view arriving during confirmation keeps the request covered",
+          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
+          and now_is("car", "live", "requested", "covered", "pictureHeight") == (2, 3, 1, 1, 0), props)
+    if view == 1:
+        return
+    frames = drawn["n"]
+    if view == 0:
+        place(2)
+        advance(600)
+        check("hiding during camera cover retains the request without drawing or claiming the display",
+              now_is("live", "requested", "covered") == (3, 1, 1) and not requests and drawn["n"] == frames
+              and len(Car.written) == before, props)
+        Car.car_takes(0)
+    Car.menu(3)
+    if view == 0:
+        check("camera clear requests exactly one full-screen grant",
+              until(lambda: requests, 1800) and len(requests) == 1 and props["requested"]
+              and Car.says == [3] and len(Car.written) == before, props)
+        place(4)
+    check("fresh frames resume the covered session without a restart",
+          until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and not Decoder.freed
+          and Car.says == [3] and len(requests) == int(view == 0), props)
+    press(2, 0)
+    advance(1500)
+    check("stop after cover restores both geometries", now_is("car", "live", "requested") == (2, 0, 0)
+          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
+
+
+readcallrace = readcalltouch = readcamerasize = readcameratouch = readcamerarace
+readcamerasizeguard = readcamerasyncguard = readcameratouchguard = readcameraenable = readcamerarace
+readpopuprace = readpopupsize = readpopuptouch = readcamerarace
+
+
+def readresize():
+    put(HOME + "data\\cluster.cfg", bytes([0, 0, 32]))
+    connected()
+    live()
+    advance(750)
+    check("a confirmed read cannot revive a frame from before resize",
+          not Car.failed_reads and Decoder.freed == 1 and now_is("live", "pictureHeight") == (1, 0)
+          and Car.says == [3], props)
+    Decoder.deaf = False
+    advance(250)
+    check("the new picture activates the resized stream",
+          now_is("live", "pictureHeight") == (2, 480) and drawn["at"] == place_of(10, 244, 748, 480), props)
+
+
+def readowner():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    persistent = {"readowner": Car.SCREEN + 0x1C, "readglobals": 0xD038C,
+                  "readsize": Car.CLIENT + 0x160, "readthread": Car.THREAD + 0xF0}
+    Car.blocked_read = persistent.get(STORY, Car.TOLD + 0x10)
+    Car.failed_reads = 1000 if STORY in persistent else 1
+    advance(2500)
+    check("the read failure was exercised", Car.failed_reads < (1000 if STORY in persistent else 1))
+    if STORY == "readcamera":
+        check("the camera keeps control during the recheck", now_is("car", "live", "requested", "covered") == (2, 3, 1, 1)
+              and Car.get(0xC2ADC) == 0 and Car.says == [3] and len(Car.written) == before, props)
+        return
+    if STORY == "readtake":
+        check("a confirmed handoff ends playback without reclaiming the display",
+              now_is("car", "live", "requested", "pictureHeight") == (2, 0, 0, 0)
+              and Car.get(Car.SCREEN + 0x1C) == 0 and Car.says == [3] and not Car.stream, props)
+        return
+    check("uncertain sessions cannot present or restart automatically",
+          now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+    if STORY == "readchanged":
+        check("unknown geometry is preserved", picture_size()[:2] == (999, 888))
+    elif STORY not in ("readsize", "readthread"):
+        check("no writes through unverified ownership or identity", Car.says == [3] and len(Car.written) == before)
+
+
+readglobals = readsize = readthread = readcamera = readtake = readchanged = readowner
+readprocess = readinput = readscreen = readsession = readowner
+
+
+def readverify():
+    connected()
+    advance(3500)
+    check("a missed read after writing the thread rectangle still refuses playback",
+          not Car.failed_reads and now_is("car", "requested", "pictureHeight") == (-1, 0, 0), props)
+
+
 def cameratouch():
     connected()
     live()
@@ -4387,6 +4772,212 @@ def touchorder():
     Car.touch(8, (300, 400), (300, 400))
     advance(500)
     check("closing Settings cancels the pending press", not Car.fingers and not Car.touches, Car.fingers)
+
+
+def touchhistory():
+    global now
+    connected()
+    live()
+    advance(300)
+    header = Car.THREAD + 0x108
+    start, limit = Car.LIST, Car.LIST + 2000
+    Car.blocked_read, Car.failed_reads = 0xD0390, 1
+    check("a transient session read failure retries the same tap once", tap() and Car.fingers == [1],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(800)
+    Car.touch(7, (300, 400), (340, 400), (350, 400))
+    advance(25)
+    now += 65536 - 175
+    press(8, 0)
+    advance(500)
+    check("Settings swipe stays queued across a full timestamp cycle",
+          Car.get(header + 4) == start + 73 * 20 and not Car.fingers and not Car.touches, Car.fingers)
+    check("a new tap still arrives after the rollover", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    for step, told in ((1, True), (2, False)):
+        press(8, 1)
+        Car.touch(6, *[(300 + step * i, 500) for i in range(90)])
+        advance(645)
+        Car.touch(8, *[(490, 430)] * 4)
+        advance(7)
+        press(8, 0)
+        advance(25)
+        if told:
+            press(3, 1)
+        advance(500)
+        check(f"interleaved Settings drag stays suppressed with told={told}",
+              not Car.fingers and not Car.touches, Car.fingers)
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, 1)
+        advance(500)
+        check("the same finger can tap again after release", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    Car.touch(6, (300, 400), (300, 400), (300, 400))
+    advance(5)
+    Car.touch(8, (500, 400), (500, 400))
+    advance(16)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("an intact interleaved tap arrives from its first down", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    def held_settings_contact():
+        press(8, 1)
+        Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+        Car.put(header + 4, start + 20)
+        Car.touch(8, *[(500 + i, 500) for i in range(70)])
+        advance(800)
+        press(8, 0)
+        advance(30)
+
+    for reconnect in (False, True):
+        held_settings_contact()
+        if reconnect:
+            check("another tap drains the queue before unplug", tap() and Car.fingers == [1])
+            session, device = Car.get(0xD0390), Car.get(0xD03AC)
+            Car.unplug()
+            advance(1200)
+            check("unplug ends the old phone connection", props["car"] == 1 and props["live"] != 2, props)
+            Car.connect()
+            live()
+            advance(300)
+            check("the new connection reuses both session value and input",
+                  (Car.get(0xD0390), Car.get(0xD03AC)) == (session, device))
+        else:
+            Car.blocked_read, Car.failed_reads = 0xD0390, 1
+            Car.touch(1, (300, 400), (300, 400))
+            advance(1)
+            press(3, (291 << 16) | 344)
+            advance(2)
+            check("the exact tap is waiting for its dispatch retry", not Car.failed_reads and not Car.fingers)
+            Car.touch(6, (300, 400))
+            advance(500)
+            check("retry forwards only the independent tap", Car.fingers == [1] and
+                  Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"fresh tap after {'reconnect' if reconnect else 'release during retry'}",
+              Car.fingers == [6] and Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for told, drain in ((False, False), (True, False), (False, True)):
+        held_settings_contact()
+        if drain:
+            check("another finger can drain the history while Settings contact remains down",
+                  tap() and Car.fingers == [1] and Car.get(header + 4) == start, Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
+        Car.touch(6, (300, 400), (340, 400), (350, 400))
+        advance(3)
+        if told:
+            press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"an evicted Settings down blocks the swipe suffix with told={told}, drain={drain}",
+              not Car.fingers and not Car.touches, (Car.fingers, Car.touches))
+        if drain:
+            check("an independent tap drains the queued release", tap() and Car.fingers == [1], Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check("a release ends suppression after the down leaves the window", Car.fingers == [6] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    press(8, 1)
+    Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+    Car.put(header + 4, start + 20)
+    advance(50)
+    press(8, 0)
+    advance(30)
+    check("a tap drains a still-held Settings down inside the window", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+    session = Car.get(0xD0390)
+    Car.put(0xD0390, 3 if session == 4 else 4)
+    advance(500)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(3)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("a replacement session can reuse a finger without its old release", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+    Car.put(0xD0390, session)
+    advance(500)
+
+    for count in (62, 64, 70):
+        if count == 70:
+            now += 65536 - (int(now) & 0xffff) - 850
+        press(8, 1)
+        Car.touch(6, *[(300 + i, 500) for i in range(count)])
+        advance(1000)
+        press(8, 0)
+        advance(300)
+        check(f"{count} Settings samples stay queued without replay",
+              Car.get(header + 4) == start + count * 20 and not Car.fingers and not Car.touches)
+        check(f"both taps arrive after {count} Settings samples",
+              tap() and tap(640, 350) and Car.fingers == [1, 1], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for i in range(70):
+        Car.put(start + i * 20, 7, int(now) & 0xffff, int(i < 69), 300 + i, 400)
+    Car.put(header + 4, start + 1400)
+    advance(25)
+    press(3, 1)
+    advance(500)
+    check("neither swipe fallback nor press forwards a truncated gesture", not Car.fingers and not Car.touches)
+    check("a complete gesture after the truncated one still works", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(650)
+    press(8, 0)
+    advance(20)
+    press(3, 1)
+    advance(500)
+    check("a gesture continuing across Settings close stays suppressed", not Car.fingers and not Car.touches)
+    check("the next complete tap is delivered", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    Car.touch_reads.clear()
+    for base, end, cap in ((start, start - 20, limit), (start, start + 41, limit),
+                           (start, start + 40, start + 20), (start, start + 40, limit - 1),
+                           (start + 1, start + 41, limit + 1), (0, start + 40, limit)):
+        Car.put(base or start, 8, int(now) & 0xffff, 1, 300, 400, 8, int(now) & 0xffff, 0, 300, 400)
+        Car.put(header, base, end, cap)
+        press(3, 1)
+        advance(500)
+        check("malformed history cannot dispatch a tap", not Car.fingers and not Car.touches, (base, end, cap))
+    check("invalid headers cause no history reads", not Car.touch_reads, Car.touch_reads)
+    Car.put(header, start, start, limit)
+    check("touch recovers after a valid header returns", tap())
 
 
 def swipes():
