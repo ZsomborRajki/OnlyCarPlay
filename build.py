@@ -20,6 +20,10 @@ OUT = HERE / "build" / "iplayview"
 PKG = OUT / "pkg"
 CONF = manifest.read_conf(APP / "app.conf")
 
+GRAPHICS_DIAG = os.environ.get("IPLAYVIEW_GRAPHICS_DIAG") == "1"
+if GRAPHICS_DIAG:
+    CONF["VersionName"] = "1.2.1-graphics"
+
 SOURCES = (
     "sys.c",
     "h264.c",
@@ -51,6 +55,8 @@ def build_binary():
     for option in ("IPLAYVIEW_CROP_CHECK", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIAG"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
+    if GRAPHICS_DIAG:
+        flags.append("-DIPLAYVIEW_GRAPHICS_DIAG=1")
     if diag and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1":
         flags.append("-DIPLAYVIEW_DIAG_NO_MIRROR=1")
     objdir = OUT / "obj"
@@ -98,6 +104,7 @@ def package():
     diag = os.environ.get("IPLAYVIEW_DIAG") == "1"
     (OUT / "crop-check").write_text("1" if os.environ.get("IPLAYVIEW_CROP_CHECK") == "1" else "0")
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
+    (OUT / "graphics-diag").write_text("1" if GRAPHICS_DIAG else "0")
     (OUT / "diag").write_text("1" if diag else "0")
     (OUT / "diag-no-mirror").write_text("1" if diag and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1" else "0")
     licenses = PKG / "licenses"

@@ -17,7 +17,8 @@ from ihu.toolchain import pe_info
 OUT = ROOT / "build" / "iplayview"
 PACKAGE = OUT / "pkg"
 APP = manifest.read_conf(ROOT / "app" / "app.conf")
-VERSION = APP["VersionName"]
+GRAPHICS = (OUT / "graphics-diag").exists() and (OUT / "graphics-diag").read_text() == "1"
+VERSION = "1.2.1-graphics" if GRAPHICS else APP["VersionName"]
 EXE = APP["ViewProcess"]
 ICONS = {"app_pane.png": 84, "icon.png": 84, "mini.png": 80, "tile_icon.png": 176}
 COPIES = {
@@ -101,6 +102,8 @@ class PackageTests(unittest.TestCase):
             b"cluster.cfg", b"cluster.next", b"cluster.bak", b"glBlendFuncSeparate",
         ):
             self.assertNotIn(removed, exe)
+        for name in (b"glGetString", b"eglQueryString", b"glGenVertexArraysOES", "graphics.txt".encode("utf-16le")):
+            self.assertEqual(name in exe, GRAPHICS, name)
         diag_flag = OUT / "diag"
         if not (diag_flag.exists() and diag_flag.read_text() == "1"):
             for diag_str in (b"diag.txt", b"diag.nomirror", b"iPlayView diag"):

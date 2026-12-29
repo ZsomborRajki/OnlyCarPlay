@@ -156,6 +156,11 @@ static u8 want_c[TEST_H / 2 + 2][MAX_TEST_W] __attribute__((aligned(16)));
 
 volatile int gl_view_state;
 
+#if IPLAYVIEW_GRAPHICS_DIAG
+static HANDLE graphics_gl, graphics_egl;
+static void *(*graphics_proc)(const char *);
+#endif
+
 static int load_egl(void)
 {
   HANDLE dll = sys_load_dll("libEGL.dll");
@@ -163,6 +168,10 @@ static int load_egl(void)
   egl_api.get_display = sys_sym(dll, "eglGetCurrentDisplay");
   void *(*get_proc)(const char *) = sys_sym(dll, "eglGetProcAddress");
   if (!egl_api.get_display || !get_proc) return 0;
+#if IPLAYVIEW_GRAPHICS_DIAG
+  graphics_egl = dll;
+  graphics_proc = get_proc;
+#endif
   egl_api.create_image = get_proc("eglCreateImageKHR");
   egl_api.destroy_image = get_proc("eglDestroyImageKHR");
   egl_api.create_sync = get_proc("eglCreateSyncKHR");
@@ -182,6 +191,9 @@ int gl_view_init(void)
   GL_FUNCS(LOAD_GL)
 #undef LOAD_GL
   if (!load_egl()) return 0;
+#if IPLAYVIEW_GRAPHICS_DIAG
+  graphics_gl = dll;
+#endif
   ev_direct_released = CreateEventW(0, 1, 0, 0);
   gl_inited = 1;
   return 1;
@@ -654,11 +666,18 @@ static int setup_pipeline(void)
   return drain_errors() < 0 ? -1 : 1;
 }
 
+#if IPLAYVIEW_GRAPHICS_DIAG
+#include "graphics_diag.inc"
+#endif
+
 static void draw_locked(void)
 {
   static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
   int x, y, w, h, fw = 0, fh = 0;
   decoder_image image;
+#if IPLAYVIEW_GRAPHICS_DIAG
+  graphics_capture();
+#endif
   if (service_direct_release_locked()) return;
   poll_direct_fences_locked();
   sys_lock_enter(&view_lock);
