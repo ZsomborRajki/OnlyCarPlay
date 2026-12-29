@@ -463,6 +463,7 @@ private:
 
   void onBeat()
   {
+    if (carplay_link == CARPLAY_LINK_RIVAL) setOverlay(false);
     if (covered != carplay_busy) {
       covered = carplay_busy;
       if (covered) {

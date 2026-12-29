@@ -44,6 +44,7 @@ Item {
         if (live === -6) return canRestart ? "Could not confirm Sensus recovery. Tap Restart to try again."
                                            : "Could not confirm Sensus recovery. Switch to another app, then reopen iPlayView."
         if (!compact && !full) return "This display layout is unsupported."
+        if (car === -3) return "Another CarPlay app is already running. Close it and try again."
         if (car === -2) return "This version of Sensus CarPlay is unsupported."
         if (car === -1) return "Sensus CarPlay is unavailable."
         if (!car) return "Connecting to Sensus CarPlay..."

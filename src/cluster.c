@@ -65,6 +65,7 @@ static int direct_bgra[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
+static int surfaces_in_use;
 static volatile int enabled = 1;
 static u32 preferences = 1;
 static u32 saved_preferences;
@@ -415,6 +416,12 @@ static void release_surface(void)
     buf_phys[i] = 0;
   }
   uncovered = 0;
+  __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
+}
+
+int cluster_released(void)
+{
+  return !__atomic_load_n(&surfaces_in_use, __ATOMIC_ACQUIRE);
 }
 
 static int supported_cluster(void)
@@ -629,11 +636,16 @@ static DWORD cluster_thread(void *unused)
     const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &uncached, &next_seq, worker_event);
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
-      if (stopping || !enabled || !carplay_is_showing()) continue;
+      __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
+      if (stopping || !enabled || !carplay_is_showing()) {
+        __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
+        continue;
+      }
       if (open_cluster()) {
         dev_state = 1;
         deadline = GetTickCount();
       } else {
+        __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
         set_try_marker(0);
         if (enabled && !stopping) {
           dev_state = -1;

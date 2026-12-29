@@ -32,6 +32,7 @@ enum {
 };
 
 enum {
+  CARPLAY_LINK_RIVAL = -3,
   CARPLAY_LINK_UNSUPPORTED = -2,
   CARPLAY_LINK_CLOSED = -1,
   CARPLAY_LINK_NONE = 0,
@@ -134,6 +135,7 @@ void cluster_wake(void);
 void cluster_emergency_restore(void);
 void cluster_set_enabled(int on);
 int cluster_status(void);
+int cluster_released(void);
 void cluster_settings_closed(void);
 int cluster_shutdown(u32 start);
 int cluster_await_save(u32 start);
