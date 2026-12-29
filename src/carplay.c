@@ -19,6 +19,7 @@ enum {
 
 static volatile int wanted, in_full, active, ending, draining, reset_pending;
 static volatile int cam_state, layout_pending, touch_pending;
+static volatile int active_before_sync;
 static volatile u32 live_since;
 static int refused;
 static u32 drain_started, cam_cleared_at, try_started_at;
@@ -61,7 +62,7 @@ static void update_camera(u32 now)
       dipo_st.input != dipo_owned_input || dipo_pending_echo || decoder_failed) {
     cam_state = CAM_NONE;
   } else if (dipo_st.status == SAID_CAMERA) {
-    if (cam_state || (dipo_taken && carplay_live == CARPLAY_LIVE_ACTIVE)) cam_state = CAM_ACTIVE;
+    if (cam_state || (dipo_taken && (active_before_sync || carplay_live == CARPLAY_LIVE_ACTIVE))) cam_state = CAM_ACTIVE;
   } else if (cam_state && dipo_st.status == SAID_CARPLAY) {
     if (cam_state == CAM_ACTIVE) {
       cam_cleared_at = now;
@@ -72,6 +73,7 @@ static void update_camera(u32 now)
   } else {
     cam_state = CAM_NONE;
   }
+  active_before_sync = 0;
 }
 
 int carplay_camera_return_ready(void)
@@ -92,6 +94,7 @@ static void mark_restore_failed(void)
 static void end_session(int reason)
 {
   draining = 1;
+  active_before_sync = 0;
   drain_started = GetTickCount();
   carplay_live = CARPLAY_LIVE_IDLE;
   decoder_stop();
@@ -425,11 +428,13 @@ static DWORD carplay_worker(void *unused)
       given = ring_frames_in();
       continue;
     }
+    if (polled) active_before_sync = dipo_taken && carplay_live == CARPLAY_LIVE_ACTIVE;
     ring_pump(now);
     if (!dipo_taken || !is_requested()) continue;
     int fresh = resumed || decoder_frames != decoded;
     if (carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
       if (!sync_touch_and_size(now, &looked)) continue;
+      active_before_sync = 0;
     }
     if (fresh && carplay_w && !ring_needs_sps()) {
       decoded = decoder_frames;
@@ -497,7 +502,8 @@ void carplay_set_layout(int full_view, int tile_or_hidden)
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
   if (!full_view && wanted) {
     u32 st = 0;
-    int interrupted = cam_state || (in_full && carplay_live == CARPLAY_LIVE_ACTIVE && dipo_read(DIPO_STATUS, &st, 4) && st == SAID_CAMERA);
+    int interrupted = cam_state || (in_full && (active_before_sync || carplay_live == CARPLAY_LIVE_ACTIVE) &&
+                                    dipo_read(DIPO_STATUS, &st, 4) && st == SAID_CAMERA);
     if (!tile_or_hidden || !interrupted) wanted = 0;
   }
   in_full = full_view;

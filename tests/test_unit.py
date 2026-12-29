@@ -21,7 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
-    "steadypoll", "camerapollhidden", "camerapolltile", "settingspoll",
+    "steadypoll", "camerapollhidden", "camerapolltile", "camerapollsize", "settingspoll",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
     "lingeringowner", "lingeringstream", "streamread", "statuswrite",
@@ -322,6 +322,9 @@ def on_call(_uc, at, _size, _):
         o = locks[arg(0)]
         assert o[0] is current
         locks[arg(0)] = (current, o[1] - 1) if o[1] > 1 else None
+        if Car.yield_after_read:
+            Car.yield_after_read = False
+            return pause("let the ring guard handle the resolution change", now + 1)
         return
     if n == "GetTickCount":
         r = int(now)
@@ -622,7 +625,16 @@ def on_call(_uc, at, _size, _):
             Car.poll_reads.append(a)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
+            if STORY == "camerapollsize":
+                Car.size = (748, 480)
+                units = settings(*Car.size) + [b"\x25" + b"\x44" * 200]
+                payload = b"".join(struct.pack(">I", len(unit)) + unit for unit in units)
+                assert Car.write(struct.pack("<Q", 0), payload) == 0
+                Car.yield_after_read = True
+                Car.poll_reads.append(a)
             Car.said(0)
+        elif STORY == "camerapollsize" and 0 < len(Car.poll_reads) < 4 and a in (Car.CLIENT + 0x160, 0xC2ADC, 0xD038C):
+            Car.poll_reads.append(a)
         if STORY == "settingspoll" and a == Car.CLIENT + 0x160 and props.get("settingsOpen") and Car.blocked_read is None:
             if any(ms in (10, 25) and now <= due < now + 4 for ms, due, _ in timers.values()):
                 Car.blocked_read, Car.failed_reads = 0xC2ADC, 1
@@ -833,6 +845,7 @@ def settings(w, h):
 
 class Car:
     poll_reads = []
+    yield_after_read = False
     blocked_write = None
     blocked_read, failed_reads = None, 0
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
@@ -1549,13 +1562,16 @@ def displaced(state=2, overlay=0):
         if STORY == "cameraread":
             Car.blocked_read, Car.failed_reads = 0xC2ADC, 1000
             Car.car_takes(0)
-        elif STORY in ("camerapollhidden", "camerapolltile"):
+        elif STORY in ("camerapollhidden", "camerapolltile", "camerapollsize"):
             writes = len(Car.written)
             camera_on_read[0] = True
         else:
             Car.menu(overlay)
         advance(600)
-        if STORY in ("camerapollhidden", "camerapolltile"):
+        if STORY == "camerapollsize":
+            check("new resolution triggers a second size check and a status retry before repolling",
+                  Car.poll_reads == [Car.CLIENT + 0x160, Car.CLIENT + 0x160, 0xC2ADC, 0xD038C], Car.poll_reads)
+        if STORY in ("camerapollhidden", "camerapolltile", "camerapollsize"):
             check("camera takeover during the settings read pauses playback without writes",
                   not camera_on_read[0] and Car.get(0xC2ADC) == 0 and props["live"] == 3
                   and len(Car.written) == writes, (props, Car.written[writes:]))
@@ -1572,7 +1588,7 @@ def displaced(state=2, overlay=0):
 
 def camerahidden():
     global layout
-    height = 480 if STORY == "camerasmall" else 856
+    height = 480 if STORY in ("camerasmall", "camerapollsize") else 856
     before = displaced(3 if STORY in ("cameratile", "camerapolltile") else 2)
     if STORY in ("cameragrant", "camerabounce"):
         place(4)
@@ -1611,9 +1627,10 @@ def camerahidden():
           until(lambda: props["live"] == 2 and drawn["n"] > before, 2000)
           and drawn["at"] == place_of(10, 56 + (856 - height) // 2, 748, height), props)
     advance(15500 if STORY == "camerastill" else 3500)
-    check("no stream restart, decoder teardown, repeated request or replayed touch",
-          Car.says == [3] and len(Car.asked_phone) == 2 and Car.stream and not Decoder.freed and not Car.fingers
-          and len(requests) == int(STORY != "cameragrant"), (props, Car.says, requests))
+    reconfigurations = int(STORY == "camerapollsize")
+    check("no stream restart, extra decoder teardown, repeated request or replayed touch",
+          Car.says == [3] and len(Car.asked_phone) == 2 and Car.stream and Decoder.freed == reconfigurations
+          and not Car.fingers and len(requests) == int(STORY != "cameragrant"), (props, Car.says, requests, Decoder.freed))
     edge(748, height)
     if STORY == "cameratwice":
         Car.menu(0)
@@ -1630,11 +1647,11 @@ def camerahidden():
     advance(1200)
     check("Home after a return restores the normal launcher and sizing",
           now_is("requested", "live", "size") == (0, 0, 0) and picture_size() == Car.UNIT
-          and told() == Car.UNIT[:4] and Decoder.freed == 1, props)
+          and told() == Car.UNIT[:4] and Decoder.freed == reconfigurations + 1, (props, Decoder.freed))
 
 
 cameratile = cameragrant = cameraquick = camerakey = cameraslowgrant = camerabounce = camerahidden
-camerapollhidden = camerapolltile = camerahidden
+camerapollhidden = camerapolltile = camerapollsize = camerahidden
 camerastill = camerahome = cameratwice = camerasmall = camerahidden
 
 
