@@ -54,6 +54,10 @@ STORIES = [
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
+    "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
+    "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
+    "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
+    "guardlimit", "guardoverlimit", "guardtail", "guardtailwrap", "guardbadannex", "guardbadshort",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "glhome", "glcamera",
@@ -263,6 +267,7 @@ class Cluster:
 
 
 class Decoder:
+    submitted_at = []
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
     use, open_ = "", 0
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
@@ -729,6 +734,8 @@ def on_call(_uc, at, _size, _):
         if not r:
             dec.free_out.append(b)
     elif n == "omx.empty":
+        if STORY == "guardspslimit":
+            dec.submitted_at.append(now)
         b = arg(1)
         assert dec.state == 3
         dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
@@ -1094,7 +1101,40 @@ class Car:
                                 c.sent.append(b"\0\0\0\1" + pad_u)
                                 c.sent_at.append(now)
                 before_put = u32(c.DATA + 4)
-                wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))
+                if key and STORY in ("guardaud", "guardstock", "guardzero", "guardoversize", "guardedge"):
+                    units.insert(0, b"\x09\xf0")
+                if key and STORY in ("guardnulshort", "guardnulsparse"):
+                    units.insert(0, b"\x09\xf0")
+                    units[-1] = units[-1][:190 if STORY == "guardnulshort" else 300]
+                    units.append(b"\0")
+                if key and STORY in ("guardlimit", "guardoverlimit", "guardspslimit", "guardbadlimit"):
+                    if STORY in ("guardlimit", "guardoverlimit"):
+                        units.insert(0, b"\x09\xf0")
+                    units.extend([b"\x0c\x80"] * (8 if STORY == "guardlimit" else 9))
+                    if STORY == "guardbadlimit":
+                        units[-2] = b"\0"
+                if key and STORY in ("guardzero", "guardoversize", "guardedge"):
+                    filler = 252 - sum(4 + len(u) for u in units[:-1]) - 4
+                    units.insert(-1, b"\x0c" + b"\xff" * (filler - 2) + b"\x80")
+                if key and STORY in ("guard362", "guard363", "guard364", "guard368", "guardtail", "guardtailwrap"):
+                    tail = b"\0\0\0\1\x0a" if STORY in ("guardtail", "guardtailwrap") else b""
+                    size = 363 if tail else int(STORY[-3:])
+                    units[0] = b"\x67" + units[0][1:]
+                    units[-1] = units[-1][:size - 9 - sum(map(len, units[:-1]))]
+                    payload = b"".join(b"\0\0\1" + u for u in units) + tail
+                elif STORY in ("guardannex", "guardbadannex", "guardbadshort"):
+                    if key and STORY != "guardannex":
+                        size = 190 if STORY == "guardbadshort" else 300
+                        units[-1] = b"\xa5" + units[-1][1:size]
+                    payload = b"".join(b"\0\0\0\1" + u for u in units)
+                else:
+                    payload = b"".join(struct.pack(">I", len(u)) + u for u in units)
+                if key and STORY in ("guardzero", "guardoversize"):
+                    size = 0 if STORY == "guardzero" else len(payload) - 256 + 1
+                    payload = payload[:252] + struct.pack(">I", size) + payload[256:]
+                if key and STORY == "guardshort":
+                    payload = struct.pack(">I", len(units[0]) + 1) + units[0]
+                wait = c.write(struct.pack("<Q", 0), payload)
                 if not wait:
                     if key and Decoder.delay and u32(c.DATA + 4) < before_put:
                         c.wrapped_key = True
@@ -3878,6 +3918,108 @@ def lateuiimport():
           now_is("car", "size", "requested") == (1, 2, 1) and
           picture_size() == Car.OURS and told() == Car.OURS[:4],
           (props, picture_size(), told()))
+
+
+def guardaud():
+    connected()
+    w32(Car.DATA + 4, Car.RING - 28, Car.RING - 28)
+    live()
+    advance(500)
+    n = len(Decoder.given)
+    check("full-height video with a wrapped SPS bypasses the native reader and reaches OMX intact",
+          Car.played == Car.lost == 0 and n > 25 and Decoder.given == Car.sent[:n],
+          (Car.played, Car.lost, n))
+
+
+guardannex = guardedge = guardlimit = guardaud
+
+
+def guardspslimit():
+    guardaud()
+    delays = sorted(t - sent for t, sent in zip(Decoder.submitted_at, Car.sent_at))
+    check("SPS-first AVCC beyond the sparse header limit reaches OMX in the producer tick",
+          len(delays) > 25 and delays[len(delays) * 95 // 100] == 0, delays)
+
+
+def guardnulshort():
+    connected()
+    check("a one-byte zero AVCC unit preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardnulsparse = guardnulshort
+
+
+def guardbadlimit():
+    connected()
+    check("a malformed visible header blocks SPS-first bypass at the sparse header limit",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+def guardoverlimit():
+    connected()
+    check("unresolved framing beyond the sparse header limit preserves native playback",
+          until(lambda: Car.played > 25, 3000), Car.played)
+
+
+def guard362():
+    connected()
+    live()
+    advance(500)
+    check("three-byte Annex B start codes retain full-height playback beside the AVCC length match",
+          Car.played == Car.lost == 0 and len(Decoder.given) > 25,
+          (Car.played, Car.lost, len(Decoder.given)))
+
+
+guard364 = guard368 = guard362
+
+
+def guardzero():
+    connected()
+    check("an invalid AVCC length ending at the snapshot boundary preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardoversize = guardzero
+
+
+def guard363():
+    connected()
+    if STORY == "guardtailwrap":
+        w32(Car.DATA + 4, Car.RING - 380, Car.RING - 380)
+    check("exact AVCC framing without an AVCC SPS preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardtail = guardtailwrap = guard363
+
+
+def guardbadannex():
+    connected()
+    check("a forbidden Annex B IDR header preserves the native reader",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardbadshort = guardbadannex
+
+
+def guardstock():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(500)
+    check("the native reader still receives stock video after a leading AUD",
+          Car.played > 25 and len(Car.sent) - Car.played < 2, (Car.played, len(Car.sent)))
+
+
+def guardunknown():
+    connected()
+    Car.size = (752, 856)
+    check("unsupported geometry passes through to the native reader", until(lambda: Car.played > 0, 3000))
+
+
+def guardshort():
+    connected()
+    check("an incomplete SPS passes through to the native reader", until(lambda: Car.played > 0, 3000))
 
 
 def fastersteady():
