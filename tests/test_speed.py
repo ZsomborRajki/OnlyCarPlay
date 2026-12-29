@@ -7,7 +7,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "speed.json")
 TIGHT = {"gl", "redraws", "uploaded", "written"}
-PHASES = {"waiting": (4, 0, False), "full view": (2, 120, True), "hidden": (4, 0, False)}
+PHASES = {
+    "waiting": (4, 0, 2, False),
+    "full view": (2, 120, 2, True),
+    "hidden": (4, 0, 2, False),
+    "full view (8-inch cluster)": (2, 120, 1, False),
+}
 METRICS = {
     "code": "bytes of code run",
     "written": "bytes written to memory",
@@ -22,7 +27,7 @@ METRICS = {
 
 
 def validate(name, g):
-    seconds, frames, mirroring = PHASES[name]
+    seconds, frames, kind, mirroring = PHASES[name]
     if g["seconds"] != seconds or any(g[k] != frames for k in ("came", "decoded", "drawn")):
         raise ValueError(f"{name}: expected {frames} frames in {seconds}s, got "
                          "%(came)d sent, %(decoded)d decoded, %(drawn)d drawn in %(seconds)gs" % g)
@@ -43,8 +48,8 @@ def validate(name, g):
         if i and abs(sent - g["sent"][i - 1] - 1000 / 60) > 0.01:
             raise ValueError(f"{name}: frame {seq} outside 60 fps cadence")
 
-    if g["mirroring"] != mirroring or g["kind"] != 2 or g["cluster_writes"] != len(g["flips"]):
-        raise ValueError(f"{name}: unexpected 12.3-inch cluster state or write count")
+    if g["mirroring"] != mirroring or g["kind"] != kind or g["cluster_writes"] != len(g["flips"]):
+        raise ValueError(f"{name}: unexpected cluster state or write count")
     if not mirroring:
         if g["flips"] or g["buffers"]:
             raise ValueError(f"{name}: unexpected mirror activity")
@@ -82,16 +87,19 @@ def within_budget(metric, total, baseline):
 
 
 def main():
-    ran = subprocess.run(
-        [sys.executable, os.path.join(HERE, "test_unit.py"), "speed"],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    if ran.returncode:
-        sys.exit(ran.stdout + "FAILED: speed story did not complete as expected")
+    runs = []
+    for story in ("speed", "speed8"):
+        ran = subprocess.run(
+            [sys.executable, os.path.join(HERE, "test_unit.py"), story],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        if ran.returncode:
+            sys.exit(ran.stdout + f"FAILED: {story} story did not complete as expected")
+        runs.append(ran.stdout)
     try:
-        measured = measurements(ran.stdout)
+        measured = measurements("\n".join(runs))
     except (ValueError, KeyError, TypeError) as error:
         sys.exit(f"FAILED: invalid speed measurements: {error}")
 
@@ -108,7 +116,7 @@ def main():
         noted = json.load(f)
     failed, improved = False, []
     for name, values in measured.items():
-        seconds, frames, _ = PHASES[name]
+        seconds, frames, _, _ = PHASES[name]
         per = frames or seconds
         unit = "frame" if frames else "second"
         for k, total in values.items():

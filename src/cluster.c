@@ -15,8 +15,22 @@ enum {
   IOCTL_VER = 0x12090003,
   OBJ_BYTES = 0x400,
   MAX_RECLAIMS = 10,
+  MAX_OPEN_RETRIES = 3,
   MIN_FLIP_MS = 20,
   CADENCE_MS = 66
+};
+
+enum {
+  OPEN_UNSUPPORTED = -1,
+  OPEN_TRANSIENT = 0,
+  OPEN_OK = 1
+};
+
+enum {
+  DEV_PERMANENT_FAIL = -2,
+  DEV_RETRY_WAIT = -1,
+  DEV_IDLE = 0,
+  DEV_ACTIVE = 1
 };
 
 #define OBJ_GUARD 0x5AFE0B1Du
@@ -67,7 +81,7 @@ static u32 buf_phys[2], car_phys[2];
 static volatile int owning, writing_regs, stopping;
 static int surfaces_in_use;
 static volatile int dev_state, worker_started, worker_done;
-static int buf_idx, uncovered, try_marked, own_marked;
+static int held, buf_idx, uncovered, try_marked, own_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
@@ -308,38 +322,43 @@ static int supported_cluster(void)
   void *(*ctor)(void *) = sys_sym(dll, "??0APS_SystemSetting@@QAA@XZ");
   unsigned char (*kind)(void *) = sys_sym(dll, "?GetCombinedInstrument@APS_SharedMemoryCarConfigGetter@@QAAEXZ");
   void (*dtor)(void *) = sys_sym(dll, "??1APS_SystemSetting@@UAA@XZ");
-  if (!ctor || !kind || !dtor) return 0;
+  if (!ctor || !kind || !dtor) return OPEN_UNSUPPORTED;
   ctor(setting);
   int k = kind(setting) & 0xFF;
   if (!k) set_try_marker(0);
-  for (int i = 0; !k && i < 300 && !stopping; i++) {
+  for (int i = 0; !k && i < 300 && !stopping && carplay_is_showing(); i++) {
     Sleep(10);
     k = kind(setting) & 0xFF;
   }
   dtor(setting);
-  if (stopping) return 0;
+  if (stopping || !k) return OPEN_TRANSIENT;
+  if (k != 2) return OPEN_UNSUPPORTED;
   set_try_marker(1);
-  return k == 2;
+  return OPEN_OK;
 }
 
 static int open_cluster(void)
 {
   u32 a = 0, b = 0;
   wchar_t w[320];
-  if (!load_graphics()) return 0;
+  if (!load_graphics()) return OPEN_UNSUPPORTED;
   set_try_marker(1);
-  if (!supported_cluster()) {
+  int support = supported_cluster();
+  if (support != OPEN_OK) {
     release_surface();
-    return 0;
+    return support;
   }
-  if (stopping || !open_dtd()) return 0;
+  if (stopping || !open_dtd()) {
+    release_surface();
+    return OPEN_TRANSIENT;
+  }
   if (!read_car_surface(&car_phys[0], &car_phys[1], 0)) {
     release_surface();
-    return 0;
+    return OPEN_TRANSIENT;
   }
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1]) {
     release_surface();
-    return 0;
+    return OPEN_TRANSIENT;
   }
   for (int i = 0; i < 2; i++) {
     gfx_surface s;
@@ -348,7 +367,7 @@ static int open_cluster(void)
     pixmap[i] = gfx.pix_create(DISP_W, DISP_H, &s);
     if (!pixmap[i]) {
       release_surface();
-      return 0;
+      return OPEN_TRANSIENT;
     }
     buf_phys[i] = gfx.surf_back(pixmap[i]);
     init_obj(&ugm_obj[i]);
@@ -356,8 +375,9 @@ static int open_cluster(void)
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
     if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, &direct_bgra[i])) {
+      int permanent = !obj_intact(&ugm_obj[i]) || ugm_opened[i];
       release_surface();
-      return 0;
+      return permanent ? OPEN_UNSUPPORTED : OPEN_TRANSIENT;
     }
     buf_virt[i] = (u8 *)(size_t)va;
   }
@@ -365,19 +385,19 @@ static int open_cluster(void)
       !disjoint_bufs(buf_phys[0], a) || !disjoint_bufs(buf_phys[0], b) ||
       !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b)) {
     release_surface();
-    return 0;
+    return OPEN_UNSUPPORTED;
   }
   path_own(w);
   if (!sys_write_file(w, buf_phys, sizeof buf_phys)) {
     DeleteFileW(w);
     release_surface();
-    return 0;
+    return OPEN_TRANSIENT;
   }
   own_marked = 1;
   frame_count = reclaim_count = 0;
   buf_idx = 0;
   last_flip_at = GetTickCount() - MIN_FLIP_MS;
-  return 1;
+  return OPEN_OK;
 }
 
 static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
@@ -417,14 +437,14 @@ static void close_cluster(void)
   if (dev_state <= 0) return;
   release_surface();
   set_try_marker(0);
-  dev_state = owning ? -1 : 0;
+  dev_state = owning ? DEV_PERMANENT_FAIL : DEV_IDLE;
 }
 
 static int fail_cluster(void)
 {
   release_surface();
   set_try_marker(0);
-  dev_state = -1;
+  dev_state = DEV_PERMANENT_FAIL;
   return 0;
 }
 
@@ -492,12 +512,14 @@ static void wait_cluster(u32 ms)
 static DWORD cluster_thread(void *unused)
 {
   u32 seq = 0, deadline = GetTickCount();
+  int open_retries = 0;
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
     if (!carplay_is_showing() || dev_state < 0) {
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
-      if (dev_state < 0 && !owning) break;
+      if (dev_state == DEV_PERMANENT_FAIL && !owning) break;
+      if (dev_state == DEV_RETRY_WAIT && !carplay_is_showing() && !owning) dev_state = DEV_IDLE;
       seq = 0;
       wait_cluster(100);
       deadline = GetTickCount();
@@ -519,13 +541,24 @@ static DWORD cluster_thread(void *unused)
         __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
         continue;
       }
-      if (open_cluster()) {
-        dev_state = 1;
+      int opened = open_cluster();
+      if (opened == OPEN_OK) {
+        open_retries = 0;
+        dev_state = DEV_ACTIVE;
         deadline = GetTickCount();
       } else {
         __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
         set_try_marker(0);
-        if (!stopping) dev_state = -1;
+        if (!stopping) {
+          if (opened == OPEN_TRANSIENT && !carplay_is_showing()) {
+            dev_state = DEV_IDLE;
+          } else if (opened == OPEN_TRANSIENT && open_retries < MAX_OPEN_RETRIES) {
+            open_retries++;
+            dev_state = DEV_RETRY_WAIT;
+          } else {
+            dev_state = DEV_PERMANENT_FAIL;
+          }
+        }
       }
       continue;
     }
@@ -562,7 +595,10 @@ void cluster_init(void)
   wchar_t w[320];
   repair_leftover();
   path_try(w);
-  if (ihu_file_exists(w)) return;
+  if (ihu_file_exists(w)) {
+    held = 1;
+    return;
+  }
   worker_event = CreateEventW(0, 0, 0, 0);
   if (sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) worker_started = 1;
 }
@@ -576,6 +612,15 @@ int cluster_shutdown(u32 start)
   if (worker_started && !worker_done) {
     cluster_emergency_restore();
     return 0;
+  }
+  if (held) {
+    wchar_t w[320];
+    path_own(w);
+    if (!ihu_file_exists(w)) {
+      path_try(w);
+      DeleteFileW(w);
+      held = 0;
+    }
   }
   return !owning;
 }

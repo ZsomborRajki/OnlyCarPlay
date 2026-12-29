@@ -78,7 +78,7 @@ STORIES = [
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clustercrop", "clustercropstock",
-    "clusterunknown",
+    "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
     "slowrelease", "restart_tile",
     "lateuiimport", "fastersteady", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
@@ -135,7 +135,9 @@ READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
 marker = OUT / "connect-marker"
 excluded = READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES
 
-if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] != "speed"):
+INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover"}
+
+if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     STORIES = [s for s in STORIES if s not in excluded]
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
         flags = sys.argv[1:]
@@ -150,7 +152,7 @@ STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
 if STORY in excluded:
     sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
 PKG = str(OUT / "pkg")
-UNIT = str(OUT / "test" / STORY)
+UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / STORY)
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
 EXE = "iPlayView.exe"
 STUBS, HEAP, HEAP_SIZE, STACKS, STACK, BACK, SHARED = 0x70000000, 0x20000000, 0x08000000, 0x60000000, 0x100000, 0x700FFF00, 0x58000000
@@ -166,8 +168,9 @@ def put(path, data=b""):
     open(real(path), "wb").write(data)
 
 
-shutil.rmtree(UNIT, ignore_errors=True)
-shutil.copytree(PKG, real(HOME + "app"))
+if not os.environ.get("IPLAYVIEW_TEST_KEEP"):
+    shutil.rmtree(UNIT, ignore_errors=True)
+    shutil.copytree(PKG, real(HOME + "app"))
 
 uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
 uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
@@ -324,7 +327,7 @@ owned_mutexes = {}
 owner_handoffs = []
 process_scans = []
 work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
-track_frames = STORY in ("speed", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
+track_frames = STORY in ("speed", "speed8", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
 frame_trace = FrameTrace()
 guard_fails = [1 if STORY == "guardretry" else 0]
@@ -340,7 +343,7 @@ MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|
 
 
 class Direct:
-    enabled = STORY.startswith("direct") or STORY == "speed"
+    enabled = STORY.startswith("direct") or STORY in ("speed", "speed8")
     fence_enabled = STORY != "direct_no_fence"
     no_display = STORY == "direct_no_display"
     next_id, next_tex, next_img, next_sync = 5, 11, 0xE6000001, 0xE7000001
@@ -479,9 +482,10 @@ class Direct:
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
-    kind = 1 if STORY == "cluster8" else 2
+    kind = 1 if STORY in ("cluster8", "speed8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
+    dtd_opens, dtd_open_failures = 0, 0
     restore_failures = 0
     patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed")
     allocations, row_copies = {}, Counter()
@@ -726,9 +730,14 @@ def on_call(_uc, at, _size, _):
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
         if name == "DTD1:":
-            assert STORY != "cluster8", "DTD1: must never be opened on an 8-inch cluster"
-            Cluster.opened_dtd = True
-            r = handle("DTD1:")
+            assert STORY not in ("cluster8", "speed8"), "DTD1: must never be opened on an 8-inch cluster"
+            Cluster.dtd_opens += 1
+            if Cluster.dtd_open_failures:
+                Cluster.dtd_open_failures -= 1
+                r, last_error = 0xFFFFFFFF, 5
+            else:
+                Cluster.opened_dtd = True
+                r = handle("DTD1:")
         else:
             p = changes(name) if w else real(name)
             try:
@@ -777,7 +786,7 @@ def on_call(_uc, at, _size, _):
                 if v1 in Cluster.buffers:
                     Cluster.worker = current
                     Cluster.flips.append(now)
-                if STORY == "speed":
+                if STORY in ("speed", "speed8"):
                     flips.append((now, r1, v1, r2, v2))
                 w32(arg(6), 0)
                 r = 1
@@ -1493,7 +1502,7 @@ def on_call(_uc, at, _size, _):
                     seq = struct.unpack_from("<I", uc.mem_read(addr, 8), 4)[0]
                 else:
                     seq = frame_trace.sampled()
-                if STORY == "speed":
+                if STORY in ("speed", "speed8"):
                     renders.append((seq, now))
                 elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
@@ -1952,7 +1961,7 @@ def decode(d_):
             if track_frames and band > 0:
                 seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
                 uc.mem_write(out_va + 4, struct.pack("<I", seq))
-                if STORY == "speed":
+                if STORY in ("speed", "speed8"):
                     outputs.append((seq, now))
         elif STORY == "cluster" and p[12] >= 748 and p[13] >= 856:
             y_base = u32(out + 8)
@@ -1977,7 +1986,7 @@ def decode(d_):
             if track_frames:
                 seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
                 uc.mem_write(u32(out + 8) + 4, struct.pack("<I", seq))
-                if STORY == "speed":
+                if STORY in ("speed", "speed8"):
                     outputs.append((seq, now))
             uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         if Cluster.patterned:
@@ -4489,6 +4498,16 @@ def cluster8():
     reads = len(cluster_kind_reads)
     advance(500)
     check("unsupported cluster worker exits without polling again", len(cluster_kind_reads) == reads, reads)
+    place(3)
+    advance(1000)
+    place(2)
+    advance(400)
+    place(4)
+    live()
+    advance(600)
+    check("confirmed 8-inch cluster does not poll again on a new playback session",
+          len(cluster_kind_reads) == reads and not Cluster.opened_dtd and not Cluster.writes,
+          (len(cluster_kind_reads), reads))
 
 
 def clustercrop():
@@ -4548,8 +4567,53 @@ def clusterunknown():
     connected()
     live()
     advance(4100)
+    reads = len(cluster_kind_reads)
     check("an unknown driver display never opens DTD1 while center CarPlay stays live",
-          not Cluster.opened_dtd and not Cluster.writes and props.get("live") == 2, props)
+          not Cluster.opened_dtd and not Cluster.writes and props.get("live") == 2 and reads == 301,
+          (reads, props))
+    Cluster.kind = 2
+    advance(600)
+    check("transient startup timeout does not spin-retry within the same playback session",
+          len(cluster_kind_reads) == reads and not Cluster.opened_dtd and not Cluster.writes,
+          (len(cluster_kind_reads), reads))
+    place(3)
+    advance(1000)
+    place(2)
+    advance(400)
+    place(4)
+    live()
+    check("a new playback session retries after slow cluster configuration and starts mirroring",
+          until(Cluster.active, 2000) and len(cluster_kind_reads) > reads and len(Cluster.writes) >= 1,
+          (len(cluster_kind_reads), reads, Cluster.regs, len(Cluster.writes)))
+
+
+def clusterdtdretry():
+    bounded = STORY == "clusterdtdlimit"
+    Cluster.dtd_open_failures = 10 if bounded else 1
+    connected()
+    live()
+    advance(1000)
+    check("initial DTD1: open failure leaves center CarPlay live without spin-retrying",
+          Cluster.dtd_opens == 1 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2,
+          (Cluster.dtd_opens, props))
+    sessions = 5 if bounded else 1
+    for _ in range(sessions):
+        place(3)
+        advance(1000)
+        place(4)
+        live()
+        advance(600)
+    if bounded:
+        check("persistent DTD1: open failures stop after the bounded retry budget",
+              Cluster.dtd_opens == 4 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2,
+              (Cluster.dtd_opens, Cluster.writes))
+    else:
+        check("transient DTD1: open failure recovers on the next playback session",
+              Cluster.dtd_opens == 2 and until(Cluster.active, 2000) and len(Cluster.writes) >= 1,
+              (Cluster.dtd_opens, Cluster.regs, len(Cluster.writes)))
+
+
+clusterdtdlimit = clusterdtdretry
 
 
 def clusterrepair():
@@ -4569,9 +4633,34 @@ def clusterheld():
     connected()
     live()
     advance(600)
-    check("leftover plane.try holds driver display without touching DTD1:",
-          not Cluster.opened_dtd and not Cluster.writes and not Cluster.reserved and
-          os.path.exists(real(HOME + "data\\plane.try")), props)
+    check("leftover plane.try holds driver display without touching DTD1: or cluster config",
+          not Cluster.opened_dtd and not Cluster.writes and not Cluster.reserved and not cluster_kind_reads and
+          os.path.exists(real(HOME + "data\\plane.try")), (cluster_kind_reads, props))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+    check("clean exit from a held session clears plane.try for the next launch",
+          not os.path.exists(real(HOME + "data\\plane.try")))
+    env = dict(os.environ, IPLAYVIEW_TEST_UNIT=UNIT, IPLAYVIEW_TEST_KEEP="1")
+    ran = subprocess.run([sys.executable, __file__, "clusterheld_recover"], text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    check("second launch with the same data directory recovers driver display mirroring",
+          ran.returncode == 0, ran.stdout)
+
+
+def clusterheld_recover():
+    check("second launch starts with plane.try cleared",
+          not os.path.exists(real(HOME + "data\\plane.try")))
+    connected()
+    live()
+    advance(2800)
+    check("recovered launch mirrors 640x480 frames and clears plane.try after bring-up",
+          Cluster.active() and len(Cluster.writes) >= 30 and
+          os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
+          (len(Cluster.writes), hex(Cluster.regs[0x1B6])))
+    host_quit()
+    advance(3000)
+    check_clean_exit()
 
 
 def clustercadence():
@@ -8044,22 +8133,29 @@ def speed():
     start(initial_state=3, wait_ms=600)
     place(4)
     advance(1500)
-    measure("waiting", 4000)
+    if STORY == "speed":
+        measure("waiting", 4000)
     Car.connect()
     live()
     advance(2500)
-    measure("full view", 2000)
+    measure("full view (8-inch cluster)" if STORY == "speed8" else "full view", 2000)
     place(3)
     advance(2000)
     place(2)
     advance(1000)
-    measure("hidden", 4000)
+    if STORY == "speed":
+        measure("hidden", 4000)
+    else:
+        check("8-inch speed benchmark never touched DTD1:", not Cluster.opened_dtd and not Cluster.writes)
     check("speed benchmark ran cached zero-copy playback and released cleanly",
           Direct.direct_draws > 200 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0
           and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs,
           (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct,
            Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures, Direct.syncs))
+
+
+speed8 = speed
 
 
 def refused():

@@ -7,7 +7,7 @@ import test_speed as speed
 from frame_trace import FrameTrace
 
 
-def phase(frames=120, mirroring=True):
+def phase(frames=120, mirroring=True, kind=2):
     sent = [i * 1000 / 60 for i in range(frames)]
     buffers = [10, 20] if mirroring else []
     flips = [[i * 66 + 50, 0x1B6, a, 0x1B7, a] for i, a in enumerate(buffers * 15)]
@@ -15,12 +15,12 @@ def phase(frames=120, mirroring=True):
                 sent=sent, came=frames, decoded=frames, drawn=frames, gl=frames, size=[748, 856],
                 outputs=[[100 + i, t + 2] for i, t in enumerate(sent)],
                 renders=[[100 + i, t + 2.5] for i, t in enumerate(sent)],
-                kind=2, mirroring=mirroring, buffers=buffers, flips=flips, cluster_writes=len(flips))
+                kind=kind, mirroring=mirroring, buffers=buffers, flips=flips, cluster_writes=len(flips))
 
 
 class SpeedChecks(unittest.TestCase):
     def test_wrong_mip_level_leaves_stale_draws(self):
-        g = phase(120, True)
+        g = phase(120, False, kind=1)
         trace = FrameTrace()
         for texture in (11, 13):
             trace.bind(0x0DE1, texture)
@@ -31,7 +31,7 @@ class SpeedChecks(unittest.TestCase):
             render[0] = trace.sampled()
             self.assertEqual(render[0], 98 + i % 2)
         with self.assertRaisesRegex(ValueError, "expected frame 100, decoded 100, drew 98"):
-            speed.validate("full view", g)
+            speed.validate("full view (8-inch cluster)", g)
 
     def test_draw_samples_unit_zero_binding(self):
         trace = FrameTrace()
@@ -53,11 +53,12 @@ class SpeedChecks(unittest.TestCase):
 
     def test_require_exact_windows(self):
         for count in (0, 108, 114, 119, 121):
-            with self.subTest(count=count), self.assertRaises(ValueError):
-                speed.validate("full view", dict(phase(count, True), seconds=2))
+            for name, mirroring, kind in (("full view", True, 2), ("full view (8-inch cluster)", False, 1)):
+                with self.subTest(count=count, name=name), self.assertRaises(ValueError):
+                    speed.validate(name, dict(phase(count, mirroring, kind), seconds=2))
         for name in ("waiting", "hidden"):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                speed.validate(name, phase(120, False))
+                speed.validate(name, phase(120, False, kind=2))
 
     def test_validate_every_sample(self):
         g = phase()
@@ -79,19 +80,29 @@ class SpeedChecks(unittest.TestCase):
         for key, value in (("kind", 1), ("mirroring", False), ("buffers", [5, 6])):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 speed.validate("full view", dict(g, **{key: value}))
-        for name in ("waiting", "hidden"):
+        for name, frames, kind in (("waiting", 0, 2), ("hidden", 0, 2), ("full view (8-inch cluster)", 120, 1)):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                speed.validate(name, dict(phase(0, False), flips=g["flips"][:1], cluster_writes=1))
+                speed.validate(name, dict(phase(frames, False, kind), flips=g["flips"][:1], cluster_writes=1))
+            with self.subTest(name=name, buffers=True), self.assertRaises(ValueError):
+                speed.validate(name, dict(phase(frames, False, kind), buffers=[10, 20]))
+        with self.assertRaises(ValueError):
+            speed.validate("full view (8-inch cluster)", phase(120, False, kind=2))
 
     def test_accept_requires_complete_valid_story(self):
-        rows = [f"count {name} {json.dumps(phase(frames, mirroring))}" for name, frames, mirroring in
-                (("waiting", 0, False), ("full view", 120, True), ("hidden", 0, False))]
+        rows = [f"count {name} {json.dumps(phase(frames, mirroring, kind))}" for name, frames, kind, mirroring in
+                (("waiting", 0, 2, False), ("full view", 120, 2, True),
+                 ("hidden", 0, 2, False), ("full view (8-inch cluster)", 120, 1, False))]
         self.assertEqual(list(speed.measurements("\n".join(rows))), list(speed.PHASES))
         with patch.object(speed.sys, "argv", ["test_speed.py", "--accept"]), patch.object(speed.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            for bad in (rows[:-1], rows + rows[:1], [rows[0], rows[1], rows[1]],
-                        [rows[0].replace("waiting", "unknown"), *rows[1:]]):
-                run.return_value.stdout = "\n".join(bad)
+            for bad in (
+                (rows[:3], []),
+                (rows[:3], rows[3:] + rows[:1]),
+                (rows[:3], [rows[3].replace(" (8-inch cluster)", "")]),
+                ([rows[0].replace("waiting", "unknown"), *rows[1:3]], rows[3:]),
+            ):
+                run.side_effect = [
+                    type("R", (), {"returncode": 0, "stdout": "\n".join(part)})() for part in bad
+                ]
                 with patch("builtins.open") as opened, self.assertRaises(SystemExit) as result:
                     speed.main()
                 self.assertIn("FAILED", str(result.exception))
