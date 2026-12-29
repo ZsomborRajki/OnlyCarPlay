@@ -562,7 +562,7 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   return 1;
 }
 
-static void wake_cluster(void)
+void cluster_wake(void)
 {
   if (worker_event) SetEvent(worker_event);
 }
@@ -605,6 +605,7 @@ static DWORD cluster_thread(void *unused)
       if (stopping || !enabled || !carplay_is_showing()) continue;
       if (open_cluster()) {
         dev_state = 1;
+        deadline = GetTickCount();
       } else {
         set_try_marker(0);
         if (enabled && !stopping) {
@@ -619,8 +620,8 @@ static DWORD cluster_thread(void *unused)
       if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
       decoder_release_mirror();
       u32 end = GetTickCount();
-      deadline = (end - start >= CADENCE_MS ? end : start) + CADENCE_MS;
-      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline = last_flip_at + MIN_FLIP_MS;
+      deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
+      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
     } else {
       wait_cluster(20);
       deadline = GetTickCount();
@@ -665,7 +666,7 @@ void cluster_set_enabled(int on)
   if (stopping) return;
   if (!on) {
     enabled = 0;
-    wake_cluster();
+    cluster_wake();
     if (dev_state < 0 && !owning) dev_state = 0;
     update_config(cluster_get_mode(), cluster_get_trim());
     return;
@@ -681,7 +682,7 @@ void cluster_set_enabled(int on)
   ensure_worker();
   if (dev_state >= 0) {
     enabled = 1;
-    wake_cluster();
+    cluster_wake();
     update_config(cluster_get_mode(), cluster_get_trim());
   }
 }
@@ -701,7 +702,7 @@ void cluster_set_crop(int mode, int trim)
   if (mode == cluster_get_mode() && trim == cluster_get_trim()) return;
   update_config(mode, trim);
   cfg_rev++;
-  wake_cluster();
+  cluster_wake();
 }
 
 int cluster_get_mode(void)
@@ -719,7 +720,7 @@ int cluster_shutdown(void)
   enabled = 0;
   stopping = 1;
   __sync_synchronize();
-  wake_cluster();
+  cluster_wake();
   if (save_pending) {
     __atomic_store_n(&save_stop, 1, __ATOMIC_RELEASE);
     wake_writer();
