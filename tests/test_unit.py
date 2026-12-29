@@ -17,6 +17,7 @@ STORIES = [
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
+    "touchhistory",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -618,6 +619,9 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
+            assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
+            Car.touch_reads.append(a)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -827,6 +831,7 @@ def settings(w, h):
 
 
 class Car:
+    touch_reads = []
     blocked_write = None
     blocked_read, failed_reads = None, 0
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
@@ -2943,6 +2948,65 @@ def touchorder():
     Car.touch(8, (300, 400), (300, 400))
     advance(500)
     check("closing Settings cancels the pending press", not Car.fingers and not Car.touches, Car.fingers)
+
+
+def touchhistory():
+    global now
+    connected()
+    live()
+    advance(300)
+    header = Car.THREAD + 0x108
+    start, limit = Car.LIST, Car.LIST + 2000
+    for count in (62, 64, 70):
+        if count == 70:
+            now += 65536 - (int(now) & 0xffff) - 850
+        press(8, 1)
+        Car.touch(6, *[(300 + i, 500) for i in range(count)])
+        advance(1000)
+        press(8, 0)
+        advance(300)
+        check(f"{count} Settings samples stay queued without replay",
+              Car.get(header + 4) == start + count * 20 and not Car.fingers and not Car.touches)
+        check(f"both taps arrive after {count} Settings samples",
+              tap() and tap(640, 350) and Car.fingers == [1, 1], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for i in range(70):
+        Car.put(start + i * 20, 7, int(now) & 0xffff, int(i < 69), 300 + i, 400)
+    Car.put(header + 4, start + 1400)
+    advance(25)
+    press(3, 1)
+    advance(500)
+    check("neither swipe fallback nor press forwards a truncated gesture", not Car.fingers and not Car.touches)
+    check("a complete gesture after the truncated one still works", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    press(8, 1)
+    Car.touch(6, *[(300 + i, 500) for i in range(70)])
+    advance(650)
+    press(8, 0)
+    advance(20)
+    press(3, 1)
+    advance(500)
+    check("a gesture continuing across Settings close stays suppressed", not Car.fingers and not Car.touches)
+    check("the next complete tap is delivered", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    Car.touch_reads.clear()
+    for base, end, cap in ((start, start - 20, limit), (start, start + 41, limit),
+                           (start, start + 40, start + 20), (start, start + 40, limit - 1),
+                           (start + 1, start + 41, limit + 1), (0, start + 40, limit)):
+        Car.put(base or start, 8, int(now) & 0xffff, 1, 300, 400, 8, int(now) & 0xffff, 0, 300, 400)
+        Car.put(header, base, end, cap)
+        press(3, 1)
+        advance(500)
+        check("malformed history cannot dispatch a tap", not Car.fingers and not Car.touches, (base, end, cap))
+    check("invalid headers cause no history reads", not Car.touch_reads, Car.touch_reads)
+    Car.put(header, start, start, limit)
+    check("touch recovers after a valid header returns", tap())
 
 
 def swipes():
