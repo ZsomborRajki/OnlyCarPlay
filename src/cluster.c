@@ -517,7 +517,7 @@ static int needs_render(int w, int h)
   u32 a, b, order;
   if (try_marked || !owning || !same_crop(&crops[buf_idx], &crops[buf_idx ^ 1])) return 1;
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
-  if (!mirror_visible(w, h)) {
+  if (!mirror_visible(w, h) || !decoder_mirror_current(crops[buf_idx].generation)) {
     diag_mirror_cancelled();
     close_cluster();
     return 0;

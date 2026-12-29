@@ -5050,6 +5050,20 @@ def clusteridentical():
     Cluster.sources.clear()
     check("all decoder buffers can be reused during a stalled register read",
           until(lambda: len(Cluster.sources) == len(Decoder.buffers[1]), 500), Cluster.sources)
+    Car.menu(5)
+    check("popup covers the picture during the register read",
+          until(lambda: now_is("covered", "live") == (1, 3), 500), props)
+    Car.menu(3)
+    check("CarPlay resumes before the register read completes",
+          until(lambda: now_is("covered", "live") == (0, 2), 500), props)
+    Cluster.pause_flip = False
+    check("the stale picture releases both surfaces without another flip",
+          until(Cluster.restored, 500) and len(Cluster.flips) == count)
+    check("the resumed picture repaints fresh surfaces", until(Cluster.active, 5000) and last_pixel() == before)
+    Cluster.paused = False
+    Cluster.pause_flip = True
+    check("another register read stalls before camera takeover", until(lambda: Cluster.paused, 200))
+    count = len(Cluster.flips)
     Car.menu(0)
     check("the camera takes over during the register read", until(lambda: props["live"] == 3, 500))
     Cluster.pause_flip = False
