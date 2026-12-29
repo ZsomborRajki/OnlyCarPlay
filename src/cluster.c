@@ -400,34 +400,36 @@ static int open_cluster(void)
   return OPEN_OK;
 }
 
-static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
-{
-  static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
-  nv12_row_to_bgra(direct ? (u32 *)(void *)dst : row_bgra, y, uv, DISP_W);
-  if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
-}
-
 static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int uncached, int direct)
 {
+  static u32 row_bgra[2 * DISP_W] __attribute__((aligned(64)));
+  static u8 raw_y0[DISP_W + 4] __attribute__((aligned(64)));
+  static u8 raw_y1[DISP_W + 4] __attribute__((aligned(64)));
+  static u8 raw_uv[DISP_W + 4] __attribute__((aligned(64)));
   int left = ((w - DISP_W) / 2) & ~1;
   int max_trim = h - DISP_H;
   int trim = BOTTOM_TRIM;
   if (trim > max_trim) trim = max_trim;
   int top = (h - DISP_H - trim) & ~1;
   if (top < 0) top = 0;
-  for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-    const u8 *yr = y + (top + r) * pitch + left;
+  int pad = left & 3;
+  u32 copy_len = (u32)(DISP_W + (pad ? 4 : 0));
+  for (int r = 0; r < DISP_H; r += 2, dst += DISP_W * 8) {
+    const u8 *y0 = y + (top + r) * pitch + left;
+    const u8 *y1 = y0 + pitch;
     const u8 *uvr = uv + ((top + r) / 2) * pitch + left;
     if (uncached) {
-      static u8 raw_y[DISP_W + 4] __attribute__((aligned(64)));
-      static u8 raw_uv[DISP_W + 4] __attribute__((aligned(64)));
-      int pad = left & 3;
-      decoder_copy_uncached(raw_y, yr - pad, DISP_W + (pad ? 4 : 0));
-      if (!(r & 1)) decoder_copy_uncached(raw_uv, uvr - pad, DISP_W + (pad ? 4 : 0));
-      yr = raw_y + pad;
+      decoder_copy_uncached(raw_y0, y0 - pad, copy_len);
+      decoder_copy_uncached(raw_y1, y1 - pad, copy_len);
+      decoder_copy_uncached(raw_uv, uvr - pad, copy_len);
+      y0 = raw_y0 + pad;
+      y1 = raw_y1 + pad;
       uvr = raw_uv + pad;
     }
-    render_row(dst, yr, uvr, direct);
+    u32 *out0 = direct ? (u32 *)(void *)dst : row_bgra;
+    u32 *out1 = out0 + DISP_W;
+    nv12_two_rows_to_bgra(out0, out1, y0, y1, uvr, DISP_W);
+    if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
   }
 }
 

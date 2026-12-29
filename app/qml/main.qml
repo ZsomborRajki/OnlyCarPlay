@@ -20,6 +20,7 @@ Item {
     property int pictureHeight: 0
     property int launching: 0
     property int canRestart: 0
+    property int videoMode: 0
 
     signal fullScreenAsked()
     signal command(int what, int value)
@@ -162,7 +163,13 @@ Item {
             anchors.rightMargin: view.compact ? 28 : 36
             anchors.top: parent.top
             anchors.topMargin: 20
-            text: "v@APP_VERSION@"
+            text: "v@APP_VERSION@" + (
+                view.videoMode === 1 ? " | ZC" :
+                view.videoMode === 2 ? " | NV12 (egl)" :
+                view.videoMode === 3 ? " | NV12 (fence)" :
+                view.videoMode === 4 ? " | NV12 (bufs)" :
+                view.videoMode === 5 ? " | NV12" : ""
+            )
             font.pixelSize: view.compact ? 18 : 20
             color: "#b8cbd4"
         }

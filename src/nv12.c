@@ -1,29 +1,79 @@
-#include <arm_neon.h>
 #include "app.h"
 
-void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count)
+void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *uv, int count)
 {
-  const uint8x8_t black = vdup_n_u8(16);
-  const uint8x8_t gain = vdup_n_u8(149);
-  const int16x8_t mid = vdupq_n_s16(128);
-  uint8x16x4_t out;
-  out.val[3] = vdupq_n_u8(255);
-  for (; count >= 16; count -= 16, dst += 16, y += 16, uv += 16) {
-    const uint8x16_t luma = vld1q_u8(y);
-    const uint8x8x2_t chroma = vld2_u8(uv);
-    const int16x8_t lo = vreinterpretq_s16_u16(vshrq_n_u16(vmull_u8(vqsub_u8(vget_low_u8(luma), black), gain), 1));
-    const int16x8_t hi = vreinterpretq_s16_u16(vshrq_n_u16(vmull_u8(vqsub_u8(vget_high_u8(luma), black), gain), 1));
-    const int16x8_t cb = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(chroma.val[0])), mid);
-    const int16x8_t cr = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(chroma.val[1])), mid);
-    const int16x8_t blue = vmulq_n_s16(cb, 129);
-    const int16x8_t red = vmulq_n_s16(cr, 102);
-    const int16x8_t green = vmlaq_n_s16(vmulq_n_s16(cb, -25), cr, -52);
-    const int16x8x2_t bb = vzipq_s16(blue, blue);
-    const int16x8x2_t gg = vzipq_s16(green, green);
-    const int16x8x2_t rr = vzipq_s16(red, red);
-    out.val[0] = vcombine_u8(vqrshrun_n_s16(vqaddq_s16(lo, bb.val[0]), 6), vqrshrun_n_s16(vqaddq_s16(hi, bb.val[1]), 6));
-    out.val[1] = vcombine_u8(vqrshrun_n_s16(vqaddq_s16(lo, gg.val[0]), 6), vqrshrun_n_s16(vqaddq_s16(hi, gg.val[1]), 6));
-    out.val[2] = vcombine_u8(vqrshrun_n_s16(vqaddq_s16(lo, rr.val[0]), 6), vqrshrun_n_s16(vqaddq_s16(hi, rr.val[1]), 6));
-    vst4q_u8((u8 *)dst, out);
-  }
+  static const short coeffs[4] __attribute__((aligned(8))) = { 129, 102, -25, -52 };
+  if (count < 16) return;
+  count -= 16;
+  const short *cp = coeffs;
+  __asm__ volatile(
+    "vld1.16  {d0}, [%[cp]]\n"
+    "vmov.i8  d1, #149\n"
+    "vmov.i8  q1, #16\n"
+    "vmvn.i16 q2, #127\n"
+    "vmov.i8  q11, #255\n"
+    "1:\n"
+    "vld2.8   {d6, d7}, [%[uv]]!\n"
+    "vaddw.u8 q4, q2, d6\n"
+    "vaddw.u8 q5, q2, d7\n"
+    "vmul.i16 q6, q4, d0[0]\n"
+    "vmul.i16 q7, q5, d0[1]\n"
+    "vmul.i16 q12, q4, d0[2]\n"
+    "vmla.i16 q12, q5, d0[3]\n"
+
+    "vld2.8   {d16, d17}, [%[y0]]!\n"
+    "vqsub.u8 q8, q8, q1\n"
+    "vmull.u8 q13, d16, d1\n"
+    "vmull.u8 q14, d17, d1\n"
+    "vshr.u16 q13, q13, #1\n"
+    "vshr.u16 q14, q14, #1\n"
+    "vqadd.s16 q3, q13, q6\n"
+    "vqadd.s16 q4, q14, q6\n"
+    "vqadd.s16 q5, q13, q12\n"
+    "vqadd.s16 q15, q14, q12\n"
+    "vqadd.s16 q13, q13, q7\n"
+    "vqadd.s16 q14, q14, q7\n"
+    "vqrshrun.s16 d16, q3, #6\n"
+    "vqrshrun.s16 d17, q4, #6\n"
+    "vqrshrun.s16 d18, q5, #6\n"
+    "vqrshrun.s16 d19, q15, #6\n"
+    "vqrshrun.s16 d20, q13, #6\n"
+    "vqrshrun.s16 d21, q14, #6\n"
+    "vzip.8   d16, d17\n"
+    "vzip.8   d18, d19\n"
+    "vzip.8   d20, d21\n"
+    "vst4.8   {d16, d18, d20, d22}, [%[dst0]]!\n"
+    "vst4.8   {d17, d19, d21, d23}, [%[dst0]]!\n"
+
+    "vld2.8   {d16, d17}, [%[y1]]!\n"
+    "vqsub.u8 q8, q8, q1\n"
+    "vmull.u8 q13, d16, d1\n"
+    "vmull.u8 q14, d17, d1\n"
+    "vshr.u16 q13, q13, #1\n"
+    "vshr.u16 q14, q14, #1\n"
+    "vqadd.s16 q3, q13, q6\n"
+    "vqadd.s16 q4, q14, q6\n"
+    "vqadd.s16 q5, q13, q12\n"
+    "vqadd.s16 q15, q14, q12\n"
+    "vqadd.s16 q13, q13, q7\n"
+    "vqadd.s16 q14, q14, q7\n"
+    "vqrshrun.s16 d16, q3, #6\n"
+    "vqrshrun.s16 d17, q4, #6\n"
+    "vqrshrun.s16 d18, q5, #6\n"
+    "vqrshrun.s16 d19, q15, #6\n"
+    "vqrshrun.s16 d20, q13, #6\n"
+    "vqrshrun.s16 d21, q14, #6\n"
+    "vzip.8   d16, d17\n"
+    "vzip.8   d18, d19\n"
+    "vzip.8   d20, d21\n"
+    "vst4.8   {d16, d18, d20, d22}, [%[dst1]]!\n"
+    "vst4.8   {d17, d19, d21, d23}, [%[dst1]]!\n"
+
+    "subs     %[count], %[count], #16\n"
+    "bge      1b\n"
+    : [dst0] "+r"(dst0), [dst1] "+r"(dst1), [y0] "+r"(y0), [y1] "+r"(y1), [uv] "+r"(uv), [count] "+r"(count)
+    : [cp] "r"(cp)
+    : "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7",
+      "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15",
+      "cc", "memory");
 }

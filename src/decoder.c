@@ -269,6 +269,7 @@ static void check_direct_ready(void)
   direct_rows = ok ? (int)rows : 0;
   direct_gen++;
   sys_lock_leave(&dec_lock);
+  if (!ok && __atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE)) gl_view_note_no_bufs();
 }
 
 static int close_omx(void)
@@ -352,14 +353,17 @@ static int open_omx(int w, int h, int gen)
       p[14] = (u32)((w + 31) & ~31);
       p[15] = (u32)((h + 31) & ~31);
       p[20] = OMX_COLOR_NV12;
-      if (__atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE) && p[5] <= MAX_BUFS - DIRECT_EXTRA) {
-        u32 orig = p[4];
-        p[4] = p[5] + DIRECT_EXTRA;
-        if (!comp->set_param(comp, OMX_IDX_PORT_DEF, p)) {
-          omx_extra_bufs = 1;
-          continue;
+      if (__atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE)) {
+        gl_view_note_direct_open();
+        if (p[5] <= MAX_BUFS - DIRECT_EXTRA) {
+          u32 orig = p[4];
+          p[4] = p[5] + DIRECT_EXTRA;
+          if (!comp->set_param(comp, OMX_IDX_PORT_DEF, p)) {
+            omx_extra_bufs = 1;
+            continue;
+          }
+          p[4] = orig;
         }
-        p[4] = orig;
       }
     }
     if (comp->set_param(comp, OMX_IDX_PORT_DEF, p)) return 0;
@@ -570,6 +574,7 @@ static DWORD decoder_thread(void *unused)
         if (opened < 0 && omx_extra_bufs) {
           if (!close_omx()) goto fail;
           if (!running || seen_gen != gen_asked) break;
+          gl_view_note_no_bufs();
           decoder_set_direct_enabled(0);
           opened = open_omx(active_spec.w, active_spec.h, seen_gen) ? 1 : -1;
         }

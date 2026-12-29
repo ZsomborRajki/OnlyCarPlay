@@ -117,7 +117,9 @@ DIRECT_STORIES = [
     "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context", "direct_ambiguous",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return", "direct_delayed_swap", "direct_no_fence",
-    "direct_delayed_release",
+    "direct_probe_sync_failure", "direct_probe_wait_failure",
+    "direct_probe_destroy_sync_once", "direct_probe_destroy_sync_stuck",
+    "direct_sync_failure", "direct_delayed_release", "direct_reconnect_few_bufs",
     "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
     "direct_draw_failure", "direct_draw_host_error", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
     "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_teardown_host_error",
@@ -364,6 +366,11 @@ class Direct:
     reads = 0
     imports = destroys = finishes = swap_seq = 0
     import_failure = False
+    few_bufs = STORY == "direct_few_bufs"
+    sync_failure = STORY == "direct_probe_sync_failure"
+    wait_failure = STORY == "direct_probe_wait_failure"
+    destroy_sync_failures = (1 if STORY == "direct_probe_destroy_sync_once"
+                             else -1 if STORY == "direct_probe_destroy_sync_stuck" else 0)
     draw_failure = False
     gl_error = draw_errors = rejected_imports = context_losses = 0
 
@@ -631,7 +638,7 @@ def on_call(_uc, at, _size, _):
         if STORY == "framepitch" and Decoder.source <= src < Decoder.limit:
             assert src + count <= Decoder.limit, "copy exceeds decoder output"
             Decoder.transfers.append(count)
-        if count == 640 * 4:
+        if count == 640 * 8:
             for phys, buf in Cluster.buffers.items():
                 if buf <= dst < buf + 640 * 480 * 4:
                     Cluster.row_copies[phys] += 1
@@ -1138,7 +1145,7 @@ def on_call(_uc, at, _size, _):
                 w32(a, *p)
             else:
                 req = struct.unpack("<24I", uc.mem_read(a, 96))
-                if req[2] == 1 and req[4] > 6 and STORY == "direct_few_bufs":
+                if req[2] == 1 and req[4] > 6 and Direct.few_bufs:
                     r = 0x80001005
                 else:
                     p[:] = req
@@ -1369,14 +1376,19 @@ def on_call(_uc, at, _size, _):
         if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR") and (Direct.fence_enabled or not fence_sym):
             r = stub(name)
     elif n == "eglCreateSyncKHR":
-        r = Direct.create_sync(arg(0))
+        r = 0 if Direct.sync_failure else Direct.create_sync(arg(0))
     elif n == "eglClientWaitSyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
-        r = 0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5
+        r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
-        Direct.syncs.pop(arg(1))
-        r = 1
+        if Direct.destroy_sync_failures:
+            if Direct.destroy_sync_failures > 0:
+                Direct.destroy_sync_failures -= 1
+            r = 0
+        else:
+            Direct.syncs.pop(arg(1))
+            r = 1
     elif n == "eglCreateImageKHR":
         assert Direct.in_render
         if arg(4):
@@ -3303,10 +3315,10 @@ def slowexit():
     check_clean_exit()
 
 
-def check_clean_exit():
+def check_clean_exit(freed=1):
     check("cleanup completed before main returned", gui not in threads and exit_state.get("rc") == 0
           and exit_state["size"] == Car.UNIT and exit_state["told"] == Car.UNIT[:4]
-          and exit_state["freed"] == 1 and exit_state["status"] == 6 and exit_state["queue"] == 0
+          and exit_state["freed"] == freed and exit_state["status"] == 6 and exit_state["queue"] == 0
           and exit_state["owner"] == 0 and not exit_state["stream"]
           and exit_state["cluster"] == Cluster.CARS and not exit_state["cluster_reserved"]
           and exit_state["areas"] == [(10, 424, 748, 480)] * 2, exit_state)
@@ -4540,12 +4552,12 @@ def clustercrop():
     total = 0
     for i, phys in enumerate(Cluster.buffers):
         eligible = direct and (STORY != "clustermixed" or i == 0)
-        expected = 0 if eligible else 480 * flips[phys]
+        expected = 0 if eligible else 240 * flips[phys]
         total += expected
         copies = Cluster.row_copies[phys]
-        check("surface %d has %d BGRA row copies across %d flips" % (i, copies, flips[phys]),
+        check("surface %d has %d BGRA row-pair copies across %d flips" % (i, copies, flips[phys]),
               copies == expected, (copies, expected))
-    check("total BGRA row copies match the selected paths", sum(Cluster.row_copies.values()) == total,
+    check("total BGRA row-pair copies match the selected paths", sum(Cluster.row_copies.values()) == total,
           (Cluster.row_copies, total))
 
 
@@ -6828,7 +6840,8 @@ def direct_no_egl():
     live()
     advance(1600)
     check("missing EGL capabilities leave the output port at stock capacity",
-          Decoder.ports[1][4] == 6 and props["live"] == 2 and drawn["n"] > 65 and not Direct.reads)
+          Decoder.ports[1][4] == 6 and props["live"] == 2 and drawn["n"] > 65 and not Direct.reads
+          and props.get("videoMode") == 2, props)
     host_quit()
     advance(5000)
     check_clean_exit()
@@ -7010,7 +7023,8 @@ def direct_import_failure():
     advance(1000)
     check("a later failed import tears down cached images and resumes packed frames",
           Direct.sub_after_direct > 50 and Direct.direct_draws == settled
-          and not Direct.images and not Direct.textures and not Direct.pending_gpu and props["live"] == 2,
+          and not Direct.images and not Direct.textures and not Direct.pending_gpu
+          and props["live"] == 2 and props.get("videoMode") == 5,
           (Direct.sub_after_direct, Direct.direct_draws, settled, Direct.images, Direct.textures, props))
 
 
@@ -7102,20 +7116,119 @@ def direct_delayed_swap():
 def direct_no_fence():
     connected()
     live()
-    check("without fence sync, direct mode preserves texture caching with synchronized draws",
-          until(lambda: Direct.direct_draws >= 20, 1500)
-          and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0
-          and Direct.finishes >= Direct.direct_draws and Direct.sub_after_direct == 0,
-          (Direct.direct_draws, Direct.imports, Direct.destroys, Direct.finishes, Direct.sub_after_direct))
-    Direct.withhold_swaps = 3
-    advance(600)
-    check("synchronized cached fallback remains safe when swaps are withheld",
-          not Direct.overwrite_errors and props["live"] == 2, (Direct.overwrite_errors, props))
-    place(3)
-    check("Home teardown releases cached images cleanly without fence sync",
-          until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures and not Direct.syncs)
+    advance(1600)
+    check("missing EGL_KHR_fence_sync keeps stock OMX capacity and packed playback without per-frame glFinish",
+          Decoder.ports[1][4] == 6 and not Direct.reads and not Direct.direct_draws
+          and Direct.finishes == 0 and drawn["n"] > 65 and props["live"] == 2 and props.get("videoMode") == 3,
+          (Decoder.ports[1][4], Direct.reads, Direct.direct_draws, Direct.finishes, drawn["n"], props))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_probe_sync_failure():
+    connected()
+    live()
+    advance(1600)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("failing eglCreateSyncKHR during probe releases probe cache with one teardown glFinish and resumes packed video",
+          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and drawn["n"] > 65 and props["live"] == 2 and props.get("videoMode") == 3
+          and "direct.bad" not in files_now and "direct.try" not in files_now,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, drawn["n"], props, files_now))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_probe_wait_failure():
+    connected()
+    live()
+    advance(1600)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("failing eglClientWaitSyncKHR during probe falls back cleanly to NV12 (fence) before any direct draw",
+          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and drawn["n"] > 65 and props["live"] == 2 and props.get("videoMode") == 3
+          and "direct.bad" not in files_now and "direct.try" not in files_now,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, drawn["n"], props, files_now))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_probe_destroy_sync_once():
+    connected()
+    live()
+    advance(1600)
+    files_now = set(os.listdir(real(HOME + "data")))
+    check("one-shot eglDestroySyncKHR failure during probe retries after glFinish and recovers to NV12 (fence)",
+          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and drawn["n"] > 65 and props["live"] == 2 and props.get("videoMode") == 3
+          and "direct.bad" not in files_now and "direct.try" not in files_now,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, drawn["n"], props, files_now))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_probe_destroy_sync_stuck():
+    connected()
+    live()
+    advance(3500)
+    check("persistent eglDestroySyncKHR failure during probe keeps the fatal release path and retains OMX storage",
+          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes >= 1
+          and Direct.syncs and not Direct.textures and not Decoder.freed and props["live"] == -6,
+          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
     host_quit()
     advance(3000)
+    check("stuck probe fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+
+
+def direct_reconnect_few_bufs():
+    connected(first_size=False)
+    live((10, 56 + 188, 748, 480))
+    advance(1500)
+    check("first session at 748x480 activates zero-copy and reports videoMode 1",
+          Direct.direct_draws > 50 and Direct.sub_after_direct == 0 and props.get("videoMode") == 1,
+          (Direct.direct_draws, Direct.sub_after_direct, props))
+    Car.unplug()
+    advance(1200)
+    Direct.few_bufs = True
+    Car.connect()
+    live((10, 56, 748, 856))
+    before_draws = Direct.direct_draws
+    advance(1500)
+    check("reconnect losing extra OMX buffers falls back to packed NV12 and updates videoMode to 4",
+          Decoder.ports[1][4] == 6 and Direct.direct_draws == before_draws and Direct.sub_after_direct > 50
+          and props["live"] == 2 and props.get("videoMode") == 4,
+          (Decoder.ports[1][4], Direct.direct_draws, before_draws, Direct.sub_after_direct, props))
+    place(3)
+    check("launcher keeps videoMode 4 after returning Home",
+          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000)
+          and props.get("videoMode") == 4,
+          props)
+    host_quit()
+    advance(3000)
+    check_clean_exit(freed=2)
+
+
+def direct_sync_failure():
+    connected()
+    live()
+    check("direct rendering starts before fence creation fails", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.sync_failure = True
+    before = Direct.direct_draws
+    advance(1200)
+    check("mid-session eglCreateSyncKHR failure drains once and falls back to packed video without per-frame glFinish",
+          Direct.direct_draws == before + 1 and Direct.finishes == 1 and Direct.sub_after_direct > 50
+          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
+          and props["live"] == 2 and props.get("videoMode") == 3,
+          (Direct.direct_draws, before, Direct.finishes, Direct.sub_after_direct, Direct.images, Direct.textures, Direct.syncs, props))
+    host_quit()
+    advance(5000)
     check_clean_exit()
 
 
@@ -7186,8 +7299,9 @@ def direct():
     advance(2500)
     data_files = lambda: set(os.listdir(real(HOME + "data")))
     check("direct zero-copy OMX EGLImage path activates and verifies pixels",
-          Direct.direct_draws > 110 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0,
-          (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct))
+          Direct.direct_draws > 110 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0
+          and props.get("videoMode") == 1,
+          (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct, props))
     check("direct buffers are imported once and retained without per-frame glFinish",
           0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0 and Direct.finishes == 0
           and len(Direct.images) == len(Direct.textures) == Direct.imports,
@@ -7241,8 +7355,9 @@ def direct_bad_pixels():
     files_now = set(os.listdir(real(HOME + "data")))
     check("FBO self-test rejects corrupted EGLImage output and falls back to glTexSubImage2D",
           Direct.direct_draws == 0 and not Direct.images and drawn["n"] > 80 and
+          props.get("videoMode") == 5 and
           "direct.bad" in files_now and "direct.try" not in files_now,
-          (Direct.direct_draws, Direct.images, drawn["n"], files_now))
+          (Direct.direct_draws, Direct.images, drawn["n"], props, files_now))
 
 
 def direct_few_bufs():
@@ -7250,8 +7365,8 @@ def direct_few_bufs():
     live()
     advance(2000)
     check("OMX rejecting extra output buffers falls back cleanly to glTexSubImage2D",
-          Decoder.ports[1][4] == 6 and Direct.direct_draws == 0 and drawn["n"] > 80,
-          (Decoder.ports[1][4], Direct.direct_draws, drawn["n"]))
+          Decoder.ports[1][4] == 6 and Direct.direct_draws == 0 and drawn["n"] > 80 and props.get("videoMode") == 4,
+          (Decoder.ports[1][4], Direct.direct_draws, drawn["n"], props))
 
 
 def direct_open_fail():
@@ -7259,8 +7374,9 @@ def direct_open_fail():
     live()
     advance(2000)
     check("OMX failing open with extra buffers retries cleanly with stock buffer count",
-          Decoder.ports[1][4] == 6 and Decoder.freed == 1 and Direct.direct_draws == 0 and drawn["n"] > 80,
-          (Decoder.ports[1][4], Decoder.freed, Direct.direct_draws, drawn["n"]))
+          Decoder.ports[1][4] == 6 and Decoder.freed == 1 and Direct.direct_draws == 0 and drawn["n"] > 80
+          and props.get("videoMode") == 4,
+          (Decoder.ports[1][4], Decoder.freed, Direct.direct_draws, drawn["n"], props))
 
 
 def direct_crash_once():
@@ -7270,9 +7386,9 @@ def direct_crash_once():
     advance(1500)
     files_now = set(os.listdir(real(HOME + "data")))
     check("prior direct crash skips direct mode once and writes direct.try2",
-          Direct.direct_draws == 0 and Decoder.ports[1][4] == 6 and
+          Direct.direct_draws == 0 and Decoder.ports[1][4] == 6 and props.get("videoMode") == 5 and
           "direct.try2" in files_now and "direct.try" not in files_now and "direct.bad" not in files_now,
-          (Direct.direct_draws, Decoder.ports[1][4], files_now))
+          (Direct.direct_draws, Decoder.ports[1][4], props, files_now))
 
 
 def direct_crash_twice():
