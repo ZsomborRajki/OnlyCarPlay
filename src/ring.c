@@ -3,7 +3,7 @@
 
 #define RING_SIZE 0x70800u
 
-enum { PLAYER_ALL, PLAYER_FIRST, PLAYER_NONE, MAX_SCAN_RECS = 256, MAX_SCAN_NALS = 32 };
+enum { PLAYER_ALL, PLAYER_FIRST, PLAYER_NONE, MAX_SCAN_RECS = 256, MAX_SCAN_NALS = 32, PREFIX_CAP = 8192 };
 
 typedef struct {
   u32 magic, put, got, used, readers, stop;
@@ -13,6 +13,10 @@ typedef struct {
 static volatile dipo_ring *ring_mem;
 static HANDLE ring_mutex, ring_event, ev_ring;
 static u8 *frame_scratch;
+static u8 prefix[PREFIX_CAP];
+static u32 prefix_len;
+static int prefix_has_config;
+
 static volatile int player_policy;
 static const volatile u32 *guard_used;
 static u32 guard_put;
@@ -26,6 +30,12 @@ static u32 first_seen_at, got_prev, got_moved_at;
 static int stream_begun, need_sps, ring_lost, active_has_pps;
 static u32 frames_in;
 static h264_sps active_sps;
+
+static void clear_prefix(void)
+{
+  prefix_len = 0;
+  prefix_has_config = 0;
+}
 
 static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
 {
@@ -114,7 +124,7 @@ int ring_open(void)
     }
     HANDLE m = CreateMutexW(0, 0, L"DIPOQUEUELOCK");
     HANDLE e = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
-    u8 *buf = (m && e) ? ihu_alloc(RING_SIZE) : 0;
+    u8 *buf = (m && e) ? ihu_alloc(RING_SIZE + PREFIX_CAP) : 0;
     if (!buf) {
       if (m) CloseHandle(m);
       if (e) CloseHandle(e);
@@ -124,7 +134,7 @@ int ring_open(void)
     }
     ring_mutex = m;
     ring_event = e;
-    frame_scratch = buf;
+    frame_scratch = buf + PREFIX_CAP;
     ring_mem = r;
   }
   if (!guard_used && sys_spawn_thread(guard_thread, 0, 0, 100)) guard_used = &ring_mem->used;
@@ -140,6 +150,7 @@ int ring_open(void)
   got_moved_at = GetTickCount();
   stream_begun = 0;
   first_seen_at = 0;
+  clear_prefix();
   need_sps = 1;
   active_has_pps = 0;
   ring_lost = 0;
@@ -154,6 +165,7 @@ u32 ring_frames_in(void) { return frames_in; }
 
 void ring_mark_fresh_key(void)
 {
+  clear_prefix();
   need_sps = 1;
   ring_lost = 0;
 }
@@ -180,6 +192,7 @@ void ring_discard(void)
   cover_bytes = 0;
   cover_mark_ts = 0;
   scan_valid = 0;
+  clear_prefix();
   need_sps = 1;
   active_has_pps = 0;
   ring_lost = 0;
@@ -187,6 +200,7 @@ void ring_discard(void)
 
 void ring_reset_stream(void)
 {
+  clear_prefix();
   memset(&active_sps, 0, sizeof active_sps);
   active_has_pps = 0;
   frames_in = 0;
@@ -200,6 +214,8 @@ static int sps_dimensions_ok(const h264_sps *s)
 static int apply_sps(const h264_sps *s)
 {
   if (s->width != active_sps.width || s->height != active_sps.height || !carplay_w) {
+    if (prefix_has_config) clear_prefix();
+    active_has_pps = 0;
     if (carplay_live == CARPLAY_LIVE_ACTIVE) carplay_live = CARPLAY_LIVE_ASKING;
     if (!decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height)) {
       need_sps = 1;
@@ -221,14 +237,17 @@ typedef struct {
   int has_idr;
   int has_vcl;
   int has_pps;
+  int has_prefix;
   int has_sps;
   int sps_ok;
+  h264_sps size;
 } ring_rec_info;
 
 typedef struct {
   u32 from;
   u32 len;
   u32 next;
+  int transient;
 } ring_rec_span;
 
 static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
@@ -246,15 +265,15 @@ static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
     else {
       int type = hdr[4] & 31;
       if (type >= 1 && type <= 5) info->has_vcl = 1;
+      if (type == 6 || type == 9) info->has_prefix = 1;
       if (type == 5) info->has_idr = 1;
       if (type == 8) info->has_pps = 1;
       if (type == 7 && !info->has_sps) {
         u32 copy_len = nal_len < sizeof sps_buf ? nal_len : (u32)sizeof sps_buf;
-        h264_sps s;
         info->has_sps = 1;
         ring_copy_out(sps_buf, from, at + 4u, copy_len);
         while (copy_len > 0 && !sps_buf[copy_len - 1]) copy_len--;
-        info->sps_ok = h264_parse_sps(&s, sps_buf, copy_len) && sps_dimensions_ok(&s);
+        info->sps_ok = h264_parse_sps(&info->size, sps_buf, copy_len) && sps_dimensions_ok(&info->size);
       }
     }
     at += 4u + nal_len;
@@ -276,16 +295,22 @@ static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
   info->has_vcl = f.has_vcl;
   info->has_idr = f.has_idr;
   info->has_pps = f.has_pps;
+  info->has_prefix = f.has_prefix;
   if (f.sps) {
-    h264_sps s;
     info->has_sps = 1;
-    info->sps_ok = h264_parse_sps(&s, f.sps, f.sps_len) && sps_dimensions_ok(&s);
+    info->sps_ok = h264_parse_sps(&info->size, f.sps, f.sps_len) && sps_dimensions_ok(&info->size);
   }
+}
+
+static int is_video_record(const volatile u8 *p, u32 len)
+{
+  if (len != 8) return 1;
+  return !p[0] && !p[1] && (p[2] == 1 || (!p[2] && (p[3] == 1 || p[3] == 4)));
 }
 
 static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
 {
-  static u8 cfg_buf[1024];
+  if (prefix_len || !decoder_room()) return 0;
   if (scan_valid && scan_at == ring_at && scan_end == end) return 0;
   u32 pos = ring_at;
   u32 rem = (end - pos + RING_SIZE) % RING_SIZE;
@@ -295,9 +320,11 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     scan_end = end;
     return 0;
   }
-  ring_rec_span cur_cfg[2], best_cfg[2], best_key = { 0, 0, 0 };
+  ring_rec_span cur_cfg[MAX_SCAN_NALS], best_cfg[MAX_SCAN_NALS], best_key = {0};
   u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
-  int cur_cfg_n = 0, cur_cfg_has_sps = 0, best_cfg_n = 0, found = 0;
+  int cur_cfg_n = 0, best_cfg_n = 0, found = 0;
+  int mixed_prefix = 0, prior_n = 0, best_prior_n = 0;
+  h264_sps size = active_sps;
   int have_sps = !need_sps, have_pps = active_has_pps;
   int skipped_inline_sps = 0, skipped_inline_pps = 0;
   for (int recs = 0; recs < MAX_SCAN_RECS && rem > 4u; recs++) {
@@ -314,93 +341,49 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     u32 from = pos + 4u;
     u32 part = RING_SIZE - from;
     u32 next = n > part ? padded - part : from + padded;
-    if (n != 8u) {
+    if (is_video_record(ring_mem->data + (part ? from : 0), n)) {
       ring_rec_info info;
-      ring_rec_span span = { from, n, next };
+      ring_rec_span span = { from, n, next, 0 };
       inspect_ring_record(from, n, &info);
       if (info.valid) {
-        if (!info.has_vcl) {
-          if (info.has_sps) {
-            if (info.sps_ok) {
-              cur_cfg[0] = span;
-              cur_cfg_n = 1;
-              cur_cfg_has_sps = 1;
-              have_sps = 1;
-              skipped_inline_sps = 0;
-              if (info.has_pps) {
-                have_pps = 1;
-                skipped_inline_pps = 0;
-              }
-            } else {
-              cur_cfg_n = 0;
-              cur_cfg_has_sps = 0;
-              have_sps = 0;
-            }
-          } else if (info.has_pps) {
-            if (cur_cfg_n == 0 || !cur_cfg_has_sps) {
-              cur_cfg[0] = span;
-              cur_cfg_n = 1;
-            } else {
-              cur_cfg[1] = span;
-              cur_cfg_n = 2;
-            }
-            have_pps = 1;
-            skipped_inline_pps = 0;
+        if (info.has_sps) {
+          if (!info.sps_ok) return 0;
+          if (info.size.width != size.width || info.size.height != size.height) {
+            if (cur_cfg_n) return 0;
+            have_pps = 0;
+            size = info.size;
           }
-        } else if (info.has_idr) {
-          if (info.has_sps) {
-            if (info.sps_ok) {
-              if (info.has_pps) have_pps = 1;
-              if (have_pps && (info.has_pps || !skipped_inline_pps)) {
-                best_key = span;
-                best_key_start = scanned_bytes;
-                best_key_end = scanned_bytes + rec_bytes;
-                best_cfg_n = info.has_pps ? 0 : cur_cfg_n;
-                for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
-                found = 1;
-              }
-              have_sps = 1;
-              skipped_inline_sps = 1;
-              if (info.has_pps) {
-                cur_cfg_n = 0;
-                cur_cfg_has_sps = 0;
-                skipped_inline_pps = 1;
-              }
-            } else {
-              have_sps = 0;
-              cur_cfg_n = 0;
-              cur_cfg_has_sps = 0;
-            }
-          } else if (have_sps && (have_pps || info.has_pps) &&
-                     !skipped_inline_sps && (info.has_pps || !skipped_inline_pps)) {
+          have_sps = 1;
+          skipped_inline_sps = 0;
+        }
+        if (info.has_pps) {
+          have_pps = 1;
+          skipped_inline_pps = 0;
+        }
+        if (!info.has_vcl) {
+          if (info.has_sps || info.has_pps || info.has_prefix) {
+            if (cur_cfg_n == MAX_SCAN_NALS) break;
+            span.transient = !info.has_sps && !info.has_pps;
+            if (info.has_prefix && !span.transient) mixed_prefix = 1;
+            cur_cfg[cur_cfg_n++] = span;
+          }
+        } else {
+          if (info.has_idr && have_sps && have_pps && !skipped_inline_sps && !skipped_inline_pps) {
             best_key = span;
             best_key_start = scanned_bytes;
             best_key_end = scanned_bytes + rec_bytes;
+            best_prior_n = prior_n;
             best_cfg_n = cur_cfg_n;
             for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
             found = 1;
-            if (info.has_pps) {
-              have_pps = 1;
-              skipped_inline_pps = 1;
-            }
           }
-        } else {
-          if (info.has_sps) {
-            if (info.sps_ok) {
-              have_sps = 1;
-              skipped_inline_sps = 1;
-              cur_cfg_n = 0;
-              cur_cfg_has_sps = 0;
-            } else {
-              have_sps = 0;
-              cur_cfg_n = 0;
-              cur_cfg_has_sps = 0;
-            }
-          }
-          if (info.has_pps) {
-            have_pps = 1;
-            skipped_inline_pps = 1;
-          }
+          if (mixed_prefix) break;
+          int keep = 0;
+          for (int i = 0; i < cur_cfg_n; i++)
+            if (!cur_cfg[i].transient) cur_cfg[keep++] = cur_cfg[i];
+          prior_n = cur_cfg_n = keep;
+          if (info.has_sps) skipped_inline_sps = 1;
+          if (info.has_pps) skipped_inline_pps = 1;
         }
       }
     }
@@ -415,14 +398,14 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     return 0;
   }
 
-  u32 cfg_len = 0;
+  u32 cfg_len = 0, prior_len = 0;
   int have_cfg_sps = 0, have_cfg_pps = 0;
   h264_sps cfg_sps, key_sps;
   memset(&cfg_sps, 0, sizeof cfg_sps);
   memset(&key_sps, 0, sizeof key_sps);
   for (int i = 0; i < best_cfg_n; i++) {
     h264_frame cf;
-    if (best_cfg[i].len > sizeof cfg_buf - cfg_len) return 0;
+    if (best_cfg[i].len > sizeof prefix - cfg_len) return 0;
     ring_copy_out(frame_scratch, best_cfg[i].from, 0, best_cfg[i].len);
     if (!h264_parse_avcc(&cf, frame_scratch, best_cfg[i].len)) h264_parse_annexb(&cf, frame_scratch, best_cfg[i].len);
     if (!cf.valid || cf.has_vcl) return 0;
@@ -431,8 +414,9 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
       have_cfg_sps = 1;
     }
     if (cf.has_pps) have_cfg_pps = 1;
-    sys_copy(cfg_buf + cfg_len, frame_scratch, best_cfg[i].len);
+    sys_copy(prefix + cfg_len, frame_scratch, best_cfg[i].len);
     cfg_len += best_cfg[i].len;
+    if (i < best_prior_n) prior_len = cfg_len;
   }
 
   ring_copy_out(frame_scratch, best_key.from, 0, best_key.len);
@@ -457,8 +441,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   }
   if (have_cfg_pps || kf.has_pps) active_has_pps = 1;
 
-  int cfg_mask = (have_cfg_sps ? DECODER_CFG_SPS : 0) | (have_cfg_pps ? DECODER_CFG_PPS : 0);
-  int idr_cfg_mask = (kf.sps ? DECODER_CFG_SPS : 0) | (kf.has_pps ? DECODER_CFG_PPS : 0);
+  int has_config = have_cfg_sps || have_cfg_pps || kf.sps || kf.has_pps;
   u32 frame_ts = now;
   if (cover_bytes) {
     if (best_key_start < cover_bytes) frame_ts = cover_mark_ts;
@@ -468,7 +451,8 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   ring_at = best_key.next;
   scan_valid = 0;
   frames_in++;
-  decoder_push_key(cfg_len ? cfg_buf : 0, cfg_len, frame_scratch, best_key.len, frame_ts, cfg_mask, idr_cfg_mask);
+  if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
+  decoder_push(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len);
   return 1;
 }
 
@@ -487,11 +471,24 @@ static void dispatch_frame(u32 len, u32 now)
     if (!apply_sps(&s)) return;
   }
   if (f.has_pps) active_has_pps = 1;
-  if (need_sps) return;
-  int cfg_mask = (f.sps ? DECODER_CFG_SPS : 0) | (f.has_pps ? DECODER_CFG_PPS : 0);
-  if (!f.has_vcl) decoder_push(frame_scratch, len, now, 1, cfg_mask);
-  else if (f.has_idr) decoder_push_key(0, 0, frame_scratch, len, now, 0, cfg_mask);
-  else decoder_push(frame_scratch, len, now, 0, cfg_mask);
+  int has_config = f.sps || f.has_pps;
+  if (!f.has_vcl) {
+    if (!has_config && !f.has_prefix) return;
+    if (len > sizeof prefix - prefix_len) {
+      if (!has_config) return;
+      clear_prefix();
+      if (len > sizeof prefix) return;
+    }
+    sys_copy(prefix + prefix_len, frame_scratch, len);
+    prefix_len += len;
+    prefix_has_config |= has_config;
+    return;
+  }
+  if (!need_sps) {
+    if (prefix_len) sys_copy(frame_scratch - prefix_len, prefix, prefix_len);
+    decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);
+  }
+  clear_prefix();
 }
 
 void ring_pump(u32 now)
@@ -563,7 +560,7 @@ void ring_pump(u32 now)
         frame_ts = cover_mark_ts;
         cover_bytes = rec_bytes >= cover_bytes ? 0 : cover_bytes - rec_bytes;
       }
-      if (n != 8) dispatch_frame(n, frame_ts);
+      if (is_video_record(frame_scratch, n)) dispatch_frame(n, frame_ts);
     }
     if (ring_lost || decoder_room() > 1) break;
     if (!ring_skip_to_key(end, &behind, now)) break;

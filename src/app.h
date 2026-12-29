@@ -86,17 +86,11 @@ void decoder_request_frame(void);
 int decoder_frame_pending(void);
 extern void (*volatile decoder_on_frame)(void);
 
-enum {
-  DECODER_CFG_SPS = 1,
-  DECODER_CFG_PPS = 2
-};
-
 typedef struct { int decoder; u32 cover; } mirror_generation;
 
 int decoder_prepare(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
-void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
-void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
+void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
 int decoder_room(void);
 void decoder_set_cover_ts(u32 ts);
 int decoder_latest_frame(u32 *seq, u32 *ts);

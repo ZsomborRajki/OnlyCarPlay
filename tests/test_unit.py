@@ -68,7 +68,9 @@ STORIES = [
     "clustercamerablx", "clustercovercommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
-    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
+    "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
+    "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
+    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterscale", "clusterscalestock",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
@@ -844,6 +846,8 @@ def on_call(_uc, at, _size, _):
             r = dec.refill(b)
         if not r:
             dec.free_out.append(b)
+    elif n == "omx.empty" and dec.comp == getattr(dec, "reject_input", None):
+        r = 0x80001005
     elif n == "omx.empty":
         if STORY == "guardspslimit":
             dec.submitted_at.append(now)
@@ -980,7 +984,7 @@ def on_call(_uc, at, _size, _):
         drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
         drawn.setdefault("tex", set()).add(drawn.get("bind"))
     elif n == "glTexSubImage2D":
-        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey"):
+        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey"):
             drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
         if track_textures:
             assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
@@ -1012,7 +1016,7 @@ def on_call(_uc, at, _size, _):
             drawn["when"] = now
             if STORY == "settingsclose":
                 drawn.setdefault("samples", []).append(drawn.get("sample"))
-            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
+            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
@@ -1023,9 +1027,9 @@ def bits(*parts): return "".join(format(v, "0%db" % n) for v, n in parts)
 def ue(v): return "0" * (len(bin(v + 1)) - 3) + bin(v + 1)[2:]
 
 
-def settings(w, h):
+def settings(w, h, seq=0):
     mw, mh = (w + 15) // 16, (h + 15) // 16
-    b = bits((100, 8), (0, 8), (31, 8)) + ue(0) + ue(1) + ue(0) + ue(0) + "00" + ue(0) + ue(2) + ue(4) + "0" + ue(mw - 1) + ue(mh - 1) + "11" + "1" + ue(0) + ue((mw * 16 - w) // 2) + ue(0) + ue((mh * 16 - h) // 2) + "0" + "1"
+    b = bits((100, 8), (0, 8), (31, 8)) + ue(seq) + ue(1) + ue(0) + ue(0) + "00" + ue(0) + ue(2) + ue(4) + "0" + ue(mw - 1) + ue(mh - 1) + "11" + "1" + ue(0) + ue((mw * 16 - w) // 2) + ue(0) + ue((mh * 16 - h) // 2) + "0" + "1"
     b += "0" * (-len(b) % 8)
     raw = bytes(int(b[i:i + 8], 2) for i in range(0, len(b), 8))
     return [b"\x27" + re.sub(b"\0\0(?=[\0-\3])", b"\0\0\3", raw), b"\x28\xee\x3c\x80"]
@@ -1200,15 +1204,16 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg") and n % 30 == 0)
+            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short") and n % 30 == 0)
             if STORY == "readresize" and n == 10:
                 c.size = (748, 480)
                 c.blocked_read, c.failed_reads = c.SCREEN + 0x1C, 1
                 Decoder.deaf = True
                 key = True
-            if STORY == "backlog_splitcfg" and key:
+            if STORY in ("backlog_splitcfg", "backlog_splitcfg_short") and key:
                 sps_u, pps_u = settings(*c.size)
-                pps_u = pps_u + b"\x80"
+                if STORY == "backlog_splitcfg":
+                    pps_u += b"\x80"
                 idr_u = b"\x25" + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * 150 + b"\7" * (n % 4)
                 if n % 60 == 0:
                     recs = [struct.pack("<Q", 0), struct.pack(">I", len(sps_u)) + sps_u + struct.pack(">I", len(pps_u)) + pps_u,
@@ -1418,7 +1423,7 @@ def decode(d_):
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
         for i in range(0, p[14] * p[13], p[14] * 100):
             uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
-        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
+        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         if STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx"):
@@ -4353,7 +4358,9 @@ def backlog_splitcfg():
     ages = [a for _, _, a in drawn.get("ages", [])]
     last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
     sps_b, pps_b = settings(748, 856)
-    cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\x80\0\0\0\1\x25"
+    if STORY == "backlog_splitcfg":
+        pps_b += b"\x80"
+    cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\0\0\0\1\x25"
     split_keys_fed = [d for d in Decoder.given if d.startswith(cfg_prefix)]
     check("split SPS/PPS + IDR records preserve codec config and bound lag during saturation",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
@@ -4364,6 +4371,177 @@ def backlog_splitcfg():
     advance(600)
     check("split-config stream recovers cleanly to live playback",
           props["live"] == 2 and Decoder.given[-1] in Car.sent[-3:])
+
+
+backlog_splitcfg_short = backlog_splitcfg
+
+
+def splitcfg_reopen():
+    connected()
+    live()
+    write = Car.write
+    Car.write = lambda *_: 20
+    advance(100)
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    idr = b"\x25\xb8" + b"\xaa" * 599
+    aud, sei = b"\x09\xf0", b"\x06\x80"
+
+    def send(*units, annex=False):
+        assert not write(bytes(8), b"".join((start if annex else struct.pack(">I", len(u))) + u for u in units))
+
+    def reopen(expected, *headers, annex=False):
+        comp = Decoder.comp
+        Decoder.reject_input = comp
+        for _ in range(4):
+            send(idr)
+            advance(20)
+        Decoder.reject_input = None
+        send(*headers, idr, annex=annex)
+        advance(100)
+        check("a reopened decoder receives the current headers in order before the IDR",
+              Decoder.comp != comp and Decoder.given[-1] == expected + start + idr, Decoder.given[-1][:50])
+
+    cfg = start + sps + start + pps
+    reopen(cfg)
+    send(sps)
+    send(aud)
+    advance(100)
+    pad = Car.RING - u32(Car.DATA + 4) - 20
+    send(b"\x0c" + b"\xff" * (pad - 22) + b"\x80")
+    advance(100)
+    send(pps)
+    check("the PPS length and payload straddle the ring boundary", u32(Car.DATA + 4) == 4)
+    send(sei)
+    send(idr)
+    advance(100)
+    check("split eight-byte PPS survives AUD and SEI in source order",
+          Decoder.given[-1] == b"".join(start + n for n in (sps, aud, pps, sei, idr)))
+    reopen(cfg)
+    updated = pps + b"\x80"
+    send(updated)
+    send(idr)
+    advance(100)
+    reopen(start + sps + start + updated)
+    send(sps, pps, idr)
+    advance(100)
+    reopen(cfg)
+    for annex in (False, True):
+        reopen(cfg, sps, annex=annex)
+        reopen(cfg, pps, annex=annex)
+        reopen(cfg, sps, pps, annex=annex)
+        reopen(start + aud + cfg + start + sei, aud, sps, sei, annex=annex)
+        reopen(start + aud + cfg + start + sei, aud, sei, annex=annex)
+
+
+def pps_one(pps):
+    fields = ue(1) + ue(0) + "".join(f"{v:08b}" for v in pps[1:])[2:].rstrip("0")
+    fields += "0" * (-len(fields) % 8)
+    return b"\x28" + int(fields, 2).to_bytes(len(fields) // 8, "big")
+
+
+def splitcfg_prefix():
+    connected()
+    live()
+    write = Car.write
+    Car.write = lambda *_: 20
+    advance(100)
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    pps1 = pps_one(pps)
+    aud = b"\x09\xf0"
+    sei = b"\x06\x05\x10" + bytes(range(1, 17)) + b"\x80"
+    idr = b"\x25\xb8" + b"\xaa" * 599
+    delta = b"\x21\x80" + b"\x55" * 599
+
+    def send(*units, annex=False):
+        assert not write(bytes(8), b"".join((start if annex else struct.pack(">I", len(u))) + u for u in units))
+
+    def expect(reason, *units):
+        before = len(Decoder.given)
+        advance(100)
+        check(reason, Decoder.given[before:] == [b"".join(start + u for u in units)], Decoder.given[-1][:60])
+
+    def fail_inputs():
+        comp = Decoder.comp
+        Decoder.reject_input = comp
+        for _ in range(4):
+            send(idr)
+            advance(20)
+        Decoder.reject_input = None
+        return comp
+
+    for annex in (False, True):
+        send(sei, annex=annex)
+        send(delta)
+        expect("a standalone SEI reaches its delta", sei, delta)
+        send(delta)
+        expect("the previous SEI is consumed once", delta)
+        send(aud, sps, pps, sei, annex=annex)
+        send(idr)
+        expect("a combined prefix stays in access unit order", aud, sps, pps, sei, idr)
+        comp = fail_inputs()
+        send(sps, pps, pps1, annex=annex)
+        send(idr)
+        expect("the first IDR for PPS zero receives both PPS IDs", sps, pps, pps1, idr)
+        check("the input failure replaced the decoder", comp != Decoder.comp)
+        send(aud)
+        send(sps)
+        send(pps)
+        send(pps1)
+        send(sei)
+        send(idr)
+        expect("separate prefix records survive queue trimming", aud, sps, pps, pps1, sei, idr)
+        comp = fail_inputs()
+        send(aud, sei, idr, annex=annex)
+        expect("a bare restart restores both PPS IDs without replaying metadata", aud, sps, pps, pps1, sei, idr)
+        check("the bare restart used a new component", comp != Decoder.comp)
+    second, _ = settings(748, 856, seq=1)
+    send(sps, second, pps, pps1, idr)
+    expect("inline parameter IDs arrive in order", sps, second, pps, pps1, idr)
+    fail_inputs()
+    send(idr)
+    expect("a bare restart restores both SPS and PPS IDs", sps, second, pps, pps1, idr)
+    small, _ = settings(748, 480)
+    send(pps1)
+    send(small, pps, idr)
+    expect("resizing discards the previous pending PPS", small, pps, idr)
+    fail_inputs()
+    send(idr)
+    expect("a reopened stream cannot reuse a PPS from the old size", small, pps, idr)
+
+
+def backlog_repeated_sps():
+    connected()
+    live()
+    advance(120)
+    write = Car.write
+    Car.write = lambda *_: 20
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    short = pps_one(pps)
+    assert len(short) == 4
+
+    def send(unit):
+        assert not write(bytes(8), struct.pack(">I", len(unit)) + unit)
+
+    for updated in (short, short + b"\x80"):
+        Decoder.delay = 5000
+        Decoder.ready = now + 5000
+        for i in range(30):
+            send(b"\x21" + bytes([i + 1]) * 600)
+        advance(80)
+        idr = b"\x25\xb4" + bytes([len(updated)]) * 600
+        sei = b"\x06\x80"
+        for u in (sei, b"\x21" + b"\x31" * 600, updated, sps, idr):
+            send(u)
+        advance(60)
+        Decoder.delay = 0
+        Decoder.ready = now
+        advance(500)
+        actual = [d for d in Decoder.given if d.endswith(start + idr)]
+        check("a PPS update before a repeated SPS survives saturation",
+              actual == [start + updated + start + sps + start + idr] and Car.lost == 0)
 
 
 def backlog_nokey():
@@ -4414,6 +4592,106 @@ def backlog_splitcfg_multi_idr():
           fed_b and not fed_a and props["pictureHeight"] == 480 and
           drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
           (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_recovery_trim():
+    connected()
+    live()
+    advance(120)
+    write = Car.write
+    Car.write = lambda *_: 20
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    pps1 = pps_one(pps)
+    updated = pps + b"\x80"
+    scanning = STORY == "backlog_recovery_scan"
+
+    def send(*units):
+        assert not write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+
+    def reject_once(_):
+        Decoder.refill = None
+        return 0x80001005
+
+    for i, (discarded, inline, required, slice_header) in enumerate((
+        ((pps1,), (sps, pps), pps, b"\x25\xb8"),
+        ((updated, pps1), (sps,), updated, b"\x25\xb8"),
+        ((pps1, pps), (sps,), pps1, b"\x25\xb4"),
+        ((sps, pps1), (pps,), pps, b"\x25\xb8"),
+    )):
+        Decoder.refill = reject_once
+        send(b"\x21\x80" + b"\x77" * 600)
+        advance(100)
+        check("one rejected output leaves five before saturation", Decoder.freed == i and len(Decoder.free_out) == 5)
+        Decoder.delay = 5000
+        Decoder.ready = now + 5000
+        for n in range(30 if scanning else 12):
+            send(b"\x21\x80" + bytes([n + 1]) * 600)
+        advance(70)
+        delta = b"\x21\x40" + b"\x61" * 600
+        if scanning:
+            for unit in discarded:
+                send(unit)
+            send(delta)
+        else:
+            send(*discarded, delta)
+        target = slice_header + bytes([250 - i]) * 600
+        send(*inline, target)
+        advance(60)
+        Decoder.delay = 0
+        Decoder.ready = now
+        advance(450)
+        observed = [d for d in Decoder.given if d.endswith(start + target)]
+        check("only the referenced SPS and PPS reach the restarted component",
+              observed == [start + sps + start + required + start + target] and
+              Decoder.freed == i + 1 and len(Decoder.free_out) == 6 and Car.lost == 0,
+              (i, [d[:50] for d in observed], Decoder.freed, len(Decoder.free_out)))
+
+
+backlog_recovery_scan = backlog_recovery_trim
+
+
+def backlog_configured_idrs():
+    connected()
+    live()
+    advance(120)
+    write = Car.write
+    Car.write = lambda *_: 20
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    aud, sei = b"\x09\xf0", b"\x06\x80"
+
+    def send(*units):
+        assert not write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+
+    for variant, headers in enumerate(((sps, pps), (sps,), (pps,))):
+        Decoder.delay = 5000
+        Decoder.ready = now + 5000
+        for i in range(30):
+            old = b"\x25\xb8" + bytes([i + 1]) * 600
+            send(sps, pps, old)
+        advance(80)
+        updated = pps + b"\x80" if variant == 1 else pps
+        if variant:
+            for i in range(8):
+                send(b"\x21" + bytes([i + 1]) * 600)
+            advance(60)
+            send(sps, updated, sei, b"\x21\x80" + b"\xfa" * 600)
+        target = b"\x25\xb8" + bytes([254 - variant]) * 600
+        send(aud, *headers, sei, target)
+        advance(60)
+        before = len(Decoder.given)
+        released = now
+        Decoder.delay = 25
+        Decoder.ready = now
+        expected = b"".join(start + n for n in (aud, sps, updated, sei, target))
+        arrived = until(lambda: expected in Decoder.given[before:], 1500)
+        check("configured backlog reaches the newest IDR with only the missing parameter sets",
+              arrived and now - released < 300 and len(Decoder.given) - before <= 12 and
+              all(b"\xfa" * 600 not in d for d in Decoder.given[before:]),
+              (variant, now - released, len(Decoder.given) - before, Decoder.given[-1][:60]))
+        Decoder.delay = 0
+        advance(100)
 
 
 def backlog_inline_cfg_trim():

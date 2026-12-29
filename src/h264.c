@@ -12,6 +12,8 @@ static int collect_nal(h264_frame *out, const u8 *p, u32 from, u32 to)
   int type = p[from] & 31;
   if (type >= 1 && type <= 5) out->has_vcl = 1;
   if (type == 5) out->has_idr = 1;
+  if (type == 9 || type == 6) out->has_prefix = 1;
+  if (type == 9 || type == 7) out->config_at = to;
   if (type == 8) out->has_pps = 1;
   if (type == 7 && !out->sps) {
     out->sps = p + from;
@@ -42,7 +44,9 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
   return 1;
 }
 
-static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
+static void save_parameter(h264_config *cfg, const u8 *nal, u32 len, u32 *old);
+
+static u32 parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, h264_config *cfg, u32 *old)
 {
   u32 at = 0, from = 0;
   int open = 0, bad = 0;
@@ -55,8 +59,15 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
         if (open && from < len && (buf[from] & 0x80)) bad = 1;
         break;
       }
-      if (open && !collect_nal(out, buf, from, at < len ? at : len)) bad = 1;
+      if (open) {
+        if (!collect_nal(out, buf, from, at)) bad = 1;
+        else if (cfg) save_parameter(cfg, buf + from, at - from, old);
+      }
       if (!code) break;
+      if (cfg && at + 3 < len) {
+        int type = buf[at + 3] & 31;
+        if (type >= 1 && type <= 5) return at + 3;
+      }
       open = 1;
       at += 3;
       from = at;
@@ -65,11 +76,12 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
     }
   }
   out->valid = starts && !bad;
+  return len;
 }
 
 void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
 {
-  parse_annexb(out, buf, len, 1);
+  parse_annexb(out, buf, len, 1, 0, 0);
 }
 
 int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
@@ -102,7 +114,7 @@ int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
     at += n;
   }
   if (at == len) return !bad && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
-  parse_annexb(&f, buf, available, available == len);
+  parse_annexb(&f, buf, available, available == len, 0, 0);
   return f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
 }
 
@@ -164,6 +176,107 @@ static void rb_init(bit_reader *r, const u8 *nal, u32 len)
   r->bits = out_n * 8u;
 }
 
+static void save_parameter(h264_config *cfg, const u8 *nal, u32 len, u32 *old)
+{
+  int type = nal[0] & 31;
+  if (type != 7 && type != 8) return;
+  while (len && !nal[len - 1]) len--;
+  bit_reader r;
+  rb_init(&r, nal, len);
+  if (type == 7) rb_bits(&r, 24);
+  u32 id = rb_ue(&r);
+  if (r.over || id >= (type == 7 ? 32u : 256u)) {
+    cfg->count = cfg->len = *old = 0;
+    return;
+  }
+  if (type == 8) id += 32;
+  cfg->latest[type == 8] = id;
+  u32 at = 0;
+  for (u32 i = 0; i < cfg->count; i++) {
+    u32 n = cfg->sets[i].len;
+    if (cfg->sets[i].id == id) {
+      cfg->len -= n;
+      cfg->count--;
+      memmove(cfg->data + at, cfg->data + at + n, cfg->len - at);
+      memmove(cfg->sets + i, cfg->sets + i + 1, (cfg->count - i) * sizeof cfg->sets[0]);
+      if (i < *old) (*old)--;
+      break;
+    }
+    at += n;
+  }
+  if (len > 1020 || cfg->count == H264_MAX_PARAMETERS || len + 4 > sizeof cfg->data - cfg->len) return;
+  u8 *dst = cfg->data + cfg->len;
+  dst[0] = dst[1] = dst[2] = 0;
+  dst[3] = 1;
+  memcpy(dst + 4, nal, len);
+  cfg->sets[cfg->count].id = id;
+  cfg->sets[cfg->count++].len = len + 4;
+  cfg->len += len + 4;
+}
+
+u32 h264_update_config(h264_config *cfg, const u8 *buf, u32 len, u8 *missing, u32 *insert_at, int latest)
+{
+  h264_frame headers;
+  u32 old = cfg->count;
+  parse_annexb(&headers, buf, len, 1, cfg, &old);
+  *insert_at = headers.config_at;
+  if (!missing) return 0;
+  u32 written = 0;
+  for (int pps = 0; pps <= 1; pps++) {
+    u32 at = 0;
+    for (u32 i = 0; i < old; i++) {
+      u32 n = cfg->sets[i].len;
+      u32 id = cfg->sets[i].id;
+      if ((id >= 32) == pps && (!latest || id == cfg->latest[pps])) {
+        memcpy(missing + written, cfg->data + at, n);
+        written += n;
+      }
+      at += n;
+    }
+  }
+  return written;
+}
+
+u32 h264_key_headers(h264_config *cfg, const u8 *buf, u32 len, u8 *missing, u32 *insert_at)
+{
+  h264_frame headers;
+  u32 old = cfg->count;
+  u32 slice = parse_annexb(&headers, buf, len, 1, cfg, &old);
+  *insert_at = headers.config_at;
+  if (!old || slice == len || (buf[slice] & 31) != 5) return 0;
+  bit_reader r;
+  rb_init(&r, buf + slice, len - slice);
+  rb_ue(&r);
+  rb_ue(&r);
+  u32 pps = rb_ue(&r);
+  if (r.over || pps >= 256) return 0;
+  u32 sps = cfg->latest[0], pps_at = 0, pps_len = 0;
+  for (u32 i = 0; i < cfg->count; i++) {
+    u32 n = cfg->sets[i].len;
+    if (cfg->sets[i].id == pps + 32) {
+      rb_init(&r, cfg->data + pps_at + 4, n - 4);
+      rb_ue(&r);
+      sps = rb_ue(&r);
+      if (r.over || sps >= 32) return 0;
+      if (i < old) pps_len = n;
+      break;
+    }
+    pps_at += n;
+  }
+  u32 at = 0, written = 0;
+  for (u32 i = 0; i < old; i++) {
+    u32 n = cfg->sets[i].len;
+    if (cfg->sets[i].id == sps) {
+      memcpy(missing, cfg->data + at, n);
+      written = n;
+      break;
+    }
+    at += n;
+  }
+  if (pps_len) memcpy(missing + written, cfg->data + pps_at, pps_len);
+  return written + pps_len;
+}
+
 typedef struct { u32 sps, pps; int idr; } recovery_ids;
 
 static int check_recovery_ids(recovery_ids *ids, const u8 *buf, u32 len)
@@ -203,11 +316,12 @@ static int check_recovery_ids(recovery_ids *ids, const u8 *buf, u32 len)
   return 1;
 }
 
-int h264_can_restart(const u8 *cfg, u32 cfg_len, const u8 *frame, u32 len)
+int h264_can_restart(const u8 *cfg, u32 cfg_len, const u8 *frame, u32 len, u32 at)
 {
   recovery_ids ids = {32, 256, 0};
-  return check_recovery_ids(&ids, cfg, cfg_len) && !ids.idr &&
-         check_recovery_ids(&ids, frame, len) && ids.idr;
+  return check_recovery_ids(&ids, frame, at) && !ids.idr &&
+         check_recovery_ids(&ids, cfg, cfg_len) && !ids.idr &&
+         check_recovery_ids(&ids, frame + at, len - at) && ids.idr;
 }
 
 int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
