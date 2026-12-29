@@ -107,6 +107,7 @@ static void finish_request(int ready)
 {
   cam_state = CAM_NONE;
   ring_set_all_policy();
+  if (ready) dipo_clear_connect_mark();
   if (dipo_resized && (!ready || !dipo_poll(refused) || dipo_apply_sizes(0, 0) != 0)) mark_restore_failed();
   else carplay_size = 0;
   dipo_resized = 0;
@@ -148,7 +149,7 @@ static int try_resume_after_pause(int *lent, u32 changed, u32 covered_at, u32 *s
 {
   if (dipo_taken || !*lent || dipo_st.status != SAID_CARPLAY) return 0;
   u32 owner = 0;
-  if ((dipo_st.owner == OWNER_CAR || (cam_state && dipo_st.owner == OWNER_LENT)) &&
+  if ((dipo_st.owner == OWNER_CAR || dipo_st.owner == OWNER_LENT || dipo_st.owner == OWNER_CALL) &&
       dipo_st.screen && dipo_st.input &&
       dipo_u32(DIPO_SCREEN) == dipo_st.screen &&
       dipo_read(dipo_st.screen + 0x1C, &owner, 4) && owner == dipo_st.owner &&
@@ -274,7 +275,7 @@ static DWORD carplay_worker(void *unused)
     }
     int polled = 0;
     int away = active && !in_full;
-    if (away != displaced || now - looked >= ((active || !ready) ? 40u : 250u)) {
+    if (away != displaced || (active && dipo_ipc_news(now)) || now - looked >= ((active || !ready) ? 40u : 250u)) {
       looked = now;
       if (!ready) {
         if (searched && now - searched < 2000) continue;
@@ -301,6 +302,7 @@ static DWORD carplay_worker(void *unused)
       }
       polled = 1;
       ring_on_poll(active, dipo_st.stream);
+      dipo_track_connect(active, now);
     }
     if (!ready || !active || !wanted || ending || draining) continue;
     if (polled) update_camera(now);
@@ -354,6 +356,10 @@ static DWORD carplay_worker(void *unused)
         end_session(CARPLAY_LIVE_IDLE);
       }
       lent = 0;
+      continue;
+    }
+    if (!live_open && !dipo_connect_ready(now)) {
+      carplay_live = CARPLAY_LIVE_ASKING;
       continue;
     }
     if (!live_open) {

@@ -48,6 +48,7 @@ STORIES = [
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
+    "connecting3", "lateword", "sametime", "callreturn",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -631,6 +632,9 @@ def on_call(_uc, at, _size, _):
         assert files[arg(0)] == "DiPO.exe"
         assert a >= 0xC0000, "it writes into the code: %x" % a
         if Car.lives and STORY != "refused" and a != Car.blocked_write:
+            if Car.camera_on_status_restore and a == 0xC2ADC and size == 4 and u32(arg(2)) == 6:
+                Car.camera_on_status_restore = False
+                Car.car_takes(2)
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
             Car.written.append((a, size))
             w32(arg(4), size)
@@ -828,6 +832,7 @@ def settings(w, h):
 class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    camera_on_status_restore = False
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
@@ -876,7 +881,14 @@ class Car:
             c.put(c.CLIENT + 0x2C, c.TOLD)
         c.size = struct.unpack_from("<2I", c.mem, c.TOLD + 0x18)
         c.put(0xD0390, 2)
-        soon_done.append((now + 300, lambda: c.put(0xD0390, 4)))
+        if STORY == "connecting3":
+            soon_done.append((now + 300, lambda: c.put(0xD0390, 3)))
+            soon_done.append((now + 1800, lambda: (c.put(0xD0390, 4), c.put(c.INPUT + 0x40, 0))))
+        elif STORY == "lateword":
+            soon_done.append((now + 300, lambda: c.put(0xD0390, 4)))
+            soon_done.append((now + 1800, lambda: c.put(c.INPUT + 0x40, 0)))
+        else:
+            soon_done.append((now + 300, lambda: (c.put(0xD0390, 4), c.put(c.INPUT + 0x40, 0))))
 
     def unplug():
         Car.put(0xD0390, 1)
@@ -970,7 +982,7 @@ class Car:
         c = Car
         if not c.phone():
             return
-        if c.get(c.SCREEN + 0x1C) in (0, 1):
+        if c.get(c.SCREEN + 0x1C) in ((0, 1, 2) if STORY == "callreturn" else (0, 1)):
             c.asked_menu.append(True)
             c.put(c.SCREEN + 0x1C, 3)
         if not c.phone_sends or c.stream:
@@ -3462,6 +3474,67 @@ def popupunread():
           until(lambda: drawn["n"] > before_drawn and props["live"] == 2, 700) and
           Car.says == [3] and Car.lost == 0 and Decoder.freed == 0,
           (drawn["n"] - before_drawn, props, Car.says, Car.lost, Decoder.freed))
+
+
+def connecting3():
+    connected()
+    advance(1200)
+    check("iPlayView waits while iPhone is still connecting (session 3) without calling DiPO",
+          Car.get(0xD0390) == 3 and props.get("live") == 1 and not Car.says, (props, Car.says))
+    check("CarPlay starts cleanly once session reaches 4",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000) and not Car.asked_menu,
+          (props, Car.asked_menu))
+
+
+def lateword():
+    connected()
+    advance(1100)
+    check("iPlayView writes sentinel 3 to input+0x40 and waits for the phone's first word",
+          Car.get(0xD0390) == 4 and Car.get(Car.INPUT + 0x40) == 3 and props.get("live") == 1 and not Car.says,
+          (Car.get(Car.INPUT + 0x40), props, Car.says))
+    check("once DiPO writes input+0x40, CarPlay starts cleanly without factory page switch",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000) and not Car.asked_menu,
+          (props, Car.asked_menu))
+    Car.unplug()
+    advance(1200)
+    Car.connect()
+    advance(700)
+    check("sentinel re-armed on reconnect", Car.get(Car.INPUT + 0x40) == 3, Car.get(Car.INPUT + 0x40))
+    press(2, 0)
+    advance(700)
+    check("cancelling while waiting cleans up sentinel at input+0x40",
+          Car.get(Car.INPUT + 0x40) == 0 and not props.get("requested"),
+          (Car.get(Car.INPUT + 0x40), props))
+
+
+def sametime():
+    Car.camera_on_status_restore = True
+    connected()
+    advance(1800)
+    check("simultaneous camera takeover during claim restores camera status and pauses cleanly",
+          not Car.camera_on_status_restore and Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and
+          props.get("covered") == 1 and props.get("live") == 3,
+          (Car.camera_on_status_restore, Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+    Car.menu(6)
+    check("CarPlay resumes once the simultaneous camera clears",
+          until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
+
+
+def callreturn():
+    connected()
+    live()
+    advance(1000)
+    Car.menu(1)
+    advance(1500)
+    before = drawn["n"]
+    check("in-place phone call pauses CarPlay with owner=2",
+          Car.get(0xC2ADC) == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("live") == 3,
+          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+    Car.menu(3)
+    check("returning from a call to SAID_CARPLAY reclaims ownership before DiPO asks the menu",
+          until(lambda: props.get("live") == 2 and drawn["n"] > before + 5, 2000) and
+          not Car.asked_menu and Car.says == [3] and Car.get(Car.SCREEN + 0x1C) == 3,
+          (props, Car.asked_menu, Car.says, Car.get(Car.SCREEN + 0x1C)))
 
 
 def refused():

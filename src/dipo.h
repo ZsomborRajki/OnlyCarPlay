@@ -24,6 +24,7 @@ enum {
 enum {
   OWNER_CAR = 0,
   OWNER_LENT = 1,
+  OWNER_CALL = 2,
   OWNER_PHONE = 3
 };
 
@@ -55,7 +56,11 @@ int dipo_poll(int refused);
 void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);
 int dipo_wait_mutex(HANDLE h, DWORD ms);
 int dipo_ipc_used(void);
+int dipo_ipc_news(u32 now);
 int dipo_reset_after_loss(int active);
+void dipo_track_connect(int active, u32 now);
+int dipo_connect_ready(u32 now);
+void dipo_clear_connect_mark(void);
 int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void));
 int dipo_wait_status(u32 target);
 int dipo_apply_sizes(int on, int allow_now);

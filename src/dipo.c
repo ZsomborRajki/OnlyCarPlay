@@ -54,6 +54,9 @@ static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
 
 static volatile ipc_queue *ipc_q;
 static HANDLE ipc_mutex, ipc_event, ipc_wake;
+static u32 ipc_last_arg, ipc_news_at;
+static u32 connect_mark_input, connect_stage_at;
+static int connect_mark_put;
 static saved_rect input_rect, thread_rect;
 static const u32 stock_geom[6] = { STOCK_W, STOCK_H, 134, 86, 8, FRAME_RATE };
 static const u32 full_geom[6] = { FULL_W, FULL_H, 134, 153, 8, FRAME_RATE };
@@ -206,10 +209,89 @@ int dipo_ipc_used(void)
   return ipc_q != 0;
 }
 
+int dipo_ipc_news(u32 now)
+{
+  if (!ipc_q) return 0;
+  u32 arg = ipc_q->data[1];
+  if (arg != ipc_last_arg) {
+    ipc_last_arg = arg;
+    ipc_news_at = now | 1u;
+  }
+  if (!ipc_news_at) return 0;
+  if ((int)(now - ipc_news_at) > 100) {
+    ipc_news_at = 0;
+    return 0;
+  }
+  return 1;
+}
+
+void dipo_track_connect(int active, u32 now)
+{
+  if (!active) {
+    connect_stage_at = 0;
+    return;
+  }
+  if (dipo_st.session == 2 || dipo_st.session == 3) {
+    if (!connect_mark_put && dipo_st.input && dipo_write_u32(dipo_st.input + 0x40, 3u)) {
+      connect_mark_put = 1;
+      connect_mark_input = dipo_st.input;
+    }
+    if (dipo_st.session == 3 && !connect_stage_at) connect_stage_at = now | 1u;
+  } else if (dipo_st.session == 4) {
+    if (connect_mark_put && !connect_stage_at) connect_stage_at = now | 1u;
+  } else {
+    connect_mark_put = 0;
+    connect_mark_input = 0;
+    connect_stage_at = 0;
+  }
+}
+
+int dipo_connect_ready(u32 now)
+{
+  if (dipo_st.session == 3) {
+    if (!connect_stage_at) connect_stage_at = now | 1u;
+    return (int)(now - connect_stage_at) >= 5000;
+  }
+  if (dipo_st.session == 4 && connect_mark_put) {
+    u32 word = 0;
+    if (!dipo_st.input || !dipo_read(dipo_st.input + 0x40, &word, 4) || word != 3u) {
+      connect_mark_put = 0;
+      connect_mark_input = 0;
+      connect_stage_at = 0;
+      return 1;
+    }
+    if (!connect_stage_at) connect_stage_at = now | 1u;
+    if ((int)(now - connect_stage_at) >= 5000) {
+      connect_mark_put = 0;
+      connect_stage_at = 0;
+      return 1;
+    }
+    return 0;
+  }
+  return 1;
+}
+
+void dipo_clear_connect_mark(void)
+{
+  if (connect_mark_put && connect_mark_input) {
+    u32 cur_in = 0, word = 0;
+    if (dipo_read(DIPO_INPUT, &cur_in, 4) && cur_in == connect_mark_input &&
+        dipo_read(connect_mark_input + 0x40, &word, 4) && word == 3u) {
+      dipo_write_u32(connect_mark_input + 0x40, 0u);
+    }
+  }
+  connect_mark_put = 0;
+  connect_mark_input = 0;
+  connect_stage_at = 0;
+}
+
 int dipo_reset_after_loss(int active)
 {
   int uncertain = active && (dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
   ipc_q = 0;
+  ipc_last_arg = ipc_news_at = 0;
+  connect_mark_put = 0;
+  connect_mark_input = connect_stage_at = 0;
   dipo_taken = dipo_release_pending = dipo_own_status = dipo_resized = 0;
   dipo_pending_echo = 0;
   carplay_busy = 0;
@@ -264,6 +346,8 @@ static int connect_ipc(void)
   ipc_mutex = lock_h;
   ipc_event = ev_h;
   ipc_q = q;
+  ipc_last_arg = q->data[1];
+  ipc_news_at = 0;
   return 1;
 }
 
@@ -285,6 +369,7 @@ int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
       ipc_q->got = 0;
       ipc_q->data[0] = 0;
       ipc_q->data[1] = status;
+      ipc_last_arg = status;
       ipc_q->put = 8;
       __sync_synchronize();
       ipc_q->state = IPC_CALLED;
@@ -477,6 +562,15 @@ int dipo_wait_status(u32 target)
       carplay_busy = 1;
       return 0;
     }
+    if (target == SAID_CARPLAY && dipo_st.screen) {
+      u32 owner = dipo_u32(dipo_st.screen + 0x1C);
+      if (owner == OWNER_LENT || owner == OWNER_CALL) {
+        pending_echo_at = GetTickCount();
+        dipo_pending_echo = (int)target;
+        carplay_busy = 1;
+        return 0;
+      }
+    }
     if (st == target) return 1;
   }
   return 0;
@@ -504,6 +598,17 @@ int dipo_claim_display(int (*allow)(void))
       !dipo_write_u32(DIPO_STATUS, dipo_prev_status) ||
       dipo_u32(DIPO_STATUS) != dipo_prev_status) return 0;
   dipo_own_status = 0;
+  u32 cur_owner = dipo_u32(dipo_st.screen + 0x1C);
+  if (cur_owner == OWNER_LENT || cur_owner == OWNER_CALL) {
+    u32 restored = cur_owner == OWNER_CALL ? SAID_CAMERA : SAID_OFF;
+    u32 cur_st = dipo_u32(DIPO_STATUS);
+    if (cur_st == dipo_prev_status || cur_st == SAID_CARPLAY) dipo_write_u32(DIPO_STATUS, restored);
+    dipo_taken = 0;
+    dipo_st.owner = cur_owner;
+    dipo_st.status = restored;
+    carplay_busy = 1;
+    return 0;
+  }
   dipo_st.status = dipo_prev_status;
   return 1;
 }
