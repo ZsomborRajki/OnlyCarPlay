@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import re
 import shutil
 import subprocess
@@ -46,6 +47,9 @@ def build_binary():
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
+    for option in ("IPLAYVIEW_CONNECT_MARKER",):
+        if os.environ.get(option) == "1":
+            flags.append("-D" + option + "=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
     objdir.mkdir(parents=True, exist_ok=True)
@@ -85,6 +89,7 @@ def package():
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
+    (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     licenses = PKG / "licenses"
     licenses.mkdir()
     shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")

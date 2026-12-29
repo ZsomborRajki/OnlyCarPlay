@@ -49,11 +49,23 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "connecting3", "lateword", "sametime", "callreturn",
+    "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
+    "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordcleanup", "wordinstall",
     "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
     "wordreplaced", "wordchanged", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
 ]
 
+MARKER_STORIES = {
+    "lateword", "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
+    "wordreplaced", "wordchanged", "wordcleanup",
+}
+
+READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
+marker = OUT / "connect-marker"
+excluded = READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES
+
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
+    STORIES = [s for s in STORIES if s not in excluded]
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
         flags = sys.argv[1:]
         done = list(pool.map(lambda s: subprocess.run([sys.executable, __file__, s] + flags, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT), STORIES))
@@ -64,6 +76,8 @@ from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
+if STORY in excluded:
+    sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
 PKG = str(OUT / "pkg")
 UNIT = str(OUT / "test" / STORY)
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
@@ -620,13 +634,28 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "claimmedia":
+            if a == Car.SCREEN + 0x58 and Car.get(a) == 0:
+                Car.correction_read = True
+            elif a == 0xD03A8 and Car.correction_read:
+                Car.correction_read = False
+                Car.said(2)
+                Car.correction_transition = (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C))
+        if a == 0xD03AC and Car.word_handoff:
+            Car.word_handoff -= 1
+            if not Car.word_handoff:
+                Car.put(Car.INPUT + 0x40, 1)
         if STORY == "wordstale" and a == 0xC2ADC and Car.get(0xD0390) == 2:
             Car.put(0xD0390, 4)
             Car.put(Car.INPUT + 0x40, 0)
         if Car.camera_on_echo and a == Car.SCREEN + 0x1C and Car.get(0xC2ADC) == 3 and Car.says == [3]:
             Car.camera_on_echo = False
-            Car.car_takes(2)
-            soon_done.append((now + 100, lambda: Car.said(0)))
+            if STORY == "ownerbounce":
+                Car.said(0)
+                Car.said(3)
+            else:
+                Car.car_takes(2)
+                soon_done.append((now + 100, lambda: Car.said(0)))
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -644,8 +673,10 @@ def on_call(_uc, at, _size, _):
             if Car.camera_on_status_restore and a == 0xC2ADC and size == 4 and u32(arg(2)) == 6:
                 Car.camera_on_status_restore = False
                 Car.said(1 if STORY == "callclaim" else 0)
-            if (STORY == "callagain" and a == Car.SCREEN + 0x1C and size == 4 and
-                    u32(arg(2)) == 3 and Car.get(a) == 2 and Car.get(0xC2ADC) == 3):
+            if STORY == "claimbounce" and a == 0xC2ADC and size == 4 and u32(arg(2)) == 0:
+                Car.said(3)
+            if (STORY in ("callagain", "callloan") and a == Car.SCREEN + 0x1C and size == 4 and
+                    u32(arg(2)) == 3 and Car.get(a) in (1, 2) and Car.get(0xC2ADC) == 3):
                 Car.said(1)
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
             Car.written.append((a, size))
@@ -844,6 +875,9 @@ def settings(w, h):
 class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    correction_read = False
+    correction_transition = None
+    word_handoff = 0
     camera_on_echo = False
     camera_on_status_restore = False
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
@@ -901,7 +935,7 @@ class Car:
             soon_done.append((now + 300, lambda: c.put(0xD0390, 3)))
             soon_done.append((now + 4500, lambda: c.put(0xD0390, 4)))
             soon_done.append((now + 7400, lambda: c.put(c.INPUT + 0x40, 0)))
-        elif STORY == "lateword" or STORY.startswith("word"):
+        elif STORY == "lateword" or (STORY.startswith("word") and STORY != "wordzero"):
             soon_done.append((now + 300, lambda: c.put(0xD0390, 4)))
             if STORY in ("lateword", "wordread"):
                 soon_done.append((now + 1800, lambda: c.put(c.INPUT + 0x40, 0)))
@@ -3592,6 +3626,78 @@ def wordtimeout():
 wordretry = wordblocked = wordunplug = wordchanged = wordreplaced = wordtimeout
 
 
+def wordzero():
+    connected()
+    addr = Car.INPUT + 0x40
+    if STORY != "wordzero":
+        Car.put(addr, 2)
+        advance(1100)
+        check("an unchanged nonzero word delays the claim", not Car.says and Car.get(addr) == 2, props)
+        if STORY == "wordnonzero":
+            Car.put(addr, 1)
+        elif STORY == "wordcancel":
+            press(2, 0)
+            advance(600)
+            check("cancelling preserves the word", not props["requested"] and Car.get(addr) == 2, props)
+        else:
+            advance(4000)
+            check("the full stage four wait is respected", not Car.says, Car.says)
+    if STORY != "wordcancel":
+        check("startup proceeds promptly after the wait", until(lambda: props["live"] == 2, 1300), props)
+    if STORY == "wordnonzero":
+        check("the new nonzero phone word is preserved", Car.get(addr) == 1, Car.get(addr))
+    check("default startup never writes the ownership word",
+          all(not (a <= addr < a + size) for a, size in Car.written), Car.written)
+
+
+wordnonzero = wordunchanged = wordcancel = wordzero
+
+
+def wordinstall():
+    connected()
+    addr = Car.INPUT + 0x40
+    Car.put(addr, 2)
+    if STORY == "wordcleanup":
+        advance(600)
+        check("marker is present before cancellation", Car.get(addr) == 3)
+        Car.word_handoff = 2
+        press(2, 0)
+    else:
+        Car.word_handoff = 1
+    advance(1100)
+    check("a phone update during validation survives", not Car.word_handoff and Car.get(addr) == 1,
+          (Car.word_handoff, Car.get(addr), props))
+
+
+wordcleanup = wordinstall
+
+
+def ownerbounce():
+    Car.camera_on_echo = True
+    connected()
+    advance(1800)
+    check("the camera returns between status reads",
+          not Car.camera_on_echo and Car.get(0xC2ADC) == Car.get(Car.SCREEN + 0x58) == 3, props)
+    check("the in-place return resumes without another claim",
+          until(lambda: props["live"] == 2, 6000) and Car.says == [3], (props, Car.says))
+
+
+def claimbounce():
+    Car.camera_on_status_restore = True
+    connected()
+    advance(1800)
+    if STORY == "claimmedia":
+        check("the camera cleared to media before correction", Car.correction_transition == (2, 0), props)
+    else:
+        check("a camera return during correction keeps CarPlay available",
+              not Car.camera_on_status_restore and Car.get(Car.SCREEN + 0x58) == Car.get(0xC2ADC) == 3, props)
+    check("a competing transition allows playback to resume",
+          until(lambda: props["live"] == 2, 5000) and props["requested"], (props, Car.says))
+
+
+claimmedia = claimbounce
+
+
 def ownerfirst():
     Car.camera_on_echo = True
     connected()
@@ -3620,11 +3726,16 @@ def callagain():
     live()
     Car.menu(1)
     advance(300)
+    if STORY == "callloan":
+        Car.put(Car.SCREEN + 0x1C, 1)
     Car.menu(3)
     advance(150)
     check("a renewed call wins during the owner write",
           Car.get(0xC2ADC) == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and now_is("covered", "live") == (1, 3),
           (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+
+
+callloan = callagain
 
 
 def sametime():
