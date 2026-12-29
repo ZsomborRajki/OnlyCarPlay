@@ -456,17 +456,28 @@ int dipo_restore_touch_rects(void)
   return ok;
 }
 
+static int touch_status_matches(void)
+{
+  u32 status;
+  if (carplay_busy || !dipo_read(DIPO_STATUS, &status, 4)) return 0;
+  if (!dipo_status_available(status)) {
+    carplay_busy = 1;
+    return 0;
+  }
+  return status == dipo_st.status;
+}
+
 int dipo_place_touch_rects(const u32 rect[4], int allow_now)
 {
   u32 input = dipo_u32(DIPO_INPUT), inp[13];
-  if (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status) return -1;
+  if (!allow_now || !touch_status_matches()) return -1;
   if (!input || input != dipo_st.input || !dipo_read(input + 8, inp, sizeof inp)) return 0;
   if ((input_rect.addr || thread_rect.addr) && input != dipo_owned_input) return 0;
   dipo_owned_input = input;
   u32 thread = inp[0], en = inp[12];
   if (!thread || !write_rect_have(&input_rect, input + 0xC, inp + 1, rect) || !write_rect(&thread_rect, thread + 0xF0, rect)) return 0;
   if (en) return 1;
-  if (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status) return -1;
+  if (!allow_now || !touch_status_matches()) return -1;
   return dipo_write_u32(input + 0x38, 1) && dipo_u32(input + 0x38) == 1;
 }
 

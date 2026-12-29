@@ -21,7 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
-    "steadypoll", "camerapollhidden", "camerapolltile",
+    "steadypoll", "camerapollhidden", "camerapolltile", "settingspoll",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
     "lingeringowner", "lingeringstream", "streamread", "statuswrite",
@@ -623,6 +623,9 @@ def on_call(_uc, at, _size, _):
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
+        if STORY == "settingspoll" and a == Car.CLIENT + 0x160 and props.get("settingsOpen") and Car.blocked_read is None:
+            if any(ms in (10, 25) and now <= due < now + 4 for ms, due, _ in timers.values()):
+                Car.blocked_read, Car.failed_reads = 0xC2ADC, 1
         if a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
         elif Car.lives and Car.LOW <= a and a + size <= Car.HIGH:
@@ -2475,6 +2478,23 @@ def cameratouch():
           props["car"] == 2 and props["live"] == 3 and props["requested"] == 1, props)
     Car.menu(6)
     check("recovers cleanly after transient status race", until(lambda: props["live"] == 2, 5000), props)
+
+
+def settingspoll():
+    connected()
+    live()
+    press(8, 1)
+    before = len(Car.written)
+    check("Settings opens during playback", now_is("settingsOpen", "live") == (1, 2), props)
+    advance(2000)
+    check("one status read fails before a scheduled GUI tick without a system takeover",
+          Car.blocked_read == 0xC2ADC and not Car.failed_reads and Car.get(0xC2ADC) == 6, props)
+    check("Settings stays open without writes or touch dispatch during revalidation",
+          now_is("settingsOpen", "live", "pictureHeight") == (1, 2, 856) and not props.get("covered")
+          and len(Car.written) == before and not Car.fingers, (props, Car.written[before:]))
+    press(8, 0)
+    advance(500)
+    check("touch resumes after closing Settings", tap())
 
 
 def steadypoll():

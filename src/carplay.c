@@ -18,14 +18,14 @@ enum {
 };
 
 static volatile int wanted, in_full, active, ending, draining, reset_pending;
-static volatile int cam_state, layout_pending;
+static volatile int cam_state, layout_pending, touch_pending;
 static volatile u32 live_since;
 static int refused;
 static u32 drain_started, cam_cleared_at, try_started_at;
 static wchar_t try_marker_path[300];
 
 static int is_requested(void) { return wanted && in_full && !ending; }
-int carplay_is_showing(void) { return is_requested() && !draining && !carplay_busy && carplay_live == CARPLAY_LIVE_ACTIVE; }
+int carplay_is_showing(void) { return is_requested() && !draining && !carplay_busy && !touch_pending && carplay_live == CARPLAY_LIVE_ACTIVE; }
 int carplay_requested(void) { return wanted; }
 int carplay_stopping(void) { return draining || (active && !wanted); }
 void carplay_set_layout_pending(int pending)
@@ -193,7 +193,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
   }
   int placed = dipo_place_touch_rects(rect, is_requested());
   if (placed < 0) {
-    if (is_requested()) carplay_busy = 1;
+    touch_pending = 1;
     *looked = now - 250;
     return 0;
   }
@@ -203,6 +203,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
     wanted = 0;
     return 0;
   }
+  touch_pending = 0;
   return 1;
 }
 
