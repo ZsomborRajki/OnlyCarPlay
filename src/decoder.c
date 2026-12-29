@@ -65,6 +65,7 @@ typedef struct { int w, h, x, y, cw, ch; } stream_spec;
 static stream_spec want_spec, active_spec;
 static volatile int gen_asked, gen_done, running, shutdown_failed, threads_ready;
 static sys_lock dec_lock;
+static int submitting, generation_pending;
 static HANDLE ev_work, ev_room, ev_state, ev_filled, mirror_waiter;
 
 volatile unsigned decoder_frames, decoder_deferred;
@@ -285,25 +286,32 @@ static int open_omx(int w, int h)
   return 1;
 }
 
-static omx_buf *take_input_buf(void)
+static omx_buf *take_input_buf(int gen)
 {
   for (u32 t = GetTickCount(); GetTickCount() - t < 1000; ) {
     omx_buf *b = 0;
     sys_lock_enter(&dec_lock);
-    if (in_got != in_put) b = in_free[in_got++ % MAX_BUFS];
+    int active = running && gen == gen_asked;
+    if (active && in_got != in_put) b = in_free[in_got++ % MAX_BUFS];
     sys_lock_leave(&dec_lock);
-    if (b) return b;
+    if (!active || b) return b;
     WaitForSingleObject(ev_room, 50);
   }
   return 0;
 }
 
-static int feed_omx(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
+static void request_generation_locked(void)
+{
+  if (submitting) generation_pending = 1;
+  else gen_asked++;
+}
+
+static int feed_omx(int gen, const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
 {
   u32 at = 0, total = an + bn;
   u64 us = (u64)ts * 1000u;
   while (at < total) {
-    omx_buf *buf = take_input_buf();
+    omx_buf *buf = take_input_buf(gen);
     if (!buf) return 0;
     u32 n = 0;
     while (n < buf->room && at < total) {
@@ -320,8 +328,24 @@ static int feed_omx(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
     buf->ts_lo = (u32)us;
     buf->ts_hi = (u32)(us >> 32);
     buf->flags = at == total ? OMX_FLAG_EOF : 0;
-    int err;
-    for (int i = 0; (err = comp->empty_buf(comp, buf)) == OMX_ERR_RETRY && i < 500; i++) Sleep(1);
+    int err = OMX_ERR_RETRY;
+    for (int i = 0; ; i++) {
+      sys_lock_enter(&dec_lock);
+      int active = running && gen == gen_asked;
+      submitting = active;
+      sys_lock_leave(&dec_lock);
+      if (!active) break;
+      err = comp->empty_buf(comp, buf);
+      sys_lock_enter(&dec_lock);
+      submitting = 0;
+      if (generation_pending) {
+        generation_pending = 0;
+        gen_asked++;
+      }
+      sys_lock_leave(&dec_lock);
+      if (gen != gen_asked || err != OMX_ERR_RETRY || i == 500) break;
+      Sleep(1);
+    }
     if (err) {
       sys_lock_enter(&dec_lock);
       in_free[in_put++ % MAX_BUFS] = buf;
@@ -415,7 +439,9 @@ static DWORD decoder_thread(void *unused)
           cfg_saved = 0;
           saved_mask = 0;
         }
-        if (feed_omx(cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts)) {
+        int fed = feed_omx(seen_gen, cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts);
+        if (seen_gen != gen_asked) break;
+        if (fed) {
           cfg_len = 0;
           bad = 0;
         } else {
@@ -556,7 +582,7 @@ static int is_covered_frame(u32 ts, u32 start_gen)
 
 static int capture_active_locked(void)
 {
-  return capture_on && running && gen_done == gen_asked;
+  return capture_on && running && !generation_pending && gen_done == gen_asked;
 }
 
 static int spare_output_locked(void)
@@ -772,8 +798,9 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   q_out = q_in;
   slot_newest = -1;
   running = 1;
-  gen_asked++;
+  request_generation_locked();
   sys_lock_leave(&dec_lock);
+  SetEvent(ev_room);
   SetEvent(ev_work);
 }
 
@@ -956,8 +983,9 @@ void decoder_stop(void)
   sys_lock_enter(&dec_lock);
   slot_newest = -1;
   running = 0;
-  gen_asked++;
+  request_generation_locked();
   sys_lock_leave(&dec_lock);
+  SetEvent(ev_room);
   SetEvent(ev_work);
 }
 
@@ -965,7 +993,7 @@ int decoder_stopped(void)
 {
   if (!threads_ready) return 1;
   sys_lock_enter(&dec_lock);
-  int res = shutdown_failed ? -1 : (!running && gen_done == gen_asked);
+  int res = shutdown_failed ? -1 : (!running && !submitting && gen_done == gen_asked);
   sys_lock_leave(&dec_lock);
   return res;
 }

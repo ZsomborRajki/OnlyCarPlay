@@ -41,6 +41,8 @@ STORIES = [
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "frameburst", "framebounds", "framealloc", "frameresize",
+    "submitstop", "submitresize", "submitstuck",
+    "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
@@ -75,7 +77,7 @@ if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
@@ -277,6 +279,7 @@ class Decoder:
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
                "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
+    submit = preempt = None
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
     refill = None
@@ -349,6 +352,9 @@ def on_call(_uc, at, _size, _):
         o = locks[arg(0)]
         assert o[0] is current
         locks[arg(0)] = (current, o[1] - 1) if o[1] > 1 else None
+        if Decoder.preempt is current:
+            Decoder.preempt = None
+            return pause("before submission", NEVER)
         return
     if n == "GetTickCount":
         r = int(now)
@@ -745,9 +751,14 @@ def on_call(_uc, at, _size, _):
         if STORY == "guardspslimit":
             dec.submitted_at.append(now)
         b = arg(1)
-        assert dec.state == 3
-        dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
-        assert u32(b + 0x40) == 0x10
+        assert dec.state == 3 and b in dec.buffers[0] and all(x != b for _, x in dec.inputs)
+        assert not any(lock and lock[0] is current for lock in locks.values())
+        if dec.submit:
+            r = dec.submit(b)
+        else:
+            assert u32(b + 0x40) == 0x10
+        if not r:
+            dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
     elif n == "?fromWCharArray@QString@@SA?AV1@PBGH@Z":
         t = wstr(arg(1), arg(2))
         a = alloc(2 * len(t) + 2)
@@ -2614,6 +2625,152 @@ def starttimeout():
 
 
 bufferfail = handlefail = deinitfail = starttimeout
+
+
+def interrupt_input(resize):
+    if resize:
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    else:
+        press(2, 0)
+
+
+def inputstop():
+    connected()
+    live()
+    advance(600)
+    comp, calls = Decoder.comp, []
+    retry = STORY.startswith("retry")
+    resize = STORY.endswith("resize")
+    stuck = STORY == "inputstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            assert u32(b + 0x40) == 0x10
+            return 0
+        calls.append((b, current))
+        if stuck:
+            return 0x80001011
+        assert u32(b + 0x40) == 0
+        return 0x80001011 if retry and len(calls) > 1 else 0
+
+    Decoder.submit = inject
+    if stuck:
+        advance(600)
+        check("a busy component still receives 500 retries before the next input",
+              len(calls) > 501 and len(set(b for b, _ in calls[:501])) == 1
+              and calls[501][0] != calls[0][0] and not Decoder.freed)
+        return
+    assert not Decoder.inputs
+    for b in Decoder.buffers[0]:
+        w32(b + 12, 32)
+    Decoder.ready = now + 2500
+    advance(50)
+    worker = calls[0][1]
+    check("a split frame stalls with distinct buffers owned by OMX",
+          len(Decoder.inputs) == (1 if retry else 4) and
+          (len(calls) > 10 if retry else len(calls) == 4 and worker.on))
+    attempts = len(calls)
+    worker.wake = now + (30 if retry else 500)
+    interrupt_input(resize)
+    advance(60)
+    check("the old component closes promptly without further submissions",
+          Decoder.freed == 1 and len(calls) == attempts, (Decoder.freed, attempts, len(calls)))
+    Decoder.ready = now
+    advance(600)
+    if resize:
+        check("replacement playback resumes", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480), props)
+    else:
+        check("cancellation releases the pool without a decoder error", not Decoder.buffers[0] and props["live"] == 0, props)
+
+
+inputresize = retrystop = retryresize = inputstuck = inputstop
+
+
+def submitstop():
+    connected()
+    live()
+    advance(600)
+    comp, attempts, generation_candidates = Decoder.comp, [], set()
+    assert not Decoder.inputs
+    Decoder.ready = NEVER
+    resize = STORY == "submitresize"
+    stuck = STORY == "submitstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            return 0
+        attempts.append((current, b))
+        if len(attempts) == 1:
+            return 0
+        if generation_candidates:
+            pause("inside submission", NEVER)
+            if resize:
+                return 0
+        return 0x80001011
+
+    Decoder.submit = inject
+    advance(50)
+    worker = attempts[0][0]
+    assert len(attempts) > 3 and len(Decoder.inputs) == 1
+    prior = len(attempts)
+    Decoder.preempt = worker
+
+    def observe(_uc, _access, addr, size, _value, _):
+        if current is Decoder.preempt and size == 4 and u32(addr) == 1:
+            generation_candidates.add(addr)
+
+    image_size = struct.unpack_from("<I", exe, opt + 56)[0]
+    hook = uc.hook_add(UC_HOOK_MEM_READ, observe, begin=base, end=base + image_size - 1)
+    uc.ctl_flush_tb()
+    advance(2)
+    uc.hook_del(hook)
+    check("retry pauses after checking the stream",
+          Decoder.preempt is None and worker.wake == NEVER and generation_candidates)
+    interrupt_input(resize)
+    advance(30)
+    worker.wake = now
+    advance(1)
+    check("the reserved attempt enters OMX before the generation advances",
+          len(attempts) == prior + 1 and attempts[-1] == attempts[1] and worker.wake == NEVER
+          and not any(u32(addr) == 2 for addr in generation_candidates))
+    if resize:
+        notifications, draws = Decoder.notifications, drawn["n"]
+        old_inputs, outputs = len(Decoder.inputs), len(Decoder.free_out)
+        check("resize waits for a new picture", now_is("live", "pictureHeight") == (1, 0), props)
+    Decoder.ready = now
+    advance(20)
+    check("callbacks run while submission is blocked",
+          not Decoder.inputs and not pending and not Decoder.freed and worker.wake == NEVER)
+    if resize:
+        advance(60)
+        check("old output stays out of the refill queue during resize",
+              old_inputs and len(Decoder.free_out) == outputs - old_inputs and worker.wake == NEVER and not Decoder.freed)
+        check("old output cannot publish or activate the replacement stream",
+              Decoder.notifications == notifications and drawn["n"] == draws
+              and now_is("live", "pictureHeight") == (1, 0), props)
+    if stuck:
+        advance(9000)
+        check("a hung submission times out without freeing the component",
+              now_is("live", "requested", "stopping") == (-6, 0, 0) and not Decoder.freed, props)
+        host_quit()
+        advance(2000)
+        check("shutdown reports the timeout", exit_state.get("rc") == 1 and not exit_state["freed"], exit_state)
+        return
+    worker.wake = now
+    advance(60)
+    check("publication follows the call and prevents another retry",
+          any(u32(addr) == 2 for addr in generation_candidates)
+          and len(attempts) == prior + 1 and Decoder.freed == 1)
+    advance(600)
+    if resize:
+        check("the new stream plays", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480)
+              and Decoder.notifications > notifications and drawn["n"] > draws and drawn[0x1909][:2] == (748, 480), props)
+    else:
+        check("stop finishes normally", props["live"] == 0 and not Decoder.buffers[0], props)
+
+
+submitresize = submitstuck = submitstop
 
 
 def slowcopy():
