@@ -44,6 +44,7 @@ STORIES = [
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
+    "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -2960,6 +2961,231 @@ def vbofail():
           21 in drawn.get("deleted_vbos", []) and qbuf == 0 and pbuf == 0 and
           qptr != 0 and pptr == qptr and verts == (-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0),
           (drawn.get("deleted_vbos"), (qbuf, qptr), (pbuf, pptr), verts))
+
+
+def popupshort():
+    connected()
+    live()
+    advance(1200)
+    check("cluster mirroring is active before popup", until(lambda: props.get("cluster") == 2, 2000), props)
+    Car.menu(5)
+    check("popup pauses center and cluster without DiPO calls",
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3 and props.get("cluster") == 1, 600)
+          and Car.says == [3], (props, Car.says))
+    before_writes = len(Car.written)
+    before_drawn = drawn["n"]
+    before_cluster = len(Cluster.writes)
+    before_fingers = len(Car.fingers)
+    before_updates = updates
+    before_given = len(Decoder.given)
+    Decoder.copy_delay = 50
+    advance(200)
+    emit("afterRendering()")
+    Car.touch(5, (200, 300), (200, 300))
+    advance(3)
+    press(3, 1)
+    advance(100)
+    check("short popup keeps decoding cheaply with zero draws, copies, cluster flips, touches, or DiPO writes",
+          len(Decoder.given) > before_given + 10 and Decoder.copy_delay == 50 and
+          updates == before_updates and drawn["n"] == before_drawn and
+          len(Cluster.writes) == before_cluster and
+          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          len(Car.fingers) == before_fingers and len(Car.written) == before_writes and
+          now_is("live", "covered", "pictureHeight") == (3, 1, 0),
+          (len(Decoder.given) - before_given, Decoder.copy_delay, updates - before_updates,
+           drawn["n"] - before_drawn, len(Cluster.writes) - before_cluster,
+           len(Car.fingers) - before_fingers, Car.written[before_writes:], props))
+    Decoder.copy_delay = 0
+    before = drawn["n"]
+    cleared = now
+    Car.menu(3)
+    ok = until(lambda: drawn["n"] > before, 500)
+    resume_ms = drawn.get("when", 0) - cleared
+    check("short popup resumes promptly without cycling display or losing frames",
+          ok and resume_ms < 250 and Car.says == [3] and Car.lost == 0 and Decoder.freed == 0 and
+          now_is("live", "covered", "pictureHeight") == (2, 0, 856) and
+          len(Car.written) == before_writes and Decoder.given[-1] in Car.sent[-3:],
+          (ok, resume_ms, Car.says, Car.lost, Decoder.freed, props, Car.written[before_writes:]))
+    check("touch and cluster mirroring recover immediately after short popup",
+          tap() and until(lambda: props.get("cluster") == 2, 1500), (Car.touches, props))
+    place(3)
+    advance(1200)
+    check("Home after popup resume restores normal launcher and sizing",
+          now_is("requested", "live", "size") == (0, 0, 0) and picture_size() == Car.UNIT and
+          told() == Car.UNIT[:4] and Decoder.freed == 1, props)
+
+
+def popupwrap():
+    connected()
+    live()
+    advance(1200)
+    check("cluster mirroring is active before long popup", until(lambda: props.get("cluster") == 2, 2000), props)
+    Car.menu(5)
+    check("popup enters covered state",
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3 and props.get("cluster") == 1, 600), props)
+    before_writes = len(Car.written)
+    before_drawn = drawn["n"]
+    before_cluster = len(Cluster.writes)
+    before_fingers = len(Car.fingers)
+    before_updates = updates
+    before_given = len(Decoder.given)
+    Decoder.copy_delay = 50
+    for _ in range(3):
+        advance(2000)
+        emit("afterRendering()")
+        Car.touch(6, (250, 350), (250, 350))
+        advance(3)
+        press(3, 1)
+    advance(100)
+    check("multi-wrap popup stays synced across ring wraps with zero copies, draws, cluster flips, touches, or DiPO writes",
+          Car.lost == 0 and len(Decoder.given) > before_given + 300 and Decoder.copy_delay == 50 and
+          updates == before_updates and drawn["n"] == before_drawn and
+          len(Cluster.writes) == before_cluster and
+          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          len(Car.fingers) == before_fingers and len(Car.written) == before_writes and Car.says == [3],
+          (Car.lost, len(Decoder.given) - before_given, Decoder.copy_delay, updates - before_updates,
+           drawn["n"] - before_drawn, len(Cluster.writes) - before_cluster,
+           len(Car.fingers) - before_fingers, Car.written[before_writes:], Car.says))
+    Decoder.copy_delay = 0
+    before = drawn["n"]
+    cleared = now
+    Car.menu(3)
+    ok = until(lambda: drawn["n"] > before, 500)
+    resume_ms = drawn.get("when", 0) - cleared
+    check("multi-wrap popup resumes promptly without a 3-second display restart",
+          ok and resume_ms < 250 and Car.says == [3] and Car.lost == 0 and Decoder.freed == 0 and
+          now_is("live", "covered", "pictureHeight") == (2, 0, 856) and
+          Decoder.given[-1] in Car.sent[-3:],
+          (ok, resume_ms, Car.says, Car.lost, Decoder.freed, props))
+    check("touches work after multi-wrap popup resume", tap(), Car.touches)
+    edge(748, 856)
+
+
+def popupstop():
+    connected()
+    live()
+    advance(700)
+    Car.menu(5)
+    advance(500)
+    Car.car_takes(0)
+    before_writes = len(Car.written)
+    advance(400)
+    check("stopped stream during popup discards cleanly without DiPO writes",
+          now_is("live", "covered") == (3, 1) and not Car.stream and len(Car.written) == before_writes,
+          (props, Car.stream, Car.written[before_writes:]))
+    before = drawn["n"]
+    Car.menu(3)
+    check("return after owner release restarts stream cleanly without extra IPC",
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and Car.says == [3] and Car.stream,
+          (props, Car.says, Car.stream))
+    Car.menu(5)
+    advance(400)
+    Car.stop()
+    advance(300)
+    before = drawn["n"]
+    Car.menu(3)
+    check("return after silent stream stop during popup recovers without hanging",
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 7000) and
+          Car.stream and Decoder.given[-1] in Car.sent[-3:],
+          (props, Car.says, Car.stream))
+
+
+def popupcamera():
+    connected()
+    live()
+    advance(700)
+    Car.menu(5)
+    advance(600)
+    before_writes = len(Car.written)
+    Car.menu(0)
+    advance(1500)
+    check("popup-to-camera preserves camera takeover without DiPO mutations",
+          Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and not Car.stream and
+          now_is("live", "covered") == (3, 1) and Car.says == [3] and len(Car.written) == before_writes,
+          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), Car.stream, props, Car.says, Car.written[before_writes:]))
+    before = drawn["n"]
+    Car.menu(3)
+    check("return from popup-to-camera resumes cleanly",
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and Car.says == [3] and tap(),
+          (props, Car.says, Car.touches))
+    Car.menu(5)
+    advance(400)
+    Car.menu(0)
+    advance(300)
+    place(2)
+    advance(1200)
+    check("popup-to-camera displacement exits cleanly",
+          now_is("live", "car", "requested") == (0, 2, 0) and Decoder.freed == 1 and
+          picture_size() == Car.UNIT, props)
+
+
+def popupunplug():
+    connected()
+    live()
+    advance(700)
+    Car.menu(5)
+    advance(500)
+    Car.unplug()
+    before_writes = len(Car.written)
+    before_drawn = drawn["n"]
+    advance(500)
+    check("unplug during popup stays quiet while covered",
+          now_is("car", "covered") == (1, 1) and drawn["n"] == before_drawn and
+          len(Car.written) == before_writes, (props, Car.written[before_writes:]))
+    Car.menu(3)
+    advance(1200)
+    check("popup clear after unplug tears down cleanly",
+          now_is("car", "live") == (1, 0) and Decoder.freed == 1 and Car.says == [3], (props, Car.says))
+    Car.connect()
+    check("reconnecting after popup unplug restores playback cleanly",
+          until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6000) and tap(),
+          (props, Car.touches))
+
+
+def popupguard():
+    connected()
+    live()
+    advance(700)
+    Car.menu(99)
+    advance(120)
+    given = len(Decoder.given)
+    advance(500)
+    check("unknown status never ingests frames while covered",
+          now_is("live", "covered") == (3, 1) and len(Decoder.given) == given and Car.says == [3],
+          (props, len(Decoder.given) - given, Car.says))
+    Car.menu(6)
+    check("playback recovers after unknown status",
+          until(lambda: props["live"] == 2, 4000), props)
+    advance(200)
+    Car.menu(5)
+    advance(120)
+    orig_input = Car.get(0xD03AC)
+    Car.put(0xD03AC, Car.INPUT + 0x400)
+    advance(120)
+    given = len(Decoder.given)
+    advance(500)
+    check("popup with mismatched input stops ingesting while covered",
+          now_is("live", "covered") == (3, 1) and len(Decoder.given) == given,
+          (props, len(Decoder.given) - given))
+    Car.put(0xD03AC, orig_input)
+    advance(200)
+    Decoder.delay = 80
+    advance(320)
+    orig_write = Car.write
+    Car.write = lambda *_: 400
+    before = drawn["n"]
+    before_made = Decoder.made
+    Decoder.delay = 0
+    Car.menu(3)
+    advance(300)
+    check("in-flight covered-time frames decoding after popup clear cannot trigger resume",
+          Decoder.made > before_made and drawn["n"] == before and props["live"] != 2,
+          (Decoder.made - before_made, drawn["n"] - before, props))
+    Car.write = orig_write
+    check("first post-clear picture resumes promptly without display restart",
+          until(lambda: drawn["n"] > before and props["live"] == 2, 700) and
+          Car.says == [3, 3] and Decoder.freed == 0,
+          (drawn["n"] - before, props, Car.says, Decoder.freed))
 
 
 def refused():

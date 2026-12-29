@@ -77,6 +77,7 @@ static u32 frame_ts[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
 static int gl_fresh, capture_on, copying;
+static u32 cover_ts;
 
 static struct {
   HANDLE dll;
@@ -559,8 +560,19 @@ static DWORD capture_thread(void *unused)
       if (!b) break;
       if (b->filled) {
         omx_errors = 0;
-        if (skip) decoder_frames++;
-        else store_frame(b);
+        u32 min_ts = __atomic_load_n(&cover_ts, __ATOMIC_ACQUIRE);
+        int stale = __atomic_load_n(&carplay_busy, __ATOMIC_ACQUIRE) != 0;
+        if (!stale && min_ts) {
+          u32 ts = buf_timestamp(b);
+          stale = ts && (int)(ts - min_ts) <= 0;
+        }
+        if (!stale) {
+          if (skip) {
+            if (!min_ts) decoder_frames++;
+          } else {
+            store_frame(b);
+          }
+        }
       }
       b->filled = 0;
       b->offset = 0;
@@ -672,8 +684,14 @@ int decoder_frame_since(u32 since)
   return ok;
 }
 
+void decoder_set_cover_ts(u32 ts)
+{
+  __atomic_store_n(&cover_ts, ts, __ATOMIC_RELEASE);
+}
+
 void decoder_stop(void)
 {
+  __atomic_store_n(&cover_ts, 0, __ATOMIC_RELEASE);
   if (!threads_ready) return;
   sys_lock_enter(&dec_lock);
   running = 0;
