@@ -27,13 +27,24 @@ static int stream_begun, need_sps, ring_lost, active_has_pps;
 static u32 frames_in;
 static h264_sps active_sps;
 
-static int first_is_large(void)
+static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
 {
-  u8 hdr[64];
+  u32 at = (from + offset) % RING_SIZE;
+  u32 part = RING_SIZE - at;
+  if (len < part) part = len;
+  if (part) sys_copy(dst, (const void *)(ring_mem->data + at), part);
+  if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
+}
+
+static int first_is_full_height(void)
+{
+  u32 got = ring_mem->got, used = ring_mem->used;
+  if (got > RING_SIZE || (got & 3) || used < 16 || used > RING_SIZE) return 0;
+  if (*(volatile u32 *)(ring_mem->data + got % RING_SIZE) != 8) return 0;
+  u32 len = *(volatile u32 *)(ring_mem->data + (got + 12) % RING_SIZE);
+  if (!len || len > used - 16) return 0;
   h264_sps s;
-  for (u32 i = 0; i < sizeof hdr; i++) hdr[i] = ring_mem->data[(ring_mem->got + 16 + i) % RING_SIZE];
-  u32 n = ((u32)hdr[0] << 24) | ((u32)hdr[1] << 16) | ((u32)hdr[2] << 8) | hdr[3];
-  return h264_parse_sps(&s, hdr + 4, n < 60 ? n : 60) && (s.width > STOCK_W || s.height > STOCK_H);
+  return h264_probe_sps(&s, got + 16, len, ring_copy_out) && s.width == FULL_W && s.height == FULL_H;
 }
 
 static DWORD guard_thread(void *unused)
@@ -54,7 +65,7 @@ static DWORD guard_thread(void *unused)
     int wake_other = 0, wake_worker = 0;
     if (ring_mem->used) {
       if (player_policy == PLAYER_FIRST) {
-        player_policy = (!ring_mem->stop && first_is_large()) ? PLAYER_NONE : PLAYER_ALL;
+        player_policy = (!ring_mem->stop && first_is_full_height()) ? PLAYER_NONE : PLAYER_ALL;
       }
       if (player_policy == PLAYER_NONE && *(volatile u32 *)(ring_mem->data + ring_mem->got % RING_SIZE) == 8) {
         u32 p = ring_mem->put;
@@ -203,15 +214,6 @@ static int apply_sps(const h264_sps *s)
   }
   need_sps = 0;
   return 1;
-}
-
-static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
-{
-  u32 at = (from + offset) % RING_SIZE;
-  u32 part = RING_SIZE - at;
-  if (len < part) part = len;
-  if (part) sys_copy(dst, (const void *)(ring_mem->data + at), part);
-  if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
 }
 
 typedef struct {

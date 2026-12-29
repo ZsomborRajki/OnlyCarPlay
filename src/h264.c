@@ -42,7 +42,7 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
   return 1;
 }
 
-void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
+static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
 {
   u32 at = 0, from = 0;
   int open = 0, bad = 0;
@@ -51,6 +51,10 @@ void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
   for (;;) {
     int code = at + 3 <= len && !buf[at] && !buf[at + 1] && buf[at + 2] == 1;
     if (code || at >= len) {
+      if (!code && !complete) {
+        if (open && from < len && (buf[from] & 0x80)) bad = 1;
+        break;
+      }
       if (open && !collect_nal(out, buf, from, at < len ? at : len)) bad = 1;
       if (!code) break;
       open = 1;
@@ -61,6 +65,45 @@ void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
     }
   }
   out->valid = starts && !bad;
+}
+
+void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
+{
+  parse_annexb(out, buf, len, 1);
+}
+
+int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
+{
+  enum { MAX_EXTRA_HEADERS = 8 };
+  u8 buf[256], header[5];
+  u32 available = len < sizeof buf ? len : sizeof buf;
+  copy(buf, from, 0, available);
+  h264_frame f = {0};
+  u32 at = 0, extra = 0;
+  int bad = 0;
+  while (len - at > 4) {
+    const u8 *p;
+    if (at + 5 <= available) {
+      p = buf + at;
+    } else {
+      if (extra++ == MAX_EXTRA_HEADERS)
+        return !bad && f.sps == buf + 4 && h264_parse_sps(out, f.sps, f.sps_len);
+      copy(header, from, at, sizeof header);
+      p = header;
+    }
+    u32 n = read_be32(p);
+    if (!n || n > len - at - 4) break;
+    at += 4;
+    if (at + n <= available) {
+      if (!collect_nal(&f, buf, at, at + n)) bad = 1;
+    } else if ((p[4] & 0x80) || (n == 1 && !p[4])) {
+      bad = 1;
+    }
+    at += n;
+  }
+  if (at == len) return !bad && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
+  parse_annexb(&f, buf, available, available == len);
+  return f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
 }
 
 typedef struct {
