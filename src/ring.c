@@ -196,6 +196,7 @@ void ring_discard(void)
   need_sps = 1;
   active_has_pps = 0;
   ring_lost = 0;
+  diag_reset_intervals();
 }
 
 void ring_reset_stream(void)
@@ -218,6 +219,7 @@ static int apply_sps(const h264_sps *s)
     active_has_pps = 0;
     if (carplay_live == CARPLAY_LIVE_ACTIVE) carplay_live = CARPLAY_LIVE_ASKING;
     if (!decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height)) {
+      diag_fail_dec_open();
       need_sps = 1;
       return 0;
     }
@@ -227,6 +229,8 @@ static int apply_sps(const h264_sps *s)
     carplay_h = s->height;
     __sync_synchronize();
     carplay_w = s->width;
+    diag_set_size(s->width, s->height);
+    diag_reset_intervals();
   }
   need_sps = 0;
   return 1;
@@ -324,6 +328,9 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
   int cur_cfg_n = 0, best_cfg_n = 0, found = 0;
   int mixed_prefix = 0, prior_n = 0, best_prior_n = 0;
+#if IPLAYVIEW_DIAG
+  u32 vcl_seen = 0, best_skipped_vcl = 0;
+#endif
   h264_sps size = active_sps;
   int have_sps = !need_sps, have_pps = active_has_pps;
   int skipped_inline_sps = 0, skipped_inline_pps = 0;
@@ -375,8 +382,14 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
             best_prior_n = prior_n;
             best_cfg_n = cur_cfg_n;
             for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
+#if IPLAYVIEW_DIAG
+            best_skipped_vcl = vcl_seen;
+#endif
             found = 1;
           }
+#if IPLAYVIEW_DIAG
+          vcl_seen++;
+#endif
           if (mixed_prefix) break;
           int keep = 0;
           for (int i = 0; i < cur_cfg_n; i++)
@@ -426,6 +439,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     cover_mark_ts = 0;
     ring_lost = 1;
     scan_valid = 0;
+    diag_fail_ring_lost();
     return 0;
   }
   h264_frame kf;
@@ -452,7 +466,13 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   scan_valid = 0;
   frames_in++;
   if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
+#if IPLAYVIEW_DIAG
+  u64 arrive_t = diag_now();
+  diag_on_frame_arrive(arrive_t, best_skipped_vcl);
+  decoder_push_at(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len, arrive_t);
+#else
   decoder_push(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len);
+#endif
   return 1;
 }
 
@@ -460,11 +480,15 @@ static void dispatch_frame(u32 len, u32 now)
 {
   h264_frame f;
   if (!h264_parse_avcc(&f, frame_scratch, len)) h264_parse_annexb(&f, frame_scratch, len);
-  if (!f.valid) return;
+  if (!f.valid) {
+    diag_fail_ring_invalid();
+    return;
+  }
   frames_in++;
   if (f.sps) {
     h264_sps s;
     if (!h264_parse_sps(&s, f.sps, f.sps_len) || !sps_dimensions_ok(&s)) {
+      diag_fail_ring_invalid();
       need_sps = ring_lost = 1;
       return;
     }
@@ -486,7 +510,15 @@ static void dispatch_frame(u32 len, u32 now)
   }
   if (!need_sps) {
     if (prefix_len) sys_copy(frame_scratch - prefix_len, prefix, prefix_len);
+#if IPLAYVIEW_DIAG
+    u64 arrive_t = diag_now();
+    diag_on_frame_arrive(arrive_t, 0);
+    decoder_push_at(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0, arrive_t);
+#else
     decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);
+#endif
+  } else {
+    diag_skip_wait_sps();
   }
   clear_prefix();
 }
@@ -509,6 +541,7 @@ void ring_pump(u32 now)
     cover_mark_ts = 0;
     scan_valid = 0;
     ring_lost = 1;
+    diag_fail_ring_lost();
     return;
   }
   if (ring_mem->got != got_prev || !ring_mem->used) {
@@ -537,6 +570,7 @@ void ring_pump(u32 now)
         cover_bytes = 0;
         cover_mark_ts = 0;
         ring_lost = 1;
+        diag_fail_ring_lost();
         break;
       }
       if (n < part) part = n;
@@ -549,6 +583,7 @@ void ring_pump(u32 now)
         cover_bytes = 0;
         cover_mark_ts = 0;
         ring_lost = 1;
+        diag_fail_ring_lost();
         break;
       }
       behind = (ring_mem->put - next + RING_SIZE) % RING_SIZE;

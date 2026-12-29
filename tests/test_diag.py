@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = str(ROOT / "build.py")
+UNIT = str(ROOT / "tests" / "test_unit.py")
+PACKAGE = str(ROOT / "tests" / "test_package.py")
+SPEED = str(ROOT / "tests" / "test_speed.py")
+
+DIAG_STORIES = (
+    "diag_matched_runs",
+    "diag_cluster8",
+    "diag_superseded_vs_failures",
+    "diag_covered_and_redraw",
+    "diag_bounded_log",
+    "diag_tick_fallback",
+    "diag_qpc_non1mhz",
+)
+
+
+def run(cmd, env=None):
+    merged = os.environ.copy()
+    for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR", "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA"):
+        merged.pop(key, None)
+    if env:
+        merged.update(env)
+    proc = subprocess.run(cmd, env=merged, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if proc.returncode:
+        sys.exit(proc.stdout + f"FAILED: {' '.join(cmd)}")
+    return proc.stdout
+
+
+def print_matched_comparison(stdout):
+    for line in stdout.splitlines():
+        if line.startswith("diag_summary "):
+            data = json.loads(line[len("diag_summary "):])
+            print("\nMatched runs (mirroring on vs off):")
+            for tag in ("on", "off"):
+                r = data[tag]
+                cf = r["center_frames"]
+                cs = r["center_superseded"]
+                ce = r["center_failures"]
+                mf = r["cluster_frames"]
+                print(
+                    f"  mirror={r['session']['mirror']} ({r['session']['size']}, {r['session']['duration_ms']} ms): "
+                    f"center arrived={cf['arrived']} decoded={cf['decoded']} drawn={cf['drawn']} "
+                    f"superseded={cs['total']} failures={ce['total']} | "
+                    f"cluster flips={mf['flips']} superseded={mf['superseded']} failures={mf['failures']}"
+                )
+                for group in ("center_timings_us", "cluster_timings_us"):
+                    for label, st in r[group].items():
+                        if st["n"]:
+                            print(f"    {label}: n={st['n']} p50={st['p50']}us p95={st['p95']}us")
+            return
+    sys.exit("FAILED: diag_matched_runs did not emit diag_summary")
+
+
+def main():
+    try:
+        print("== Building IPLAYVIEW_DIAG=1 ==")
+        run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1"})
+        run([sys.executable, PACKAGE])
+        matched_out = ""
+        for story in DIAG_STORIES:
+            out = run([sys.executable, UNIT, story])
+            print(out, end="")
+            if story == "diag_matched_runs":
+                matched_out = out
+        print_matched_comparison(matched_out)
+
+        print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
+        run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIAG_NO_MIRROR": "1"})
+        run([sys.executable, PACKAGE])
+        print(run([sys.executable, UNIT, "diag_build_nomirror"]), end="")
+    finally:
+        print("\n== Restoring default build ==")
+        run([sys.executable, BUILD])
+
+    print("== Verifying default build package and speed baseline ==")
+    print(run([sys.executable, PACKAGE]), end="")
+    print(run([sys.executable, SPEED]), end="")
+
+
+if __name__ == "__main__":
+    main()

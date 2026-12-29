@@ -130,6 +130,18 @@ DIRECT_STORIES = [
 
 STORIES.extend(DIRECT_STORIES)
 
+DIAG_STORIES = [
+    "diag_matched_runs",
+    "diag_cluster8",
+    "diag_superseded_vs_failures",
+    "diag_covered_and_redraw",
+    "diag_bounded_log",
+    "diag_tick_fallback",
+    "diag_qpc_non1mhz",
+]
+
+STORIES.extend(DIAG_STORIES)
+
 MARKER_STORIES = {
     "lateword", "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
     "wordreplaced", "wordchanged", "wordcleanup",
@@ -137,9 +149,13 @@ MARKER_STORIES = {
 
 READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
 marker = OUT / "connect-marker"
-excluded = READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES
+diag_flag = OUT / "diag"
+diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
+excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
+if not diag_enabled:
+    excluded.update(DIAG_STORIES)
 
-INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover"}
+INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "diag_build_nomirror"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     STORIES = [s for s in STORIES if s not in excluded]
@@ -154,6 +170,8 @@ from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
 if STORY in excluded:
+    if STORY in DIAG_STORIES:
+        sys.exit(f"Rebuild with IPLAYVIEW_DIAG=1 to run {STORY}")
     sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
 PKG = str(OUT / "pkg")
 UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / STORY)
@@ -344,8 +362,15 @@ touch_import_available = STORY != "missingtouch"
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
+diag_writes = []
+qpc_freq = 24_000_000 if STORY == "diag_qpc_non1mhz" else 1_000_000
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)))?", re.I)
+MAY_WRITE = re.compile(
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)"
+    + (r"|diag\.txt" if diag_enabled else r"")
+    + r"))?",
+    re.I,
+)
 
 
 class Direct:
@@ -493,7 +518,7 @@ class Direct:
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
-    kind = 1 if STORY in ("cluster8", "speed8") else 2
+    kind = 1 if STORY in ("cluster8", "speed8", "diag_cluster8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     dtd_opens, dtd_open_failures = 0, 0
@@ -626,6 +651,12 @@ def on_call(_uc, at, _size, _):
         return
     if n == "GetTickCount":
         r = int(now) & 0xFFFFFFFF
+    elif n == "QueryPerformanceFrequency":
+        uc.mem_write(arg(0), struct.pack("<Q", qpc_freq))
+        r = 1
+    elif n == "QueryPerformanceCounter":
+        uc.mem_write(arg(0), struct.pack("<Q", int(round(now * (qpc_freq / 1000.0)))))
+        r = 1
     elif n == "LocalAlloc":
         size = arg(1)
         if STORY == "reorder_raw_output" and not Decoder.freed and size in (FULL_FRAME, 748 * 856 * 3 // 2):
@@ -754,6 +785,8 @@ def on_call(_uc, at, _size, _):
             try:
                 if STORY == "nomarker" and name.endswith("full-try"):
                     raise OSError()
+                if w and name.lower().endswith("\\diag.txt"):
+                    diag_writes.append(now)
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
                 r, last_error = 0xFFFFFFFF, 2
@@ -919,6 +952,8 @@ def on_call(_uc, at, _size, _):
         elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
         if STORY == "rival_lookup" and symbol == "SetLastError":
+            r = 0
+        if STORY == "diag_tick_fallback" and symbol in ("QueryPerformanceCounter", "QueryPerformanceFrequency"):
             r = 0
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
         w32(arg(0) + 8, 2)
@@ -1753,7 +1788,7 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short") and n % 30 == 0)
+            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "diag_superseded_vs_failures") and n % 30 == 0)
             if STORY == "readresize" and n == 10:
                 c.size = (748, 480)
                 c.blocked_read, c.failed_reads = c.SCREEN + 0x1C, 1
@@ -3072,7 +3107,8 @@ def remove():
     check("Host shutdown exits without another CarPlay request", gui not in threads and changes_before == Car.written)
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
-    check("no recovery markers remain", os.listdir(real(HOME + "data")) == ["out"], os.listdir(real(HOME + "data")))
+    expected_data = ["diag.txt", "out"] if diag_enabled else ["out"]
+    check("no recovery markers remain", sorted(os.listdir(real(HOME + "data"))) == expected_data, os.listdir(real(HOME + "data")))
 
 
 def restorefail():
@@ -8112,6 +8148,345 @@ def callreturn():
           until(lambda: props.get("live") == 2 and drawn["n"] > before + 5, 2000) and
           not Car.asked_menu and Car.says == [3] and Car.get(Car.SCREEN + 0x1C) == 3,
           (props, Car.asked_menu, Car.says, Car.get(Car.SCREEN + 0x1C)))
+
+
+EXPECTED_CENTER_LABELS = [
+    "arrive_interval [ring_read_prev -> ring_read]",
+    "arrive_to_feed [ring_read -> omx_empty_buf]",
+    "feed_to_decode [omx_empty_buf -> omx_fill_done]",
+    "arrive_to_decode [ring_read -> omx_fill_done]",
+    "decode_interval [omx_fill_done_prev -> omx_fill_done]",
+    "decode_to_draw [omx_fill_done -> gl_draw_submit]",
+    "arrive_to_draw [ring_read -> gl_draw_submit]",
+    "draw_call [gl_draw_enter -> gl_draw_exit]",
+    "draw_interval [gl_draw_submit_prev -> gl_draw_submit]",
+]
+
+EXPECTED_CLUSTER_LABELS = [
+    "mirror_convert [mirror_nv12_start -> mirror_nv12_end]",
+    "mirror_flip_work [mirror_nv12_start -> dtd_flip_done]",
+    "mirror_decode_to_flip [omx_fill_done -> dtd_flip_done]",
+    "mirror_arrive_to_flip [ring_read -> dtd_flip_done]",
+    "mirror_flip_interval [dtd_flip_done_prev -> dtd_flip_done]",
+]
+
+
+def parse_diag_runs():
+    path = real(HOME + "data\\diag.txt")
+    raw = open(path, "rb").read()
+    text = raw.decode("ascii")
+    runs = []
+    cur = None
+    section = None
+    for line in text.splitlines():
+        if line.startswith("=== iPlayView diag ") and line.endswith(" ==="):
+            cur = {"header": line, "center_timings_us": {}, "cluster_timings_us": {}}
+            runs.append(cur)
+            section = None
+            continue
+        assert cur is not None, "unexpected line before header: " + line
+        if line == "center_timings_us:":
+            section = "center_timings_us"
+        elif line == "cluster_timings_us:":
+            section = "cluster_timings_us"
+        elif line.startswith("  ") and section:
+            label, _, rest = line[2:].partition(": ")
+            fields = {}
+            for tok in rest.split():
+                k, _, v = tok.partition("=")
+                fields[k] = None if v == "-" else int(v)
+            cur[section][label] = fields
+        elif line.startswith("session: "):
+            section = None
+            m = re.match(
+                r"^session: reason=(\S+) duration_ms=(\d+) size=(\d+x\d+) mirror=(.+?) clock=(\S+) freq_hz=(\d+)$",
+                line,
+            )
+            assert m, "bad session line: " + line
+            cur["session"] = {
+                "reason": m.group(1),
+                "duration_ms": int(m.group(2)),
+                "size": m.group(3),
+                "mirror": m.group(4),
+                "clock": m.group(5),
+                "freq_hz": int(m.group(6)),
+            }
+        else:
+            section = None
+            key, _, rest = line.partition(": ")
+            cur[key] = {k: int(v) for k, v in (tok.split("=", 1) for tok in rest.split())}
+    return raw, runs
+
+
+def check_diag_run_schema(run, label):
+    check(label + ": all center timing boundaries are clearly labeled",
+          list(run["center_timings_us"]) == EXPECTED_CENTER_LABELS, list(run["center_timings_us"]))
+    check(label + ": all cluster timing boundaries are clearly labeled",
+          list(run["cluster_timings_us"]) == EXPECTED_CLUSTER_LABELS, list(run["cluster_timings_us"]))
+    for group in ("center_timings_us", "cluster_timings_us"):
+        for metric, st in run[group].items():
+            if st["n"] == 0:
+                ok = st["p50"] is None and st["p95"] is None and st["min"] is None and st["max"] is None
+            else:
+                ok = (st["min"] is not None and st["p50"] is not None and st["p95"] is not None and st["max"] is not None
+                      and st["min"] <= st["p50"] <= st["p95"] <= st["max"])
+            check(f"{label}: valid quantiles for {metric}", ok, st)
+
+
+def diag_matched_runs():
+    connected()
+    live()
+    Cluster.delays = [3] * 100
+    advance(2000)
+    check("no diag.txt file writes occur during active playback (mirror on)", not diag_writes, diag_writes)
+    place(3)
+    advance(600)
+    check("exactly one diag.txt write occurs when mirror-on run ends", len(diag_writes) == 1, diag_writes)
+
+    put(HOME + "data\\diag.nomirror", b"1")
+    cluster_writes_before = len(Cluster.writes)
+    place(4)
+    live()
+    advance(2000)
+    check("no diag.txt file writes occur during active playback (mirror off)", len(diag_writes) == 1, diag_writes)
+    check("no cluster flips occur while diag.nomirror is present", len(Cluster.writes) == cluster_writes_before,
+          (len(Cluster.writes), cluster_writes_before))
+    place(3)
+    advance(600)
+    check("second diag.txt write occurs when mirror-off run ends", len(diag_writes) == 2, diag_writes)
+
+    raw, runs = parse_diag_runs()
+    check("diag.txt stays strictly bounded and contains no H.264 start codes",
+          len(raw) <= 16384 and b"\x00\x00\x00\x01" not in raw and len(runs) == 2, (len(raw), len(runs)))
+    on_run, off_run = runs[0], runs[1]
+    check_diag_run_schema(on_run, "mirror=on")
+    check_diag_run_schema(off_run, "mirror=off")
+    check("mirror=on run reports 748x856 QPC timings, flips, and zero failures",
+          on_run["session"]["mirror"] == "on" and on_run["session"]["clock"] == "qpc"
+          and on_run["session"]["freq_hz"] == 1_000_000 and on_run["session"]["size"] == "748x856"
+          and on_run["center_frames"]["arrived"] >= 120
+          and on_run["center_frames"]["arrived"] == on_run["center_frames"]["decoded"] == on_run["center_frames"]["drawn"]
+          and on_run["center_frames"]["redraws"] == 0
+          and on_run["center_superseded"]["total"] == 0
+          and on_run["center_failures"]["total"] == 0
+          and on_run["cluster_frames"]["flips"] >= 25
+          and on_run["cluster_frames"]["superseded"] > 0
+          and on_run["cluster_frames"]["failures"] == 0
+          and on_run["cluster_frames"]["open_failures"] == 0,
+          on_run)
+    arrive_int = on_run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
+    flip_work = on_run["cluster_timings_us"]["mirror_flip_work [mirror_nv12_start -> dtd_flip_done]"]
+    conv_only = on_run["cluster_timings_us"]["mirror_convert [mirror_nv12_start -> mirror_nv12_end]"]
+    flip_int = on_run["cluster_timings_us"]["mirror_flip_interval [dtd_flip_done_prev -> dtd_flip_done]"]
+    check("mirror=on timing quantiles reflect 60 fps arrival, 3 ms flip work, and 66 ms cluster cadence",
+          15000 <= arrive_int["p50"] <= 18000 and flip_work["p50"] >= 2800
+          and conv_only["p95"] < flip_work["p50"] and flip_int["p50"] >= 55000,
+          (arrive_int, flip_work, conv_only, flip_int))
+    check("mirror=off run reports matching center counts with zero cluster activity",
+          off_run["session"]["mirror"] == "off (diag)" and off_run["session"]["size"] == "748x856"
+          and off_run["center_frames"]["arrived"] >= 120
+          and off_run["center_frames"]["arrived"] == off_run["center_frames"]["decoded"] == off_run["center_frames"]["drawn"]
+          and off_run["center_superseded"]["total"] == 0
+          and off_run["center_failures"]["total"] == 0
+          and off_run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0}
+          and all(st["n"] == 0 for st in off_run["cluster_timings_us"].values()),
+          off_run)
+    print("diag_summary " + json.dumps({"on": on_run, "off": off_run}))
+
+
+def diag_cluster8():
+    connected()
+    live()
+    advance(2000)
+    check("no diag.txt writes during 8-inch playback", not diag_writes, diag_writes)
+    place(3)
+    advance(600)
+    raw, runs = parse_diag_runs()
+    check("8-inch run writes one report without touching DTD1:",
+          not Cluster.opened_dtd and len(diag_writes) == 1 and len(runs) == 1 and len(raw) <= 16384,
+          (Cluster.opened_dtd, diag_writes, len(runs)))
+    run = runs[0]
+    check_diag_run_schema(run, "8-inch")
+    check("8-inch run reports mirror=off (cluster) with full center timings and zero cluster failures",
+          run["session"]["mirror"] == "off (cluster)"
+          and run["center_frames"]["drawn"] >= 120
+          and run["center_failures"]["total"] == 0
+          and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},
+          run)
+
+
+def diag_superseded_vs_failures():
+    connected()
+    live()
+    Direct.delay_render_until = now + 220
+    advance(220)
+    Direct.delay_render_until = 0
+    advance(120)
+
+    full = 768 * 864 * 3 // 2
+    Decoder.burst = [(0, full, 0), (0, full, 0), (0, full, 0)]
+    advance(200)
+    Decoder.deaf = False
+    advance(120)
+
+    Decoder.delay = 80
+    advance(2600)
+    Decoder.delay = 0
+    advance(300)
+    place(3)
+    advance(600)
+
+    _, runs1 = parse_diag_runs()
+    sup = runs1[0]["center_superseded"]
+    fails1 = runs1[0]["center_failures"]
+    check("superseded frames are counted across ring, decoder queue, batch, and GL with zero failures",
+          sup["ring"] > 0 and sup["dec_queue"] > 0 and sup["dec_batch"] > 0 and sup["gl"] > 0
+          and sup["total"] == sup["ring"] + sup["dec_queue"] + sup["dec_batch"] + sup["gl"]
+          and fails1["total"] == 0,
+          (sup, fails1))
+
+    place(4)
+    live()
+    advance(100)
+    Car.write(struct.pack("<Q", 0), b"\x00\x00\x00\x03\x80\x00\x00")
+    advance(60)
+    pending.append((u32(Decoder.cb), (Decoder.comp, 0, 1, 0x80001001, 0, 0)))
+    advance(60)
+    refill_hits = [0]
+
+    def fail_refill_once(_buf):
+        if refill_hits[0] == 0:
+            refill_hits[0] = 1
+            return 1
+        return 0
+
+    Decoder.refill = fail_refill_once
+    advance(120)
+    Decoder.refill = None
+    Decoder.burst = [(0, 1, 0), (0, full, 0)]
+    advance(120)
+    Decoder.deaf = False
+    advance(60)
+    Car.write(struct.pack("<Q", 0), b"")
+    advance(120)
+    until(lambda: props.get("live") == 2 and props.get("pictureHeight") == 856, 5000)
+    Direct.draw_failure = True
+    until(lambda: len(diag_writes) >= 2, 3000)
+
+    _, runs2 = parse_diag_runs()
+    check("failure run appended cleanly as run 2", len(runs2) == 2, len(runs2))
+    f2 = runs2[1]["center_failures"]
+    expected_total = sum(v for k, v in f2.items() if k != "total")
+    check("failures are counted separately by category and summed in total",
+          f2["ring_invalid"] >= 1 and f2["ring_lost"] >= 1 and f2["dec_omx_err"] >= 1
+          and f2["dec_refill"] >= 1 and f2["dec_incomplete"] >= 1 and f2["gl_draw"] >= 1
+          and f2["total"] == expected_total,
+          f2)
+
+
+def diag_covered_and_redraw():
+    connected()
+    live()
+    advance(300)
+    Car.menu(0)
+    advance(1500)
+    Car.menu(6)
+    check("playback resumes after camera cover", until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
+    advance(300)
+    Car.phone_sends = False
+    advance(120)
+    emit("afterRendering()")
+    emit("afterRendering()")
+    place(3)
+    advance(600)
+
+    _, runs = parse_diag_runs()
+    run = runs[0]
+    check_diag_run_schema(run, "covered-redraw")
+    draw_int = run["center_timings_us"]["draw_interval [gl_draw_submit_prev -> gl_draw_submit]"]
+    arrive_draw = run["center_timings_us"]["arrive_to_draw [ring_read -> gl_draw_submit]"]
+    check("repeat redraws are separated from fresh draws and camera pause does not distort intervals",
+          run["center_frames"]["redraws"] >= 2 and run["center_failures"]["total"] == 0
+          and draw_int["max"] < 500_000 and arrive_draw["max"] < 100_000,
+          (run["center_frames"], run["center_skipped"], draw_int, arrive_draw))
+
+
+def diag_bounded_log():
+    seed = ""
+    for i in range(1, 13):
+        seed += f"=== iPlayView diag v0.0.0 run={i} ===\nsession: reason=idle duration_ms=100 size=748x856 mirror=on clock=qpc freq_hz=1000000\n"
+        seed += "x" * 1180 + "\n"
+    put(HOME + "data\\diag.txt", seed.encode("ascii"))
+    connected()
+    for _ in range(3):
+        if layout[-1] != 4:
+            place(4)
+        live()
+        advance(250)
+        place(3)
+        advance(600)
+    raw = open(real(HOME + "data\\diag.txt"), "rb").read()
+    text = raw.decode("ascii")
+    headers = [ln for ln in text.splitlines() if ln.startswith("=== iPlayView diag ")]
+    check("diag.txt stays within 16 KiB, prunes oldest runs cleanly, and retains latest runs",
+          len(raw) <= 16384 and text.startswith("=== iPlayView diag ")
+          and len(headers) >= 3
+          and [h.split()[-2] for h in headers[-3:]] == ["run=1", "run=2", "run=3"]
+          and all("v0.0.0" not in h for h in headers[-3:])
+          and "v0.0.0 run=1 ===" not in text,
+          (len(raw), headers))
+
+
+def diag_tick_fallback():
+    connected()
+    live()
+    advance(600)
+    place(3)
+    advance(600)
+    _, runs = parse_diag_runs()
+    run = runs[0]
+    check_diag_run_schema(run, "tick-fallback")
+    arrive_int = run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
+    check("GetTickCount fallback reports clock=tick freq_hz=1000 and accurate ms timings",
+          run["session"]["clock"] == "tick" and run["session"]["freq_hz"] == 1000
+          and run["center_frames"]["drawn"] >= 30 and run["center_failures"]["total"] == 0
+          and 15000 <= arrive_int["p50"] <= 18000,
+          (run["session"], run["center_frames"], arrive_int))
+
+
+def diag_qpc_non1mhz():
+    connected()
+    live()
+    advance(600)
+    place(3)
+    advance(600)
+    _, runs = parse_diag_runs()
+    run = runs[0]
+    check_diag_run_schema(run, "qpc-24mhz")
+    arrive_int = run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
+    check("24 MHz QPC converts ticks to exact us and ms without 64-bit helper calls",
+          run["session"]["clock"] == "qpc" and run["session"]["freq_hz"] == 24_000_000
+          and 400 <= run["session"]["duration_ms"] <= 3000
+          and run["center_frames"]["drawn"] >= 30 and run["center_failures"]["total"] == 0
+          and 15000 <= arrive_int["p50"] <= 18000,
+          (run["session"], run["center_frames"], arrive_int))
+
+
+def diag_build_nomirror():
+    connected()
+    live()
+    advance(1000)
+    place(3)
+    advance(600)
+    _, runs = parse_diag_runs()
+    run = runs[0]
+    check_diag_run_schema(run, "build-nomirror")
+    check("IPLAYVIEW_DIAG_NO_MIRROR=1 skips cluster thread and DTD1 on 12.3-inch units",
+          not Cluster.opened_dtd and not Cluster.writes and not cluster_kind_reads
+          and run["session"]["mirror"] == "off (diag)"
+          and run["center_frames"]["drawn"] >= 60
+          and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},
+          (Cluster.opened_dtd, Cluster.writes, cluster_kind_reads, run))
 
 
 def speed():
