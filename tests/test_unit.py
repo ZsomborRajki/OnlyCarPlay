@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Runs iPlayView.exe in an ARM Unicorn emulator against simulated Sensus, DiPO, OMX, GLES2, and DTD1 interfaces."""
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,8 @@ import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from frame_trace import FrameTrace
 
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
@@ -144,7 +147,7 @@ READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
 marker = OUT / "connect-marker"
 excluded = READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES
 
-if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
+if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] != "speed"):
     STORIES = [s for s in STORIES if s not in excluded]
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
         flags = sys.argv[1:]
@@ -152,7 +155,7 @@ if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
@@ -274,6 +277,7 @@ class Thread:
 
 def run(t, result=None):
     global current, stop
+    work["wakes"] += 1
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -331,6 +335,10 @@ files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}
 owned_mutexes = {}
 owner_handoffs = []
 process_scans = []
+work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
+track_frames = STORY in ("speed", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
+outputs, renders, flips = [], [], []
+frame_trace = FrameTrace()
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -536,6 +544,10 @@ def on_call(_uc, at, _size, _):
     if gl_calls is not None and n.startswith("gl"):
         gl_calls.append(n)
     r = 0
+    if n not in ("EnterCriticalSection", "LeaveCriticalSection"):
+        work["calls"] += 1
+    if n.startswith("gl"):
+        work["gl"] += 1
     if n.startswith("omx."):
         dec = Decoder
         assert dec.use and dec.comp == arg(0)
@@ -572,6 +584,7 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
+        work["written"] += count
         if STORY == "framepitch" and Decoder.source <= src < Decoder.limit:
             assert src + count <= Decoder.limit, "copy exceeds decoder output"
             Decoder.transfers.append(count)
@@ -734,6 +747,8 @@ def on_call(_uc, at, _size, _):
                 if v1 in Cluster.buffers:
                     Cluster.worker = current
                     Cluster.flips.append(now)
+                if STORY == "speed":
+                    flips.append((now, r1, v1, r2, v2))
                 w32(arg(6), 0)
                 r = 1
     elif n == "VirtualQuery":
@@ -955,6 +970,7 @@ def on_call(_uc, at, _size, _):
         r = 0 if STORY == "closed" else handle("DiPO.exe")
         last_error = 5
     elif n == "ReadProcessMemory":
+        work["looks"] += 1
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
         if STORY == "inactivewait" and a == 0xD038C:
@@ -1241,6 +1257,7 @@ def on_call(_uc, at, _size, _):
         requests.append(now)
     elif n.startswith("?update@"):
         updates += 1
+        work["redraws"] += 1
     elif n.startswith("?exec@"):
         return pause("exec", NEVER)
     elif n == "?getWidgetAttribute@QIVIBuiltInSystemUI@@QBA?AUSystemUI_LayoutInfo@@XZ":
@@ -1372,15 +1389,18 @@ def on_call(_uc, at, _size, _):
     elif n == "glGetError":
         r = drawn.pop("host_error", 0) or drawn.pop("error", 0) or Direct.gl_error
         Direct.gl_error = 0
-    elif n == "glActiveTexture" and track_textures:
+    elif n == "glActiveTexture":
+        frame_trace.unit = arg(0)
         drawn["unit"] = arg(0)
     elif n == "glBindTexture":
+        frame_trace.bind(arg(0), arg(1))
         if track_textures:
             drawn[drawn["unit"]] = arg(1)
         drawn["bind"] = arg(1)
     elif n == "glUniform3fv" and STORY == "framepitch":
         drawn["bounds"] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
     elif n == "glTexImage2D":
+        work["uploaded"] += arg(3) * arg(4) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4)
         if STORY == "direct_probe_loss" and arg(8) and not Direct.context_losses:
             Direct.context_losses += 1
             Direct.gl_error = 0x0507
@@ -1396,15 +1416,19 @@ def on_call(_uc, at, _size, _):
             drawn[arg(6), "plane"] = arg(8)
         if arg(8):
             drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
-        drawn.setdefault("tex", set()).add(drawn.get("bind"))
+            if track_frames and arg(6) == 0x1909:
+                frame_trace.upload(arg(0), arg(1), drawn[0x1909])
+        drawn.setdefault("tex", set()).add(frame_trace.bindings.get(frame_trace.unit))
     elif n == "glTexSubImage2D":
+        work["uploaded"] += arg(4) * arg(5) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4)
         if Direct.direct_draws > 0:
             Direct.sub_after_direct += 1
-        if arg(6) == 0x1909 and STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey"):
-            drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
+        if arg(6) == 0x1909 and track_frames:
+            image = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
+            frame_trace.upload(arg(0), arg(1), image, sub=True, offset=(arg(2), arg(3)))
+        drawn.setdefault("sub", set()).add(frame_trace.bindings.get(frame_trace.unit))
         if track_textures:
             assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
-        drawn.setdefault("sub", set()).add(drawn.get("bind"))
         if STORY in ("settingsframes", "settingsclose") and arg(6) == 0x1909:
             drawn["sample"] = uc.mem_read(arg(8), 1)[0]
     elif n == "glViewport":
@@ -1448,9 +1472,11 @@ def on_call(_uc, at, _size, _):
                 Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = now + 80
                 Direct.direct_draws += 1
                 Direct.seen.append(Direct.textures[drawn["bind"]][0])
-            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and 0x1909 in drawn:
-                seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
-                if seq < len(Car.sent_at):
+            if track_frames:
+                seq = frame_trace.sampled()
+                if STORY == "speed":
+                    renders.append((seq, now))
+                elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
@@ -1926,8 +1952,11 @@ def decode(d_):
         else:
             for i in range(0, p[14] * p[13], p[14] * 100):
                 uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
-            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and d in Car.sent:
-                uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
+            if track_frames:
+                seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
+                uc.mem_write(u32(out + 8) + 4, struct.pack("<I", seq))
+                if STORY == "speed":
+                    outputs.append((seq, now))
             uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         if Cluster.patterned:
             pitch, rows = p[14:16]
@@ -8351,6 +8380,62 @@ def callreturn():
           until(lambda: props.get("live") == 2 and drawn["n"] > before + 5, 2000) and
           not Car.asked_menu and Car.says == [3] and Car.get(Car.SCREEN + 0x1C) == 3,
           (props, Car.asked_menu, Car.says, Car.get(Car.SCREEN + 0x1C)))
+
+
+def speed():
+    def on_block(_uc, _at, size, _):
+        work["code"] += size
+
+    def on_write(_uc, _kind, _at, size, _value, _):
+        work["written"] += size
+
+    def measure(name, ms):
+        for k in work:
+            work[k] = 0
+        outputs.clear()
+        renders.clear()
+        flips.clear()
+        start_at, first, made, drawn0 = now, len(Car.sent), Decoder.made, drawn.get("n", 0)
+        advance(ms)
+        got = dict(
+            work,
+            seconds=ms / 1000,
+            start=start_at,
+            first=first,
+            size=Car.size,
+            sent=Car.sent_at[first:],
+            came=len(Car.sent) - first,
+            decoded=Decoder.made - made,
+            drawn=drawn.get("n", 0) - drawn0,
+            outputs=outputs,
+            renders=renders,
+            kind=Cluster.kind,
+            cluster=props.get("cluster"),
+            buffers=list(Cluster.buffers),
+            flips=flips,
+            cluster_writes=len(flips),
+        )
+        print("count", name, json.dumps(got))
+
+    image_size = (struct.unpack_from("<I", exe, opt + 56)[0] + 0xFFF) & ~0xFFF
+    uc.hook_add(UC_HOOK_BLOCK, on_block, begin=base, end=base + image_size - 1)
+    uc.hook_add(UC_HOOK_MEM_WRITE, on_write, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
+    start(initial_state=3, wait_ms=600)
+    place(4)
+    advance(1500)
+    measure("waiting", 4000)
+    Car.connect()
+    live()
+    advance(2500)
+    measure("full view", 2000)
+    press(4, 0)
+    advance(1000)
+    measure("full view (cluster off)", 2000)
+    place(3)
+    advance(2000)
+    place(2)
+    advance(1000)
+    measure("hidden", 4000)
 
 
 def refused():

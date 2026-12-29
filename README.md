@@ -64,7 +64,11 @@ build/tools/bin/python build.py usb AE
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_page.py build/iplayview/screens
 build/tools/bin/python tests/test_unit.py
+build/tools/bin/python tests/test_speed_checks.py
+build/tools/bin/python tests/test_speed.py
 ```
+
+The Unicorn speed test reports work per second while idle and per frame during playback. It compares exact totals in `tests/speed.json` over four seconds of idle time or two seconds of 60 fps playback. The limits allow 2% more memory writes, uploads, OpenGL calls and redraws, and 10% more work for the other counters. To record an intentional change, run `build/tools/bin/python tests/test_speed.py --accept` and review the baseline diff.
 
 The default build uses packed video uploads. To test experimental zero-copy EGLImage rendering, rebuild and rerun the tests. The unit runner selects the stories for the last build automatically.
 
