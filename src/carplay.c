@@ -9,6 +9,7 @@ volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 enum {
   SETTLE_MS = 60000,
+  ACTIVE_POLL_MS = 40,
   CAM_NONE = 0,
   CAM_ACTIVE = 1,
   CAM_CLEARED = 2,
@@ -234,6 +235,15 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
   return 1;
 }
 
+static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
+{
+  if (draining || reset_pending) return 10;
+  if (!ready || (!active && !wanted)) return 100;
+  if (!wait_for_poll || !wanted || ending || dipo_st.stream) return 4;
+  u32 elapsed = GetTickCount() - looked;
+  return elapsed < ACTIVE_POLL_MS ? ACTIVE_POLL_MS - elapsed : 0;
+}
+
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
@@ -241,7 +251,8 @@ static DWORD carplay_worker(void *unused)
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
-  for (;; ring_wait((draining || reset_pending) ? 10 : (ready && (active || wanted)) ? 4 : 100)) {
+  for (int wait_for_poll = 0;; ring_wait(worker_wait_ms(ready, wait_for_poll, looked))) {
+    wait_for_poll = 0;
     u32 now = GetTickCount();
     if (reset_pending) {
       reset_pending = 0;
@@ -306,7 +317,7 @@ static DWORD carplay_worker(void *unused)
 poll_again:
     polled = 0;
     away = active && !in_full;
-    if (recheck || away != displaced || now - looked >= ((active || !ready) ? 40u : 250u)) {
+    if (recheck || away != displaced || now - looked >= ((active || !ready) ? ACTIVE_POLL_MS : 250u)) {
       looked = now;
       if (!ready) {
         if (searched && now - searched < 2000) continue;
@@ -354,6 +365,9 @@ observed:
       changed = now;
       tries = 0;
       leave_active(CARPLAY_LIVE_PAUSED);
+      wait_for_poll = carplay_busy && !dipo_pending_echo &&
+                      (dipo_st.status == SAID_CAMERA || dipo_st.status == SAID_CALL ||
+                       dipo_st.status == SAID_OFF || dipo_st.status == SAID_POPUP);
       if (live_open && polled && !dipo_st.stream) ring_discard();
       else if (live_open && dipo_st.stream &&
                ((!carplay_busy && dipo_st.status == SAID_CARPLAY) || can_pump_popup(live_open, away))) {
@@ -389,6 +403,7 @@ observed:
         end_session(CARPLAY_LIVE_IDLE);
       }
       lent = 0;
+      wait_for_poll = carplay_link == CARPLAY_LINK_READY;
       continue;
     }
     if (!live_open) {

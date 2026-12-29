@@ -37,6 +37,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
+    "inactivewait",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -457,6 +458,8 @@ def on_call(_uc, at, _size, _):
                 events[e] = False
                 return 0
             return 258
+        if STORY == "inactivewait" and current is Car.poll_worker:
+            Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
         if current is Cluster.worker and ms != 0xFFFFFFFF:
             ms += Cluster.wait_late
@@ -725,6 +728,9 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "inactivewait" and a == 0xD038C:
+            Car.poll_worker = current
+            Car.poll_reads.append(now)
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
             Car.put(0xD03AC, Car.INPUT + 0x400)
         if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
@@ -1026,6 +1032,8 @@ def settings(w, h):
 
 
 class Car:
+    poll_reads = []
+    poll_worker, worker_waits = None, []
     touch_reads = []
     blocked_write = None
     blocked_read, failed_reads = None, 0
@@ -3654,6 +3662,65 @@ def readverify():
     advance(3500)
     check("a missed read after writing the thread rectangle still refuses playback",
           not Car.failed_reads and now_is("car", "requested", "pictureHeight") == (-1, 0, 0), props)
+
+
+def inactivewait():
+    def measure(state):
+        Car.poll_reads.clear()
+        Car.worker_waits.clear()
+        advance(1000)
+        polls, waits = Car.poll_reads, Car.worker_waits
+        check(state + " keeps the 40 ms status cadence with one wait per poll",
+              len(polls) == len(waits) == 25 and all(ms == 40 for _, ms, _ in waits),
+              (len(polls), len(waits), waits[:3]))
+        advance(Car.poll_worker.wake - now + 13)
+        wake_at = now
+        events[waits[-1][2]] = True
+        advance(1)
+        check(state + " wakes early and waits only until the original deadline",
+              waits[-1][:2] == (wake_at, 27), waits[-1])
+
+    start()
+    place(4)
+    advance(600)
+    measure("waiting for a phone")
+    press(2, 0)
+    advance(1)
+    check("cancel wakes the waiting worker immediately", picture_size() == Car.UNIT)
+    press(2, 1)
+    advance(200)
+    Car.connect()
+    live()
+    Car.menu(0)
+    advance(500)
+    check("camera pauses and stops the stream", props["live"] == 3 and not Car.stream, props)
+    measure("camera pause")
+    Car.menu(6)
+    check("camera return restores video", until(lambda: props["live"] == 2, 5000), props)
+    Car.unplug()
+    advance(100)
+    Car.connect()
+    check("rapid reconnect restores video", until(lambda: props["live"] == 2 and Car.stream, 6000), props)
+    Car.menu(5)
+    advance(450)
+    check("popup keeps the stream running", props["live"] == 3 and Car.stream, props)
+    Decoder.deaf = True
+    Car.menu(3)
+    Car.worker_waits.clear()
+    advance(500)
+    check("waiting for a fresh frame keeps the 4 ms fallback",
+          props["live"] == 1 and Car.stream and Car.worker_waits and
+          all(ms == 4 for _, ms, _ in Car.worker_waits), (props, Car.worker_waits[-3:]))
+    Car.menu(0)
+    advance(450)
+    check("camera interrupts resume and stops the stream",
+          now_is("live", "covered", "requested") == (3, 1, 1) and not Car.stream, props)
+    measure("camera interrupting popup resume")
+    Decoder.deaf = False
+    before = drawn["n"]
+    Car.menu(3)
+    check("camera return after interrupted resume restores video and touch",
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and tap(), props)
 
 
 def cameratouch():
