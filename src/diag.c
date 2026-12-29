@@ -328,9 +328,6 @@ void diag_init(void)
     tick_prev = GetTickCount();
     tick_hi = 0;
   }
-  int off = probe_mirror_disabled();
-  __atomic_store_n(&mirror_off_cached, off, __ATOMIC_RELEASE);
-  persistent_mirror_mode = off ? DIAG_MIRROR_OFF_DIAG : DIAG_MIRROR_UNKNOWN;
   diag_ready = 1;
 }
 
@@ -339,7 +336,8 @@ u64 diag_now(void)
   if (!diag_ready) return 0;
   if (clock_is_qpc) {
     u64 v = 0;
-    if (qpc_counter(&v)) return v ? v : 1u;
+    if (!qpc_counter(&v)) return 0;
+    return v ? v : 1u;
   }
   sys_lock_enter(&clock_lock);
   u32 t = GetTickCount();
@@ -365,8 +363,7 @@ void diag_session_begin(void)
   memset(&cur, 0, sizeof cur);
   cur.active = 1;
   cur.start_t = now;
-  if (off) cur.mirror_mode = DIAG_MIRROR_OFF_DIAG;
-  else if (persistent_mirror_mode != DIAG_MIRROR_OFF_DIAG) cur.mirror_mode = persistent_mirror_mode;
+  cur.mirror_mode = off ? DIAG_MIRROR_OFF_DIAG : persistent_mirror_mode;
   sys_lock_leave(&diag_lock);
 }
 
@@ -418,10 +415,6 @@ void diag_set_mirror_mode(int mode)
   sys_lock_enter(&diag_lock);
   if (mode == DIAG_MIRROR_OFF_CLUSTER || mode == DIAG_MIRROR_OFF_HELD || mode == DIAG_MIRROR_OFF_FAILED) {
     persistent_mirror_mode = mode;
-  } else if (mode == DIAG_MIRROR_OFF_DIAG && persistent_mirror_mode == DIAG_MIRROR_UNKNOWN) {
-    persistent_mirror_mode = mode;
-  } else if (mode == DIAG_MIRROR_ON && persistent_mirror_mode == DIAG_MIRROR_OFF_DIAG) {
-    persistent_mirror_mode = DIAG_MIRROR_UNKNOWN;
   }
   if (cur.active) {
     if (mode == DIAG_MIRROR_ON || cur.mirror_mode != DIAG_MIRROR_ON) cur.mirror_mode = mode;
@@ -793,8 +786,8 @@ void diag_flush(void)
   s.width = cur.width;
   s.height = cur.height;
   s.mirror_mode = cur.mirror_mode;
-  u64 stop_t = cur.end_t ? cur.end_t : now;
-  s.duration_ms = stop_t >= cur.start_t ? ticks_to_ms(stop_t - cur.start_t) : 0;
+  u64 stop_t = cur.ended ? cur.end_t : now;
+  s.duration_ms = cur.start_t && stop_t >= cur.start_t ? ticks_to_ms(stop_t - cur.start_t) : 0;
   s.arrived = cur.arrived;
   s.decoded = cur.decoded;
   s.drawn = cur.drawn;

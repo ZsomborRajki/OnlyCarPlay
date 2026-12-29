@@ -689,7 +689,7 @@ static void draw_locked(void)
     if (prev_caps[i]) glDisable(caps[i]);
   }
 
-  int gpu_slot = -1, fatal = 0;
+  int gpu_slot = -1, fatal = 0, drew = 0;
   if (!gl_ready) {
     if (drain_errors() < 0) goto release;
     int st = setup_pipeline();
@@ -721,7 +721,6 @@ static void draw_locked(void)
   if (!enabled) glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
 
-  int drew = 0;
   if (direct_order < 0) {
     if (direct_cur_gen != image.gen) {
       direct_cur_gen = image.gen;
@@ -754,6 +753,9 @@ static void draw_locked(void)
   glBindTexture(GL_TEXTURE_2D, slot->tex);
   glViewport(x, vp[3] - y - h, w, h);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+#if IPLAYVIEW_DIAG
+  draw_submit_t = diag_now();
+#endif
   drew = 1;
 
   if (slot->sync) {
@@ -772,9 +774,6 @@ static void draw_locked(void)
       slot->sync_display = slot->display;
       __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image.idx, __ATOMIC_RELEASE);
       gpu_slot = image.idx;
-#if IPLAYVIEW_DIAG
-      draw_submit_t = diag_now();
-#endif
     } else {
       fatal = 1;
     }

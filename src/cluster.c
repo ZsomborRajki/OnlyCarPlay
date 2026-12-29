@@ -551,7 +551,7 @@ static DWORD cluster_thread(void *unused)
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
-    if (!carplay_is_showing() || dev_state < 0) {
+    if (!carplay_is_showing() || dev_state < 0 || diag_mirror_disabled()) {
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       if (dev_state == DEV_PERMANENT_FAIL && !owning) break;
       if (dev_state == DEV_RETRY_WAIT && !carplay_is_showing() && !owning) dev_state = DEV_IDLE;
@@ -579,12 +579,6 @@ static DWORD cluster_thread(void *unused)
 #endif
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
-      if (diag_mirror_disabled()) {
-        diag_set_mirror_mode(DIAG_MIRROR_OFF_DIAG);
-        wait_cluster(100);
-        deadline = GetTickCount();
-        continue;
-      }
       __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
       if (stopping || !carplay_is_showing()) {
         __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
@@ -664,10 +658,9 @@ void cluster_init(void)
 {
   wchar_t w[320];
   repair_leftover();
-  if (diag_mirror_disabled()) {
-    diag_set_mirror_mode(DIAG_MIRROR_OFF_DIAG);
-    return;
-  }
+#if IPLAYVIEW_DIAG && IPLAYVIEW_DIAG_NO_MIRROR
+  return;
+#endif
   path_try(w);
   if (ihu_file_exists(w)) {
     held = 1;

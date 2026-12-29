@@ -789,14 +789,16 @@ static void publish_batch(omx_buf **batch, u32 count)
       continue;
     }
     u32 out_ts = buf_timestamp(out);
+#if IPLAYVIEW_DIAG
+    u64 arrive_t = 0, feed_t = 0;
+    take_flight(out, out_ts, &arrive_t, &feed_t);
+    diag_on_decode_out(arrive_t, feed_t, batch_t[i]);
+#endif
     if (is_covered_frame(out_ts, start_gen)) {
       diag_skip_covered();
       continue;
     }
 #if IPLAYVIEW_DIAG
-    u64 arrive_t = 0, feed_t = 0;
-    take_flight(out, out_ts, &arrive_t, &feed_t);
-    diag_on_decode_out(arrive_t, feed_t, batch_t[i]);
     if (latest) diag_superseded_dec_batch();
     latest_arrive_t = arrive_t;
     latest_dec_out_t = batch_t[i];

@@ -442,6 +442,9 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     diag_fail_ring_lost();
     return 0;
   }
+#if IPLAYVIEW_DIAG
+  u64 arrive_t = diag_now();
+#endif
   h264_frame kf;
   if (!h264_parse_avcc(&kf, frame_scratch, best_key.len)) h264_parse_annexb(&kf, frame_scratch, best_key.len);
   if (!kf.valid || !kf.has_idr) return 0;
@@ -467,7 +470,6 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   frames_in++;
   if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
 #if IPLAYVIEW_DIAG
-  u64 arrive_t = diag_now();
   diag_on_frame_arrive(arrive_t, best_skipped_vcl);
   decoder_push_at(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len, arrive_t);
 #else
@@ -478,6 +480,9 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
 
 static void dispatch_frame(u32 len, u32 now)
 {
+#if IPLAYVIEW_DIAG
+  u64 arrive_t = diag_now();
+#endif
   h264_frame f;
   if (!h264_parse_avcc(&f, frame_scratch, len)) h264_parse_annexb(&f, frame_scratch, len);
   if (!f.valid) {
@@ -485,6 +490,9 @@ static void dispatch_frame(u32 len, u32 now)
     return;
   }
   frames_in++;
+#if IPLAYVIEW_DIAG
+  if (f.has_vcl) diag_on_frame_arrive(arrive_t, 0);
+#endif
   if (f.sps) {
     h264_sps s;
     if (!h264_parse_sps(&s, f.sps, f.sps_len) || !sps_dimensions_ok(&s)) {
@@ -511,8 +519,6 @@ static void dispatch_frame(u32 len, u32 now)
   if (!need_sps) {
     if (prefix_len) sys_copy(frame_scratch - prefix_len, prefix, prefix_len);
 #if IPLAYVIEW_DIAG
-    u64 arrive_t = diag_now();
-    diag_on_frame_arrive(arrive_t, 0);
     decoder_push_at(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0, arrive_t);
 #else
     decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);

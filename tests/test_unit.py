@@ -364,6 +364,7 @@ layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 diag_writes = []
 qpc_freq = 24_000_000 if STORY == "diag_qpc_non1mhz" else 1_000_000
+qpc_fail_until = 0
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(
     r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)"
@@ -655,8 +656,9 @@ def on_call(_uc, at, _size, _):
         uc.mem_write(arg(0), struct.pack("<Q", qpc_freq))
         r = 1
     elif n == "QueryPerformanceCounter":
-        uc.mem_write(arg(0), struct.pack("<Q", int(round(now * (qpc_freq / 1000.0)))))
-        r = 1
+        if now >= qpc_fail_until:
+            uc.mem_write(arg(0), struct.pack("<Q", int(round(now * (qpc_freq / 1000.0)))))
+            r = 1
     elif n == "LocalAlloc":
         size = arg(1)
         if STORY == "reorder_raw_output" and not Decoder.freed and size in (FULL_FRAME, 748 * 856 * 3 // 2):
@@ -1789,6 +1791,8 @@ class Car:
             n = sent[0]
             sent[0] += 1
             key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "diag_superseded_vs_failures") and n % 30 == 0)
+            if STORY == "diag_covered_and_redraw":
+                key = n == 1
             if STORY == "readresize" and n == 10:
                 c.size = (748, 480)
                 c.blocked_read, c.failed_reads = c.SCREEN + 0x1C, 1
@@ -8234,31 +8238,32 @@ def check_diag_run_schema(run, label):
 
 
 def diag_matched_runs():
+    marker = real(HOME + "data\\diag.nomirror")
+    put(HOME + "data\\diag.nomirror", b"1")
     connected()
+    live()
+    advance(2000)
+    check("no diag.txt file writes occur during active playback (mirror off)", not diag_writes, diag_writes)
+    check("starting with diag.nomirror skips cluster hardware", not Cluster.opened_dtd and not Cluster.writes)
+    place(3)
+    advance(600)
+    check("exactly one diag.txt write occurs when mirror-off run ends", len(diag_writes) == 1, diag_writes)
+
+    os.remove(marker)
+    place(4)
     live()
     Cluster.delays = [3] * 100
     advance(2000)
-    check("no diag.txt file writes occur during active playback (mirror on)", not diag_writes, diag_writes)
+    check("no diag.txt file writes occur during active playback (mirror on)", len(diag_writes) == 1, diag_writes)
+    check("removing diag.nomirror enables mirroring in the next run", Cluster.opened_dtd and bool(Cluster.flips))
     place(3)
     advance(600)
-    check("exactly one diag.txt write occurs when mirror-on run ends", len(diag_writes) == 1, diag_writes)
-
-    put(HOME + "data\\diag.nomirror", b"1")
-    cluster_writes_before = len(Cluster.writes)
-    place(4)
-    live()
-    advance(2000)
-    check("no diag.txt file writes occur during active playback (mirror off)", len(diag_writes) == 1, diag_writes)
-    check("no cluster flips occur while diag.nomirror is present", len(Cluster.writes) == cluster_writes_before,
-          (len(Cluster.writes), cluster_writes_before))
-    place(3)
-    advance(600)
-    check("second diag.txt write occurs when mirror-off run ends", len(diag_writes) == 2, diag_writes)
+    check("second diag.txt write occurs when mirror-on run ends", len(diag_writes) == 2, diag_writes)
 
     raw, runs = parse_diag_runs()
     check("diag.txt stays strictly bounded and contains no H.264 start codes",
           len(raw) <= 16384 and b"\x00\x00\x00\x01" not in raw and len(runs) == 2, (len(raw), len(runs)))
-    on_run, off_run = runs[0], runs[1]
+    off_run, on_run = runs
     check_diag_run_schema(on_run, "mirror=on")
     check_diag_run_schema(off_run, "mirror=off")
     check("mirror=on run reports 748x856 QPC timings, flips, and zero failures",
@@ -8279,7 +8284,8 @@ def diag_matched_runs():
     conv_only = on_run["cluster_timings_us"]["mirror_convert [mirror_nv12_start -> mirror_nv12_end]"]
     flip_int = on_run["cluster_timings_us"]["mirror_flip_interval [dtd_flip_done_prev -> dtd_flip_done]"]
     check("mirror=on timing quantiles reflect 60 fps arrival, 3 ms flip work, and 66 ms cluster cadence",
-          15000 <= arrive_int["p50"] <= 18000 and flip_work["p50"] >= 2800
+          all(st["n"] for st in (arrive_int, flip_work, conv_only, flip_int))
+          and 15000 <= arrive_int["p50"] <= 18000 and flip_work["p50"] >= 2800
           and conv_only["p95"] < flip_work["p50"] and flip_int["p50"] >= 55000,
           (arrive_int, flip_work, conv_only, flip_int))
     check("mirror=off run reports matching center counts with zero cluster activity",
@@ -8291,6 +8297,18 @@ def diag_matched_runs():
           and off_run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0}
           and all(st["n"] == 0 for st in off_run["cluster_timings_us"].values()),
           off_run)
+    put(HOME + "data\\diag.nomirror", b"1")
+    writes_before = len(Cluster.writes)
+    place(4)
+    live()
+    advance(500)
+    place(3)
+    advance(600)
+    _, runs = parse_diag_runs()
+    check("restoring diag.nomirror disables flips again while center playback continues",
+          len(diag_writes) == len(runs) == 3 and len(Cluster.writes) == writes_before
+          and runs[-1]["session"]["mirror"] == "off (diag)" and runs[-1]["center_frames"]["drawn"] >= 30,
+          (diag_writes, len(Cluster.writes), writes_before, runs[-1]))
     print("diag_summary " + json.dumps({"on": on_run, "off": off_run}))
 
 
@@ -8387,9 +8405,11 @@ def diag_superseded_vs_failures():
 def diag_covered_and_redraw():
     connected()
     live()
-    advance(300)
+    Decoder.delay = 45
+    advance(100)
     Car.menu(0)
     advance(1500)
+    Decoder.delay = 0
     Car.menu(6)
     check("playback resumes after camera cover", until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
     advance(300)
@@ -8403,6 +8423,12 @@ def diag_covered_and_redraw():
     _, runs = parse_diag_runs()
     run = runs[0]
     check_diag_run_schema(run, "covered-redraw")
+    frames, skipped = run["center_frames"], run["center_skipped"]
+    check("VCL before SPS counts as arrived and output completed under camera cover counts as decoded",
+          skipped["wait_sps"] > 0 and skipped["covered"] > 0
+          and frames["arrived"] == frames["decoded"] + skipped["wait_sps"]
+          and frames["decoded"] == Decoder.made == frames["drawn"] + skipped["covered"],
+          (frames, skipped, Decoder.made))
     draw_int = run["center_timings_us"]["draw_interval [gl_draw_submit_prev -> gl_draw_submit]"]
     arrive_draw = run["center_timings_us"]["arrive_to_draw [ring_read -> gl_draw_submit]"]
     check("repeat redraws are separated from fresh draws and camera pause does not distort intervals",
@@ -8455,9 +8481,12 @@ def diag_tick_fallback():
 
 
 def diag_qpc_non1mhz():
+    global qpc_fail_until
     connected()
     live()
-    advance(600)
+    advance(200)
+    qpc_fail_until = now + 90
+    advance(400)
     place(3)
     advance(600)
     _, runs = parse_diag_runs()
@@ -8470,6 +8499,9 @@ def diag_qpc_non1mhz():
           and run["center_frames"]["drawn"] >= 30 and run["center_failures"]["total"] == 0
           and 15000 <= arrive_int["p50"] <= 18000,
           (run["session"], run["center_frames"], arrive_int))
+    check("failed QPC samples do not mix milliseconds into QPC timings",
+          arrive_int["max"] < 30000 and arrive_int["n"] < run["center_frames"]["arrived"] - 1,
+          (arrive_int, run["center_frames"]["arrived"]))
 
 
 def diag_build_nomirror():
