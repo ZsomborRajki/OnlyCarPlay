@@ -4,7 +4,6 @@ volatile int carplay_link;
 volatile int carplay_size;
 volatile int carplay_busy;
 volatile int carplay_live;
-volatile int carplay_overlay;
 volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 enum {
@@ -35,13 +34,6 @@ void carplay_set_layout_pending(int pending)
 {
   layout_pending = pending;
   if (!pending) ring_wake();
-}
-void carplay_set_overlay(int open)
-{
-  int next = open ? 1 : 0;
-  if (carplay_overlay && !next) touch_on_overlay_closed();
-  __atomic_store_n(&carplay_overlay, next, __ATOMIC_RELEASE);
-  if (!next) decoder_request_frame();
 }
 void carplay_touch_press(u32 point) { touch_on_press(point); }
 
@@ -303,7 +295,6 @@ static DWORD carplay_worker(void *unused)
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
   u32 resume_retry = 0;
   int rival = 0;
-  u32 deferred = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -641,13 +632,6 @@ observed:
       cam_state = CAM_NONE;
       carplay_live = CARPLAY_LIVE_ACTIVE;
       if (now - since > 5000) tries = 0;
-    }
-    if (deferred != decoder_deferred) {
-      deferred = decoder_deferred;
-      if (carplay_overlay && carplay_is_showing() && !ring_needs_sps()) {
-        decoded_at = now;
-        given = ring_frames_in();
-      }
     }
     if (decoder_failed) {
       wanted = 0;

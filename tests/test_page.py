@@ -114,8 +114,12 @@ def label():
 
 check("no removal help or close or two-finger elements",
       not part("help") and not part("removal") and not part("close") and not part("pairDiag") and not hasattr(root, "closeAsked"))
-check("no framing or trim properties or controls remain",
+check("no settings or cluster toggle properties or controls remain",
+      not hasattr(root, "cluster") and not hasattr(root, "settingsOpen") and
       not hasattr(root, "clusterMode") and not hasattr(root, "clusterTrim") and
+      not part("cluster") and not part("clusterState") and
+      not part("settings") and not part("settingsButton") and not part("settingsDone") and
+      not part("modalCluster") and not part("modalClusterState") and
       not part("clusterView") and not part("settingsSummary") and
       not part("preset0") and not part("preset32") and
       not part("trimMinus") and not part("trimPlus") and not part("trimValue") and
@@ -129,19 +133,10 @@ check("disabled while checking", not full and not commands and not part("action"
 tell(car=1, launching=1)
 look("launching-tile")
 check("launching state disables tile button and shows Opening", label() == "Opening..." and not part("action").isEnabled())
-check("cluster toggle is visible on compact tile and defaults ON",
-      part("cluster").isVisible() and part("clusterState").property("text") == "ON")
 
 tell(launching=0)
 look("tile")
 check("compact tile offers Open full screen", label() == "Open full screen" and part("action").isEnabled())
-tap("cluster")
-did("cluster toggle works on compact tile", (4, 0))
-tell(cluster=0)
-check("cluster shows OFF when disabled", part("clusterState").property("text") == "OFF")
-tap("cluster")
-did("cluster re-enable works on compact tile", (4, 1))
-tell(cluster=1)
 
 tell(covered=1)
 check("overlay hides launcher", not part("box").isVisible())
@@ -153,23 +148,14 @@ full.clear()
 place(4)
 tell(size=2, requested=1)
 look("waiting")
-check("waiting full screen shows USB hint, cluster toggle, and Cancel",
-      "USB" in says() and label() == "Cancel" and part("cluster").isVisible())
+check("waiting full screen shows USB hint and Cancel",
+      "USB" in says() and label() == "Cancel")
 tap("action")
 did("Cancel stops waiting", (2, 0))
 
 tell(size=0, requested=0, car=2)
 look("ready")
 check("connected phone shows reconnect hint and Open CarPlay", "Reconnect" in says() and label() == "Open CarPlay")
-tell(cluster=-1)
-check("unavailable cluster shows UNAVAIL", part("clusterState").property("text") == "UNAVAIL")
-tap("cluster")
-did("tapping UNAVAIL clears to OFF", (4, 0))
-tell(cluster=-2)
-check("held cluster shows RETRY", part("clusterState").property("text") == "RETRY")
-tap("cluster")
-did("tapping RETRY enables cluster", (4, 1))
-tell(cluster=1)
 
 tap("action")
 did("full view action starts CarPlay", (2, 1))
@@ -193,30 +179,6 @@ check("touch covers full 748x856 picture",
       part("touch").property("enabled") and part("touch").width() == 748 and part("touch").height() == 856)
 tap("touch")
 did("touch inside full picture sends single press", (3, (375 << 16) | 428))
-tap("settingsButton")
-did("top-center overlay pill opens settings without forwarding CarPlay touch", (8, 1))
-tell(settingsOpen=1)
-look("settings")
-check("settings modal hides CarPlay touch area and pill",
-      part("settings").isVisible() and part("modalCluster").isVisible() and
-      part("modalClusterState").property("text") == "ON" and
-      not part("touch").property("enabled") and not part("settingsButton").isVisible())
-tap("modalCluster")
-did("settings toggle turns driver display map off", (4, 0))
-tell(cluster=0)
-check("settings toggle shows OFF when disabled", part("modalClusterState").property("text") == "OFF")
-tap("modalCluster")
-did("settings toggle turns driver display map back on", (4, 1))
-tell(cluster=1)
-check("settings toggle shows ON when re-enabled", part("modalClusterState").property("text") == "ON")
-tap("settingsDone")
-did("Done closes settings modal", (8, 0))
-tell(settingsOpen=2)
-check("the closing modal still covers video and releases touch",
-      part("settings").isVisible() and not part("settings").property("enabled") and part("touch").property("enabled"))
-tap("touch")
-did("touch during the final copy goes to CarPlay", (3, (375 << 16) | 428))
-tell(settingsOpen=0)
 
 tell(covered=1)
 check("overlay disables touch immediately", not part("box").isVisible() and not part("touch").property("enabled"))

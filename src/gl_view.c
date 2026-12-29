@@ -46,13 +46,6 @@ enum {
   GL_FRAMEBUFFER_BINDING = 0x8CA6,
   GL_COLOR_ATTACHMENT0 = 0x8CE0,
   GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
-  GL_ONE = 1,
-  GL_SRC_ALPHA = 0x0302,
-  GL_ONE_MINUS_SRC_ALPHA = 0x0303,
-  GL_BLEND_DST_RGB = 0x80C8,
-  GL_BLEND_SRC_RGB = 0x80C9,
-  GL_BLEND_DST_ALPHA = 0x80CA,
-  GL_BLEND_SRC_ALPHA = 0x80CB,
   EGL_NATIVE_PIXMAP_KHR = 0x30B0,
   EGL_IMAGE_PRESERVED_KHR = 0x30D2,
   EGL_SYNC_FENCE_KHR = 0x30F9,
@@ -60,9 +53,6 @@ enum {
   EGL_CONDITION_SATISFIED_KHR = 0x30F6,
   EGL_NONE = 0x3038,
   PIXMAP_BGRA8888 = 2,
-  PILL_W = 84,
-  PILL_H = 32,
-  PILL_Y_OFFSET = 6,
   TEST_H = 16,
   MAX_TEST_W = 800,
   DIRECT_POLICY_NO = 0,
@@ -98,7 +88,6 @@ enum {
   X(unsigned char, IsEnabled, (unsigned)) \
   X(void, Enable, (unsigned)) \
   X(void, Disable, (unsigned)) \
-  X(void, BlendFuncSeparate, (unsigned, unsigned, unsigned, unsigned)) \
   X(void, GenBuffers, (int, unsigned *)) \
   X(void, DeleteBuffers, (int, const unsigned *)) \
   X(void, BufferData, (unsigned, int, const void *, unsigned)) \
@@ -152,7 +141,6 @@ static unsigned gl_prog;
 #if IPLAYVIEW_PITCHED_NV12
 static int sample_bounds;
 #endif
-static unsigned gl_pill_prog;
 static unsigned gl_vbo;
 static unsigned gl_tex[4];
 static int tex_w[2], tex_h[2], tex_slot;
@@ -298,7 +286,7 @@ void gl_view_invalidate(void)
   sys_lock_enter(&draw_lock);
   gl_view_state = 0;
   gl_ready = 0;
-  gl_prog = gl_pill_prog = gl_vbo = 0;
+  gl_prog = gl_vbo = 0;
   memset(gl_tex, 0, sizeof gl_tex);
   memset(tex_w, 0, sizeof tex_w);
   memset(tex_h, 0, sizeof tex_h);
@@ -394,25 +382,6 @@ static const char *const direct_frag_src[2] = {
   "#define BYTES bgra\n" DIRECT_FRAG_BODY,
   "#define BYTES rgba\n" DIRECT_FRAG_BODY
 };
-
-static const char pill_frag_src[] =
-  "varying highp vec2 v;"
-  "void main() {"
-  "  mediump vec2 q = abs(v - vec2(0.5)) * vec2(84.0, 32.0) - vec2(26.0, 0.0);"
-  "  mediump float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 15.0;"
-  "  if (d > 0.5) discard;"
-  "  mediump float rim = smoothstep(-2.0, -0.5, d);"
-  "  mediump vec2 p = (v - vec2(0.5)) * vec2(84.0, 32.0);"
-  "  mediump float bar = 0.0;"
-  "  if (abs(p.x) < 15.0 && (abs(p.y + 5.0) < 1.1 || abs(p.y) < 1.1 || abs(p.y - 5.0) < 1.1)) bar = 1.0;"
-  "  mediump float knob = step(length(p - vec2(-6.0, -5.0)), 2.4) +"
-  "                       step(length(p - vec2(6.0, 0.0)), 2.4) +"
-  "                       step(length(p - vec2(-2.0, 5.0)), 2.4);"
-  "  mediump float icon = clamp(bar + knob, 0.0, 1.0);"
-  "  mediump float edge = 1.0 - smoothstep(-0.5, 0.5, d);"
-  "  mediump vec3 col = mix(vec3(0.08, 0.12, 0.16), vec3(0.95, 0.98, 1.0), max(icon, rim * 0.35));"
-  "  gl_FragColor = vec4(col, mix(0.68, 0.96, icon) * edge);"
-  "}";
 
 static unsigned compile_shader(unsigned kind, const char *src)
 {
@@ -798,7 +767,6 @@ static int setup_pipeline(void)
   sample_bounds = glGetUniformLocation(prog, "bounds");
   if (sample_bounds < 0) return -1;
 #endif
-  gl_pill_prog = link_program(pill_frag_src);
   glGenTextures(4, gl_tex);
   for (int i = 0; i < 4; i++) {
     if (!gl_tex[i]) return -1;
@@ -836,7 +804,7 @@ static void draw_locked(void)
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
-  if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing() || carplay_overlay) return;
+  if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing()) return;
   const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &pitch, &fresh, &image);
   if (!luma || fw != w || fh != h) {
     if (image.mode) decoder_release_gl(image.mode, -1);
@@ -851,19 +819,11 @@ static void draw_locked(void)
   }
 
   int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_align = 4;
-  int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0;
-  int save_blend = !gl_ready || gl_pill_prog;
   unsigned char prev_caps[5];
   glGetIntegerv(GL_VIEWPORT, vp);
   glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
   glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_buf);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_unit);
-  if (save_blend) {
-    glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
-    glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
-    glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
-    glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
-  }
   glActiveTexture(GL_TEXTURE0 + 1);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex1);
   glActiveTexture(GL_TEXTURE0);
@@ -988,16 +948,6 @@ static void draw_locked(void)
         gpu_slot = -2;
       }
     }
-    if (gl_pill_prog) {
-      int px = FULL_X + (FULL_W - PILL_W) / 2;
-      int py = FULL_Y + PILL_Y_OFFSET;
-      glEnable(GL_BLEND);
-      glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-      glUseProgram(gl_pill_prog);
-      glViewport(px, vp[3] - py - PILL_H, PILL_W, PILL_H);
-      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-      glDisable(GL_BLEND);
-    }
     if (mode == DECODER_DIRECT_PROBE) {
       if (!drain_errors()) mode = probe_image(&image, fw, fh);
       if (gl_ready < 0) goto release;
@@ -1051,7 +1001,6 @@ release:
     decoder_release_gl(DECODER_DIRECT_OFF, -1);
   }
 
-  if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
     if (prev_caps[i]) glEnable(caps[i]);
   }
@@ -1079,14 +1028,6 @@ void gl_view_poll_direct(void)
   if (!gl_inited || !__atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) return;
   sys_lock_enter(&draw_lock);
   poll_direct_fences_locked();
-  sys_lock_leave(&draw_lock);
-}
-
-void gl_view_release_gl(void)
-{
-  if (!gl_inited) return;
-  sys_lock_enter(&draw_lock);
-  if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE)) service_direct_release_locked();
   sys_lock_leave(&draw_lock);
 }
 

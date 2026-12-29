@@ -58,7 +58,6 @@ extern volatile int carplay_link;
 extern volatile int carplay_size;
 extern volatile int carplay_busy;
 extern volatile int carplay_live;
-extern volatile int carplay_overlay;
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 void carplay_start(void);
@@ -66,7 +65,6 @@ int carplay_requested(void);
 int carplay_stopping(void);
 int carplay_is_showing(void);
 void carplay_set_wanted(int on);
-void carplay_set_overlay(int open);
 void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
@@ -82,9 +80,7 @@ enum {
 };
 
 extern volatile int decoder_failed;
-extern volatile unsigned decoder_frames, decoder_deferred;
-void decoder_request_frame(void);
-int decoder_frame_pending(void);
+extern volatile unsigned decoder_frames;
 extern void (*volatile decoder_on_frame)(void);
 
 typedef struct { int decoder; u32 cover; } mirror_generation;
@@ -127,7 +123,6 @@ void gl_view_set_visible(int visible);
 void gl_view_invalidate(void);
 void gl_view_draw(void);
 void gl_view_poll_direct(void);
-void gl_view_release_gl(void);
 int gl_view_needs_release(void);
 int gl_view_release_direct(void);
 void gl_view_shutdown(void);
@@ -138,12 +133,8 @@ void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);
 void cluster_init(void);
 void cluster_wake(void);
 void cluster_emergency_restore(void);
-void cluster_set_enabled(int on);
-int cluster_status(void);
 int cluster_released(void);
-void cluster_settings_closed(void);
 int cluster_shutdown(u32 start);
-int cluster_await_save(u32 start);
 
 #ifdef __cplusplus
 }

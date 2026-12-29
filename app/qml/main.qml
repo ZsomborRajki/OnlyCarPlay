@@ -18,10 +18,8 @@ Item {
     property int covered: 0
     property int live: 0
     property int pictureHeight: 0
-    property int cluster: 1
     property int launching: 0
     property int canRestart: 0
-    property int settingsOpen: 0
 
     signal fullScreenAsked()
     signal command(int what, int value)
@@ -30,7 +28,6 @@ Item {
     property bool full: layoutState === 4 && safeX === 10 && safeY === 56 && safeWidth === 748 && safeHeight === 856
     property bool showing: full && !covered && !stopping && live === 2 && pictureHeight > 0
     property bool waiting: full && requested === 1
-    property bool modalOpen: full && settingsOpen !== 0 && !covered && !stopping
 
     function activate() {
         if (live === -6 && canRestart) command(6, 1)
@@ -71,13 +68,13 @@ Item {
         y: view.freeY
         width: view.safeWidth
         height: Math.max(0, view.safeY + view.safeHeight - y)
-        clip: !view.showing || view.modalOpen
-        color: view.showing && !view.modalOpen && view.pictureHeight >= 856 ? "transparent" : "#000000"
+        clip: !view.showing
+        color: view.showing && view.pictureHeight >= 856 ? "transparent" : "#000000"
 
         Rectangle {
             objectName: "launcher"
             anchors.fill: parent
-            visible: !view.showing && !view.modalOpen
+            visible: !view.showing
             gradient: Gradient {
                 GradientStop { position: 0; color: "#121c22" }
                 GradientStop { position: 1; color: "#090e12" }
@@ -115,47 +112,6 @@ Item {
                 color: "#b8cbd4"
                 wrapMode: Text.WordWrap
                 font.pixelSize: view.compact ? 22 : 29
-            }
-
-            Rectangle {
-                id: clusterToggle
-                objectName: "cluster"
-                visible: (view.full || view.compact) && view.car > 0 && !view.stopping && view.live !== -6
-                x: view.compact ? 28 : 36
-                width: parent.width - (view.compact ? 56 : 72)
-                height: view.compact ? 64 : 76
-                anchors.bottom: action.top
-                anchors.bottomMargin: view.compact ? 14 : 18
-                radius: 14
-                color: clusterPress.pressed ? "#22343d" : view.cluster > 0 ? "#162d32" : "#121d23"
-                border.width: 2
-                border.color: view.cluster > 0 ? "#68d8be" : view.cluster < 0 ? "#c9975b" : "#2c3d45"
-
-                MouseArea {
-                    id: clusterPress
-                    anchors.fill: parent
-                    onClicked: view.command(4, (view.cluster > 0 || view.cluster === -1) ? 0 : 1)
-                }
-
-                Text {
-                    x: 22
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Driver display map"
-                    font.pixelSize: view.compact ? 24 : 27
-                    color: "#e6eff2"
-                }
-
-                Text {
-                    id: clusterState
-                    objectName: "clusterState"
-                    anchors.right: parent.right
-                    anchors.rightMargin: 22
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: view.cluster > 0 ? "ON" : view.cluster === -2 ? "RETRY" : view.cluster === -1 ? "UNAVAIL" : "OFF"
-                    font.pixelSize: view.compact ? 22 : 25
-                    font.bold: true
-                    color: view.cluster > 0 ? "#68d8be" : view.cluster < 0 ? "#e6b87c" : "#8fa3ad"
-                }
             }
 
             Rectangle {
@@ -199,96 +155,9 @@ Item {
             }
         }
 
-        Rectangle {
-            id: settingsModal
-            objectName: "settings"
-            anchors.fill: parent
-            visible: view.modalOpen
-            enabled: view.settingsOpen === 1
-            gradient: Gradient {
-                GradientStop { position: 0; color: "#121c22" }
-                GradientStop { position: 1; color: "#090e12" }
-            }
-
-            Text {
-                id: settingsTitle
-                x: 36
-                y: 36
-                width: parent.width - 72
-                text: "iPlayView Settings"
-                font.pixelSize: 42
-                font.bold: true
-                color: "#ffffff"
-            }
-
-            Rectangle {
-                id: modalCluster
-                objectName: "modalCluster"
-                x: 36
-                y: 124
-                width: parent.width - 72
-                height: 76
-                radius: 14
-                color: modalClusterPress.pressed ? "#22343d" : view.cluster > 0 ? "#162d32" : "#121d23"
-                border.width: 2
-                border.color: view.cluster > 0 ? "#68d8be" : view.cluster < 0 ? "#c9975b" : "#2c3d45"
-
-                MouseArea {
-                    id: modalClusterPress
-                    anchors.fill: parent
-                    onClicked: view.command(4, (view.cluster > 0 || view.cluster === -1) ? 0 : 1)
-                }
-
-                Text {
-                    x: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Driver display map"
-                    font.pixelSize: 27
-                    color: "#e6eff2"
-                }
-
-                Text {
-                    objectName: "modalClusterState"
-                    anchors.right: parent.right
-                    anchors.rightMargin: 24
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: view.cluster > 0 ? "ON" : view.cluster === -2 ? "RETRY" : view.cluster === -1 ? "UNAVAIL" : "OFF"
-                    font.pixelSize: 25
-                    font.bold: true
-                    color: view.cluster > 0 ? "#68d8be" : view.cluster < 0 ? "#e6b87c" : "#8fa3ad"
-                }
-            }
-
-            Rectangle {
-                id: settingsDone
-                objectName: "settingsDone"
-                x: 36
-                width: parent.width - 72
-                height: 92
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 36
-                radius: 16
-                color: donePress.pressed ? "#cfdce2" : "#edf3f6"
-
-                Text {
-                    anchors.centerIn: parent
-                    text: "Done"
-                    font.pixelSize: 32
-                    font.bold: true
-                    color: "#0b1318"
-                }
-
-                MouseArea {
-                    id: donePress
-                    anchors.fill: parent
-                    onClicked: view.command(8, 0)
-                }
-            }
-        }
-
         Text {
             objectName: "appVersion"
-            visible: !view.showing || view.modalOpen
+            visible: !view.showing
             anchors.right: parent.right
             anchors.rightMargin: view.compact ? 28 : 36
             anchors.top: parent.top
@@ -300,7 +169,7 @@ Item {
 
         Text {
             objectName: "reconnect"
-            visible: view.showing && !view.modalOpen && view.pictureHeight <= 480
+            visible: view.showing && view.pictureHeight <= 480
             x: 36
             width: parent.width - 72
             anchors.bottom: parent.bottom
@@ -317,25 +186,13 @@ Item {
             anchors.centerIn: parent
             width: parent.width
             height: view.pictureHeight
-            enabled: view.showing && view.settingsOpen !== 1
+            enabled: view.showing
             visible: enabled
 
             MouseArea {
                 anchors.fill: parent
                 onPressed: view.command(3, ((mouseX + 1) << 16) | mouseY)
             }
-        }
-
-        MouseArea {
-            objectName: "settingsButton"
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: 0
-            width: 124
-            height: 52
-            z: 2
-            enabled: view.showing && view.settingsOpen !== 1
-            visible: enabled
-            onClicked: view.command(8, 1)
         }
     }
 }
