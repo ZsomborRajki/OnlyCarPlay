@@ -447,6 +447,7 @@ static int take_input_buf(int gen, int first, omx_buf **buf)
     }
     if (in_got != in_put) {
       if (first && head_superseded_locked()) {
+        q_out++;
         sys_lock_leave(&dec_lock);
         diag_superseded_dec_queue(1);
         return FEED_SUPERSEDED;
@@ -658,6 +659,7 @@ static DWORD decoder_thread(void *unused)
           bad = 0;
           pending = 1;
         }
+        if (fed == FEED_SUPERSEDED) continue;
       }
       sys_lock_enter(&dec_lock);
       if (seen_gen == gen_asked) {

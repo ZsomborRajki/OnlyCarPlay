@@ -620,7 +620,7 @@ def omx_state(d, new):
 
 
 profile = None
-if STORY.startswith("allocation"):
+if STORY.startswith("allocation") or STORY == "backlog_boundary":
     from allocation_profile import AllocationProfile
     profile = AllocationProfile()
 
@@ -2087,6 +2087,8 @@ def decode(d_):
                 row_y = bytes((16, 235)) * (p[14] // 2)
                 row_uv = bytes((128,)) * p[14]
             band = 160 if p[13] >= 176 else 0
+            if STORY in ("frame_delay", "frame_delay8") and p[13] >= 856:
+                band = 338
             for r_i in range(16):
                 uc.mem_write(out_va + (band + r_i) * p[14], row_y)
             for r_i in range(max(0, band // 2 - 1), min(p[15] // 2, (band + 16) // 2 + 1)):
@@ -5282,7 +5284,9 @@ def backlog_boundary():
 
     idr = b"\x25\xb8" + b"k" * 100
     delta = b"\x21\x80" + b"p" * 100
-    for config in (False, True):
+    workers = []
+    Decoder.submit = lambda _: workers.append(current) or 0
+    for config, race in ((False, False), (True, False), (False, True)):
         Decoder.ready = NEVER
         for _ in Decoder.buffers[0]:
             send(delta)
@@ -5294,6 +5298,20 @@ def backlog_boundary():
         advance(50)
         Decoder.ready = now
         start = len(Decoder.given) + len(Decoder.inputs)
+        if race:
+            worker = workers[-1]
+            Decoder.preempt = worker
+            advance(50)
+            assert Decoder.preempt is None and worker.wake == NEVER
+            profile.fail_local = "queue"
+            send(idr + b"z" * 70000)
+            advance(50)
+            assert not profile.fail_local
+            worker.wake = now
+            advance(150)
+            check("the successor IDR survives a newer IDR allocation failure during delta retirement",
+                  Decoder.given[start:] == [key])
+            continue
         advance(150)
         check("a waiting delta preserves configuration" if config else "a waiting delta gives way to a bare IDR",
               Decoder.given[start:] == ([head, key] if config else [key]))
