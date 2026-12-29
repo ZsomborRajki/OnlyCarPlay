@@ -94,8 +94,8 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
 void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
 int decoder_room(void);
-int decoder_frame_since(u32 since);
 void decoder_set_cover_ts(u32 ts);
+int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
 const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
@@ -104,6 +104,7 @@ void decoder_release_mirror(void);
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
+void gl_view_invalidate(void);
 void gl_view_draw(void);
 extern volatile int gl_view_state;
 

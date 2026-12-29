@@ -148,22 +148,74 @@ static int rb_se(bit_reader *r)
   return (v & 1u) ? (int)((v + 1u) / 2u) : -(int)(v / 2u);
 }
 
-int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
+static void rb_init(bit_reader *r, const u8 *nal, u32 len)
 {
-  bit_reader r;
-  u32 zeros = 0, out_n = 0, chroma = 1;
-  memset(out, 0, sizeof *out);
-  memset(&r, 0, sizeof r);
-  if (len < 5 || (nal[0] & 31) != 7) return 0;
-  for (u32 i = 1; i < len && out_n < sizeof r.data; i++) {
+  u32 zeros = 0, out_n = 0;
+  r->pos = r->over = 0;
+  for (u32 i = 1; i < len && out_n < sizeof r->data; i++) {
     if (zeros >= 2 && nal[i] == 3) {
       zeros = 0;
       continue;
     }
     zeros = nal[i] ? 0 : zeros + 1;
-    r.data[out_n++] = nal[i];
+    r->data[out_n++] = nal[i];
   }
-  r.bits = out_n * 8u;
+  r->bits = out_n * 8u;
+}
+
+typedef struct { u32 sps, pps; int idr; } recovery_ids;
+
+static int check_recovery_ids(recovery_ids *ids, const u8 *buf, u32 len)
+{
+  for (u32 at = 0; at < len; ) {
+    if (len - at >= 4 && !buf[at] && !buf[at + 1] && !buf[at + 2]) at++;
+    if (len - at < 4 || buf[at] || buf[at + 1] || buf[at + 2] != 1) return 0;
+    u32 start = at + 3;
+    at = start;
+    while (at + 3 <= len && (buf[at] || buf[at + 1] || buf[at + 2] != 1)) at++;
+    if (at + 3 > len) at = len;
+    u32 end = at;
+    while (end > start && !buf[end - 1]) end--;
+    if (end == start || (buf[start] & 0x80)) return 0;
+    int type = buf[start] & 31;
+    if (type >= 1 && type <= 4) return 0;
+    if (type != 7 && type != 8 && type != 5) continue;
+    bit_reader r;
+    rb_init(&r, buf + start, end - start);
+    if (type == 7) {
+      if (ids->sps != 32) return 0;
+      rb_bits(&r, 24);
+      ids->sps = rb_ue(&r);
+      if (ids->sps >= 32) return 0;
+    } else if (type == 8) {
+      if (ids->pps != 256 || ids->sps == 32) return 0;
+      ids->pps = rb_ue(&r);
+      if (ids->pps >= 256 || rb_ue(&r) != ids->sps) return 0;
+    } else {
+      rb_ue(&r);
+      u32 slice = rb_ue(&r);
+      if ((slice != 2 && slice != 7) || ids->pps == 256 || rb_ue(&r) != ids->pps) return 0;
+      ids->idr = 1;
+    }
+    if (r.over) return 0;
+  }
+  return 1;
+}
+
+int h264_can_restart(const u8 *cfg, u32 cfg_len, const u8 *frame, u32 len)
+{
+  recovery_ids ids = {32, 256, 0};
+  return check_recovery_ids(&ids, cfg, cfg_len) && !ids.idr &&
+         check_recovery_ids(&ids, frame, len) && ids.idr;
+}
+
+int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
+{
+  bit_reader r;
+  u32 chroma = 1;
+  memset(out, 0, sizeof *out);
+  if (len < 5 || (nal[0] & 31) != 7) return 0;
+  rb_init(&r, nal, len);
   int profile = (int)rb_bits(&r, 8);
   rb_bits(&r, 16);
   rb_ue(&r);
