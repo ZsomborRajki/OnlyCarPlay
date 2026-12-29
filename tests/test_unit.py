@@ -22,6 +22,11 @@ STORIES = [
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
+    "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
+    "pendingresetinput", "pendingresetread", "pendingresetinputunplug", "pendingresetgap",
+    "pendingreset", "pendingresetunplug", "steadyreleased", "steadychanged", "steadystream",
+    "pendingoverlap", "pendingexhausted", "steadyprevious",
+    "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -50,6 +55,10 @@ STORIES = [
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
+    "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
+    "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
+    "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
+    "guardlimit", "guardoverlimit", "guardtail", "guardtailwrap", "guardbadannex", "guardbadshort",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "glhome", "glcamera",
@@ -259,6 +268,7 @@ class Cluster:
 
 
 class Decoder:
+    submitted_at = []
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
     use, open_ = "", 0
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
@@ -391,6 +401,8 @@ def on_call(_uc, at, _size, _):
         raise AssertionError("unexpected process control")
     elif n == "WaitForSingleObject":
         e, ms = arg(0), arg(1)
+        if STORY == "pendingqueue" and files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.stream and Car.says == [3]:
+            Car.put(0xD0390, 3)
         if files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.locked:
             def ours():
                 held.append(files[e])
@@ -632,6 +644,8 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
+            Car.put(0xD03AC, Car.INPUT + 0x400)
         if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
             assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
             Car.touch_reads.append(a)
@@ -724,6 +738,8 @@ def on_call(_uc, at, _size, _):
         if not r:
             dec.free_out.append(b)
     elif n == "omx.empty":
+        if STORY == "guardspslimit":
+            dec.submitted_at.append(now)
         b = arg(1)
         assert dec.state == 3
         dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
@@ -911,6 +927,7 @@ class Car:
     signalled, woken, locked, waits, todo, busy, slow = False, False, False, False, [], 0, 0
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
+    grant_delay = 300
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
@@ -1029,7 +1046,7 @@ class Car:
             c.mem[0xD03B9] = 0
             if not c.mem[0xD03BC] and c.get(0xD0398) == 0:
                 c.asked_phone.append(now)
-                soon_done.append((now + 300, lambda: c.event(c.phone_takes)))
+                soon_done.append((now + c.grant_delay, lambda: c.event(c.phone_takes)))
         if v != 3 or not c.mem[0xD03ED]:
             c.mem[0xD03BC] = 0
 
@@ -1089,7 +1106,40 @@ class Car:
                                 c.sent.append(b"\0\0\0\1" + pad_u)
                                 c.sent_at.append(now)
                 before_put = u32(c.DATA + 4)
-                wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))
+                if key and STORY in ("guardaud", "guardstock", "guardzero", "guardoversize", "guardedge"):
+                    units.insert(0, b"\x09\xf0")
+                if key and STORY in ("guardnulshort", "guardnulsparse"):
+                    units.insert(0, b"\x09\xf0")
+                    units[-1] = units[-1][:190 if STORY == "guardnulshort" else 300]
+                    units.append(b"\0")
+                if key and STORY in ("guardlimit", "guardoverlimit", "guardspslimit", "guardbadlimit"):
+                    if STORY in ("guardlimit", "guardoverlimit"):
+                        units.insert(0, b"\x09\xf0")
+                    units.extend([b"\x0c\x80"] * (8 if STORY == "guardlimit" else 9))
+                    if STORY == "guardbadlimit":
+                        units[-2] = b"\0"
+                if key and STORY in ("guardzero", "guardoversize", "guardedge"):
+                    filler = 252 - sum(4 + len(u) for u in units[:-1]) - 4
+                    units.insert(-1, b"\x0c" + b"\xff" * (filler - 2) + b"\x80")
+                if key and STORY in ("guard362", "guard363", "guard364", "guard368", "guardtail", "guardtailwrap"):
+                    tail = b"\0\0\0\1\x0a" if STORY in ("guardtail", "guardtailwrap") else b""
+                    size = 363 if tail else int(STORY[-3:])
+                    units[0] = b"\x67" + units[0][1:]
+                    units[-1] = units[-1][:size - 9 - sum(map(len, units[:-1]))]
+                    payload = b"".join(b"\0\0\1" + u for u in units) + tail
+                elif STORY in ("guardannex", "guardbadannex", "guardbadshort"):
+                    if key and STORY != "guardannex":
+                        size = 190 if STORY == "guardbadshort" else 300
+                        units[-1] = b"\xa5" + units[-1][1:size]
+                    payload = b"".join(b"\0\0\0\1" + u for u in units)
+                else:
+                    payload = b"".join(struct.pack(">I", len(u)) + u for u in units)
+                if key and STORY in ("guardzero", "guardoversize"):
+                    size = 0 if STORY == "guardzero" else len(payload) - 256 + 1
+                    payload = payload[:252] + struct.pack(">I", size) + payload[256:]
+                if key and STORY == "guardshort":
+                    payload = struct.pack(">I", len(units[0]) + 1) + units[0]
+                wait = c.write(struct.pack("<Q", 0), payload)
                 if not wait:
                     if key and Decoder.delay and u32(c.DATA + 4) < before_put:
                         c.wrapped_key = True
@@ -2188,9 +2238,251 @@ def cancelrace():
     w32(Car.QUEUE + 16, 0)
     Car.locked = False
     advance(1500)
+    check("cancel before acknowledgement leaves no phone request", not Car.says and not Car.asked_phone and not Car.stream)
     check("cancel during take() exits cleanly with no error", now_is("car", "live", "requested") == (2, 0, 0)
           and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
     live()
+
+
+def pendingoverlap():
+    Car.grant_delay = 12900
+    connected()
+    check("the first request is pending", until(lambda: len(Car.asked_phone) == 1, 2000))
+    Car.grant_delay = 1000
+    check("a second start was acknowledged before the first grant",
+          until(lambda: len(Car.asked_phone) == 2, 14500) and not Car.stream)
+    press(2, 0)
+    advance(700)
+    check("one grant cannot resolve two requests", Car.stream and Car.says == [3, 6, 3], Car.says)
+    advance(1500)
+    check("both callbacks preceded the stop and recovery remains uncertain",
+          not Car.stream and not Car.asked_menu and Car.says == [3, 6, 3, 6] and Car.get(Car.SCREEN + 0x1C) == 0
+          and now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
+
+
+def pendingexhausted():
+    Car.phone_sends = False
+    connected()
+    check("two attempts went unanswered", until(lambda: len(Car.asked_phone) == 2, 20000))
+    Car.grant_delay = 13500
+    check("the last attempt is pending", until(lambda: len(Car.asked_phone) == 3, 14000))
+    Car.phone_sends = True
+    check("the page reports no picture after three attempts",
+          until(lambda: props["live"] == -3, 13300) and Car.says == [3, 6] * 3 and not Car.stream)
+    host_quit()
+    advance(1600)
+    check("exit cannot report success with an unresolved grant", exit_state.get("rc") == 1, exit_state)
+
+
+def pendingreset():
+    Car.grant_delay = 4500
+    connected()
+    check("Home interrupts an acknowledged start", until(lambda: Car.asked_phone, 2000) and not Car.stream)
+    place(3)
+    advance(2000)
+    check("bounded cleanup exposes Restart before the grant",
+          now_is("live", "canRestart", "stopping") == (-6, 1, 0) and Car.says == [3, 6] and not Car.stream, props)
+    press(6, 1)
+    advance(400)
+    check("Restart clears the warning while still in tile", now_is("live", "requested", "layoutState") == (0, 0, 3), props)
+    unplug = STORY == "pendingresetunplug"
+    if unplug:
+        Car.unplug()
+        check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
+    host_quit()
+    advance(400)
+    check("only a confirmed disconnect clears the unanswered start on exit",
+          exit_state.get("rc") == (0 if unplug else 1) and not Car.stream, exit_state)
+    advance(2200)
+    check("the delayed grant still runs for a connected phone", Car.stream == (not unplug) and Car.says == [3, 6])
+
+
+pendingresetunplug = pendingreset
+
+
+def pendingresetinput():
+    gap = STORY == "pendingresetgap"
+    Car.grant_delay = 15500 if gap else 4500
+    connected()
+    check("the start is outstanding", until(lambda: Car.asked_phone, 2000) and not Car.stream)
+    if gap:
+        check("Home falls between attempts", until(lambda: Car.says == [3, 6], 13000))
+    place(3)
+    before = len(Car.written)
+    if STORY == "pendingresetread":
+        Car.blocked_read, Car.failed_reads = 0xC2ADC, 1
+    elif not gap:
+        Car.put(0xD03AC, Car.INPUT + 0x100)
+    advance(1800)
+    check("the unreconciled grant permits Restart",
+          now_is("live", "canRestart", "stopping") == (-6, 1, 0) and not Car.stream, props)
+    press(6, 1)
+    advance(400)
+    check("Restart clears the warning without a second request",
+          now_is("live", "requested", "layoutState") == (0, 0, 3) and len(Car.asked_phone) == 1, props)
+    unplug = STORY == "pendingresetinputunplug"
+    if unplug:
+        Car.unplug()
+        check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
+    host_quit()
+    advance(400)
+    check("Restart cannot certify an unverified start without a disconnect",
+          exit_state.get("rc") == (0 if unplug else 1) and not Car.stream, exit_state)
+    advance(2200)
+    check("the delayed callback runs only while connected", Car.stream == (not unplug))
+    check("no writes through an unverified claim",
+          Car.says == ([3, 6] if gap else [3]) and not any(
+              a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:]), Car.says)
+
+
+pendingresetread = pendingresetinputunplug = pendingresetgap = pendingresetinput
+
+
+def steadyreleased():
+    connected()
+    Car.put(0xC2ADC, 3)
+    check("the app started playback on status 3", until(lambda: props["live"] == 2, 6000) and Car.stream)
+    advance(300)
+    Car.car_takes(0)
+    if STORY == "steadychanged":
+        Car.put(0xD0390, 3)
+    elif STORY == "steadystream":
+        Car.mem[0xD03ED] = 1
+    before = len(Car.written)
+    press(2, 0)
+    advance(900)
+    check("the released display stays untouched", Car.says == [3] and Car.get(0xC2ADC) == 3
+          and not any(a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:]))
+    expected = (0, 2, 0) if STORY == "steadyreleased" else (-6, -1, 0)
+    check("a stopped stream and an unchanged session confirm release", now_is("live", "car", "stopping") == expected, props)
+
+
+steadychanged = steadystream = steadyreleased
+
+
+def steadyprevious():
+    connected()
+    Car.put(0xC2ADC, 3)
+    check("our request began on status 3 and reached playback",
+          until(lambda: props["live"] == 2, 6000) and len(Car.asked_phone) == 1)
+    advance(300)
+    press(2, 0)
+    advance(350)
+    check("Cancel promptly stops our established stream and restores status 3",
+          Car.says == [3, 6] and not Car.stream and Car.get(Car.SCREEN + 0x1C) == 0
+          and Car.get(0xC2ADC) == 3 and now_is("live", "stopping") == (0, 0), (props, Car.says))
+
+
+def pendingdeadline():
+    if STORY == "pendingdeadline":
+        Car.grant_delay = 12500
+    elif STORY == "pendinggap":
+        Car.phone_sends = False
+    elif STORY == "pendingecho":
+        said = Car.said
+
+        def interrupt(status):
+            said(status)
+            if status == 3 and Car.asked_phone:
+                said(0)
+
+        Car.said = interrupt
+    connected()
+    if STORY == "pendingprevious":
+        Car.put(0xC2ADC, 3)
+    check("the start is outstanding", until(lambda: Car.asked_phone, 5000) and not Car.stream)
+    if STORY == "pendingdeadline":
+        advance(11500)
+    elif STORY == "pendinggap":
+        check("the unanswered attempt has just been released", until(lambda: Car.says == [3, 6], 15000))
+    before = len(Car.written)
+    press(2, 0)
+    if STORY in ("pendingdeadline", "pendingprevious"):
+        advance(750 if STORY == "pendingdeadline" else 150)
+        check("the handoff still waits for the grant", Car.says == [3] and picture_size() == Car.OURS, props)
+        advance(1500)
+        check("the grant was stopped and the original status restored",
+              Car.says == [3, 6] and not Car.stream and not Car.asked_menu and Car.get(Car.SCREEN + 0x1C) == 0
+              and Car.get(0xC2ADC) == (3 if STORY == "pendingprevious" else 6)
+              and now_is("live", "requested", "stopping") == (0, 0, 0), (props, Car.says))
+        return
+    advance(2200)
+    check("an unresolved or replaced start cannot report a clean handoff",
+          now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
+    if STORY == "pendinggap":
+        check("cancel prevents another attempt", Car.says == [3, 6])
+        return
+    check("no stop was sent against another claim", Car.says == [3] and Car.stream, Car.says)
+    if STORY == "pendingqueue":
+        check("the session changed at queue acquisition", Car.get(0xD0390) == 3)
+        check("the abort leaves the menu status untouched",
+              Car.get(0xC2ADC) == 6 and not any(a == 0xC2ADC for a, _ in Car.written[before:]))
+    else:
+        check("no request or status writes after takeover",
+              not any(a in (0xD03B9, 0xC2ADC) for a, _ in Car.written[before:]))
+        if STORY == "pendingrace":
+            check("the input changed before release", Car.get(0xD03AC) != Car.INPUT)
+        else:
+            check("the camera keeps its display", Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2)
+
+
+pendingprevious = pendingecho = pendingrace = pendingqueue = pendinggap = pendingdeadline
+
+
+def pendingcancel():
+    if STORY == "pendingtimeout":
+        Car.phone_sends = False
+    connected()
+    advance(400)
+    check("DiPO has asked the phone but the stream has not started",
+          len(Car.asked_phone) == 1 and not Car.stream and Car.get(0xC2ADC) == 6)
+    if STORY == "pendingexit":
+        host_quit()
+    elif STORY == "pendinghome":
+        place(3)
+    else:
+        press(2, 0)
+    advance(100)
+    check("cleanup stays pending until the phone responds",
+          gui in threads if exiting else Car.says == [3] and picture_size() == Car.OURS, (props, exit_state))
+    takeover = {"pendingfactory": 3, "pendingcamera": 0, "pendingcall": 1}.get(STORY)
+    if takeover is not None:
+        Car.said(takeover)
+    elif STORY == "pendinginput":
+        Car.put(0xD03AC, Car.INPUT + 0x100)
+    advance(2000)
+    if STORY == "pendingfactory":
+        check("the factory page keeps its claim", Car.says == [3] and Car.get(0xC2ADC) == 3
+              and Car.stream and props["live"] == 0, (props, Car.says))
+        return
+    if STORY == "pendingtimeout":
+        check("a missing grant releases the screen and reports uncertain recovery",
+              Car.says == [3, 6] and Car.get(Car.SCREEN + 0x1C) == 0
+              and now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
+        return
+    if STORY in ("pendingcamera", "pendingcall", "pendinginput"):
+        check("cleanup cannot release a changed claim", Car.says == [3] and props["live"] == -6
+              and Car.get(0xC2ADC) == (6 if takeover is None else takeover), (props, Car.says))
+        return
+    check("the late start is stopped before handing back the display",
+          Car.says == [3, 6] and not Car.asked_menu and not Car.stream and Car.player == "none"
+          and Car.get(Car.SCREEN + 0x1C) == 0 and picture_size() == Car.UNIT and told() == Car.UNIT[:4],
+          (Car.says, Car.asked_menu, Car.player, props))
+    if exiting:
+        check("exit waits for a verified stop", exit_state.get("rc") == 0 and not exit_state["stream"]
+              and exit_state["owner"] == 0, exit_state)
+        return
+    check("cleanup finished cleanly", now_is("live", "requested", "stopping") == (0, 0, 0), props)
+    if STORY == "pendinghome":
+        place(4)
+    live()
+    press(2, 0)
+    advance(350)
+    check("established playback stops promptly", not Car.stream and Car.player == "none"
+          and now_is("live", "requested", "stopping") == (0, 0, 0), props)
+
+
+pendinghome = pendingexit = pendingfactory = pendingcamera = pendingcall = pendinginput = pendingtimeout = pendingcancel
 
 
 def unplugthread():
@@ -3767,6 +4059,108 @@ def lateuiimport():
           now_is("car", "size", "requested") == (1, 2, 1) and
           picture_size() == Car.OURS and told() == Car.OURS[:4],
           (props, picture_size(), told()))
+
+
+def guardaud():
+    connected()
+    w32(Car.DATA + 4, Car.RING - 28, Car.RING - 28)
+    live()
+    advance(500)
+    n = len(Decoder.given)
+    check("full-height video with a wrapped SPS bypasses the native reader and reaches OMX intact",
+          Car.played == Car.lost == 0 and n > 25 and Decoder.given == Car.sent[:n],
+          (Car.played, Car.lost, n))
+
+
+guardannex = guardedge = guardlimit = guardaud
+
+
+def guardspslimit():
+    guardaud()
+    delays = sorted(t - sent for t, sent in zip(Decoder.submitted_at, Car.sent_at))
+    check("SPS-first AVCC beyond the sparse header limit reaches OMX in the producer tick",
+          len(delays) > 25 and delays[len(delays) * 95 // 100] == 0, delays)
+
+
+def guardnulshort():
+    connected()
+    check("a one-byte zero AVCC unit preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardnulsparse = guardnulshort
+
+
+def guardbadlimit():
+    connected()
+    check("a malformed visible header blocks SPS-first bypass at the sparse header limit",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+def guardoverlimit():
+    connected()
+    check("unresolved framing beyond the sparse header limit preserves native playback",
+          until(lambda: Car.played > 25, 3000), Car.played)
+
+
+def guard362():
+    connected()
+    live()
+    advance(500)
+    check("three-byte Annex B start codes retain full-height playback beside the AVCC length match",
+          Car.played == Car.lost == 0 and len(Decoder.given) > 25,
+          (Car.played, Car.lost, len(Decoder.given)))
+
+
+guard364 = guard368 = guard362
+
+
+def guardzero():
+    connected()
+    check("an invalid AVCC length ending at the snapshot boundary preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardoversize = guardzero
+
+
+def guard363():
+    connected()
+    if STORY == "guardtailwrap":
+        w32(Car.DATA + 4, Car.RING - 380, Car.RING - 380)
+    check("exact AVCC framing without an AVCC SPS preserves native playback",
+          until(lambda: Car.played > 25, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardtail = guardtailwrap = guard363
+
+
+def guardbadannex():
+    connected()
+    check("a forbidden Annex B IDR header preserves the native reader",
+          until(lambda: Car.played > 0, 3000) and not Decoder.given, (Car.played, len(Decoder.given)))
+
+
+guardbadshort = guardbadannex
+
+
+def guardstock():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(500)
+    check("the native reader still receives stock video after a leading AUD",
+          Car.played > 25 and len(Car.sent) - Car.played < 2, (Car.played, len(Car.sent)))
+
+
+def guardunknown():
+    connected()
+    Car.size = (752, 856)
+    check("unsupported geometry passes through to the native reader", until(lambda: Car.played > 0, 3000))
+
+
+def guardshort():
+    connected()
+    check("an incomplete SPS passes through to the native reader", until(lambda: Car.played > 0, 3000))
 
 
 def fastersteady():
