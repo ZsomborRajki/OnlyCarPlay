@@ -177,7 +177,6 @@ static int close_omx(void)
   if (!comp) return close_core();
   sys_lock_enter(&dec_lock);
   capture_on = 0;
-  unsorted_input = raw_output = 0;
   sys_lock_leave(&dec_lock);
   for (u32 t = GetTickCount(); ; Sleep(2)) {
     sys_lock_enter(&dec_lock);
@@ -362,12 +361,13 @@ static DWORD decoder_thread(void *unused)
         slot_newest = -1;
         q_out = q_in;
       }
+      unsorted_input = raw_output = 0;
       gen_done = seen_gen;
       sys_lock_leave(&dec_lock);
     }
     while (running && seen_gen == gen_asked) {
       u32 idx, avail;
-      int accepted = 0;
+      int accepted_unsorted = 0;
       sys_lock_enter(&dec_lock);
       avail = q_in - q_out;
       idx = q_out % QUEUE_SLOTS;
@@ -402,7 +402,7 @@ static DWORD decoder_thread(void *unused)
       } else if (opened > 0) {
         if (queue[idx].kind == 2) cfg_len = 0;
         if (feed_omx(cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts)) {
-          accepted = 1;
+          accepted_unsorted = omx_unsorted;
           cfg_len = 0;
           bad = 0;
         } else {
@@ -417,7 +417,7 @@ static DWORD decoder_thread(void *unused)
       }
       sys_lock_enter(&dec_lock);
       if (seen_gen == gen_asked) {
-        if (accepted && omx_unsorted) unsorted_input = 1;
+        if (accepted_unsorted) unsorted_input = 1;
         q_out++;
       }
       sys_lock_leave(&dec_lock);

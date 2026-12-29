@@ -50,6 +50,7 @@ STORIES = [
     "popupcopy", "popupunread",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck", "reorder_raw_output",
+    "unsorted_input_error",
     "late_unsorted_executing", "config_only", "home_during_open_retry", "short_unsorted_stream",
 ]
 
@@ -676,6 +677,7 @@ def on_call(_uc, at, _size, _):
         c = dec.comp = alloc(0x80)
         dec.cb = arg(3)
         dec.state = 1
+        dec.inputs_accepted = 0
         dec.inputs = []
         dec.free_out = []
         dec.reorder = 1
@@ -735,7 +737,10 @@ def on_call(_uc, at, _size, _):
             r = 1
         else:
             dec.free_out.append(arg(1))
+    elif n == "omx.empty" and STORY == "unsorted_input_error" and not dec.reorder and dec.inputs_accepted >= 8:
+        r = 0x80001005
     elif n == "omx.empty":
+        dec.inputs_accepted += 1
         b = arg(1)
         assert dec.state == 3
         dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
@@ -1019,7 +1024,7 @@ class Car:
         def picture():
             if not c.stream:
                 return
-            if STORY == "short_unsorted_stream" and sent[0] >= 12:
+            if STORY in ("short_unsorted_stream", "unsorted_input_error") and sent[0] >= 12:
                 return
             if STORY == "camerastill" and len(c.asked_phone) > 1 and sent[0]:
                 return
@@ -1187,7 +1192,7 @@ def decode(d_):
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
         pending.append((u32(d_.cb + 4), (d_.comp, 0, b)))
-        if d_.deaf or (STORY in ("reorder_stall_fallback", "short_unsorted_stream") and d_.reorder == 0):
+        if d_.deaf or (STORY in ("reorder_stall_fallback", "short_unsorted_stream", "unsorted_input_error") and d_.reorder == 0):
             continue
         out, p = d_.free_out.pop(0), d_.ports[1]
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
@@ -3576,6 +3581,18 @@ def short_unsorted_stream():
     check("first-picture timeout after a short burst of real inputs retries with stock OMX",
           recovered and Decoder.reorder == 1 and Decoder.freed >= 1,
           (props, Decoder.reorder, Decoder.reorder_sets, Decoder.freed, len(Decoder.given), Car.says))
+
+
+def unsorted_input_error():
+    connected()
+    check("unsorted OMX accepts eight pictures without output and closes after four rejections",
+          until(lambda: Decoder.freed == 1, 5000) and len(Decoder.given) == 8 and
+          Decoder.made == 0 and Car.says == [3],
+          (Decoder.freed, len(Decoder.given), Decoder.made, Car.says))
+    check("the first-picture timeout still selects stock ordering after internal close",
+          until(lambda: props["live"] == 2, 16000) and Decoder.reorder == 1 and
+          Decoder.reorder_sets == [0] and Car.says == [3, 6, 3],
+          (props, Decoder.reorder, Decoder.reorder_sets, Car.says))
 
 
 def reorder_off():
