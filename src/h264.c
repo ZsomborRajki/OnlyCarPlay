@@ -46,7 +46,7 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
 
 static void save_parameter(h264_config *cfg, const u8 *nal, u32 len, u32 *old);
 
-static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, h264_config *cfg, u32 *old)
+static u32 parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, h264_config *cfg, u32 *old)
 {
   u32 at = 0, from = 0;
   int open = 0, bad = 0;
@@ -66,7 +66,7 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, 
       if (!code) break;
       if (cfg && at + 3 < len) {
         int type = buf[at + 3] & 31;
-        if (type >= 1 && type <= 5) break;
+        if (type >= 1 && type <= 5) return at + 3;
       }
       open = 1;
       at += 3;
@@ -76,6 +76,7 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, 
     }
   }
   out->valid = starts && !bad;
+  return len;
 }
 
 void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
@@ -234,6 +235,46 @@ u32 h264_update_config(h264_config *cfg, const u8 *buf, u32 len, u8 *missing, u3
     }
   }
   return written;
+}
+
+u32 h264_key_headers(h264_config *cfg, const u8 *buf, u32 len, u8 *missing, u32 *insert_at)
+{
+  h264_frame headers;
+  u32 old = cfg->count;
+  u32 slice = parse_annexb(&headers, buf, len, 1, cfg, &old);
+  *insert_at = headers.config_at;
+  if (!old || slice == len || (buf[slice] & 31) != 5) return 0;
+  bit_reader r;
+  rb_init(&r, buf + slice, len - slice);
+  rb_ue(&r);
+  rb_ue(&r);
+  u32 pps = rb_ue(&r);
+  if (r.over || pps >= 256) return 0;
+  u32 sps = cfg->latest[0], pps_at = 0, pps_len = 0;
+  for (u32 i = 0; i < cfg->count; i++) {
+    u32 n = cfg->sets[i].len;
+    if (cfg->sets[i].id == pps + 32) {
+      rb_init(&r, cfg->data + pps_at + 4, n - 4);
+      rb_ue(&r);
+      sps = rb_ue(&r);
+      if (r.over || sps >= 32) return 0;
+      if (i < old) pps_len = n;
+      break;
+    }
+    pps_at += n;
+  }
+  u32 at = 0, written = 0;
+  for (u32 i = 0; i < old; i++) {
+    u32 n = cfg->sets[i].len;
+    if (cfg->sets[i].id == sps) {
+      memcpy(missing, cfg->data + at, n);
+      written = n;
+      break;
+    }
+    at += n;
+  }
+  if (pps_len) memcpy(missing + written, cfg->data + pps_at, pps_len);
+  return written + pps_len;
 }
 
 typedef struct { u32 sps, pps; int idr; } recovery_ids;

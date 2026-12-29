@@ -88,7 +88,7 @@ extern void (*volatile decoder_on_frame)(void);
 
 int decoder_prepare(void);
 void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
-void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config);
+void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
 int decoder_room(void);
 void decoder_set_cover_ts(u32 ts);
 int decoder_latest_frame(u32 *seq, u32 *ts);

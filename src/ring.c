@@ -319,7 +319,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   ring_rec_span cur_cfg[MAX_SCAN_NALS], best_cfg[MAX_SCAN_NALS], best_key = {0};
   u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
   int cur_cfg_n = 0, best_cfg_n = 0, found = 0;
-  int mixed_prefix = 0;
+  int mixed_prefix = 0, prior_n = 0, best_prior_n = 0;
   h264_sps size = active_sps;
   int have_sps = !need_sps, have_pps = active_has_pps;
   int skipped_inline_sps = 0, skipped_inline_pps = 0;
@@ -368,6 +368,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
             best_key = span;
             best_key_start = scanned_bytes;
             best_key_end = scanned_bytes + rec_bytes;
+            best_prior_n = prior_n;
             best_cfg_n = cur_cfg_n;
             for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
             found = 1;
@@ -376,7 +377,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
           int keep = 0;
           for (int i = 0; i < cur_cfg_n; i++)
             if (!cur_cfg[i].transient) cur_cfg[keep++] = cur_cfg[i];
-          cur_cfg_n = keep;
+          prior_n = cur_cfg_n = keep;
           if (info.has_sps) skipped_inline_sps = 1;
           if (info.has_pps) skipped_inline_pps = 1;
         }
@@ -393,7 +394,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     return 0;
   }
 
-  u32 cfg_len = 0;
+  u32 cfg_len = 0, prior_len = 0;
   int have_cfg_sps = 0, have_cfg_pps = 0;
   h264_sps cfg_sps, key_sps;
   memset(&cfg_sps, 0, sizeof cfg_sps);
@@ -411,6 +412,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     if (cf.has_pps) have_cfg_pps = 1;
     sys_copy(prefix + cfg_len, frame_scratch, best_cfg[i].len);
     cfg_len += best_cfg[i].len;
+    if (i < best_prior_n) prior_len = cfg_len;
   }
 
   ring_copy_out(frame_scratch, best_key.from, 0, best_key.len);
@@ -446,7 +448,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   scan_valid = 0;
   frames_in++;
   if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
-  decoder_push(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config);
+  decoder_push(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len);
   return 1;
 }
 
@@ -480,7 +482,7 @@ static void dispatch_frame(u32 len, u32 now)
   }
   if (!need_sps) {
     if (prefix_len) sys_copy(frame_scratch - prefix_len, prefix, prefix_len);
-    decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config);
+    decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);
   }
   clear_prefix();
 }

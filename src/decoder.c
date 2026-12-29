@@ -814,7 +814,7 @@ static u8 *reserve_slot_buf(u8 *buf, u32 *cap, u32 len)
   return buf;
 }
 
-static u32 trimmed_headers(u32 from, u32 end, const u8 *data, u32 len, u8 *headers, u32 *insert_at)
+static u32 trimmed_headers(u32 from, u32 end, const u8 *data, u32 len, u32 prior_len, u8 *headers, u32 *insert_at)
 {
   static h264_config trimmed;
   trimmed.count = trimmed.len = 0;
@@ -822,11 +822,12 @@ static u32 trimmed_headers(u32 from, u32 end, const u8 *data, u32 len, u8 *heade
     dec_item *item = &queue[pos % QUEUE_SLOTS];
     if (item->has_config) h264_update_config(&trimmed, item->buf, item->len, 0, insert_at, 0);
   }
+  if (prior_len) h264_update_config(&trimmed, data, prior_len, 0, insert_at, 0);
   if (!trimmed.count) return 0;
-  return h264_update_config(&trimmed, data, len, headers, insert_at, 0);
+  return h264_key_headers(&trimmed, data + prior_len, len - prior_len, headers, insert_at);
 }
 
-void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config)
+void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len)
 {
   static u8 headers[H264_CONFIG_CAP];
   u8 *buf;
@@ -835,7 +836,7 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config)
   end = q_in;
   if (running && is_idr && q_in - q_out > 1) {
     u32 keep = q_out + 1;
-    if (!has_config) {
+    if (!has_config && !prior_len) {
       dec_item *only = 0;
       for (u32 pos = keep; pos != q_in; pos++) {
         dec_item *item = &queue[pos % QUEUE_SLOTS];
@@ -866,7 +867,10 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config)
   sys_lock_leave(&dec_lock);
 
   u32 insert_at = 0;
-  u32 extra = first == end ? 0 : trimmed_headers(first, end, data, len, headers, &insert_at);
+  u32 extra = first == end && !prior_len ? 0 :
+              trimmed_headers(first, end, data, len, prior_len, headers, &insert_at);
+  data += prior_len;
+  len -= prior_len;
   buf = reserve_slot_buf(buf, &cap, len + extra);
   if (buf) {
     if (extra) {

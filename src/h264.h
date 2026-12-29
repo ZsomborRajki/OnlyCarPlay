@@ -31,6 +31,7 @@ typedef struct {
 
 int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len);
 void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len);
+u32 h264_key_headers(h264_config *cfg, const u8 *buf, u32 len, u8 *missing, u32 *insert_at);
 u32 h264_update_config(h264_config *cfg, const u8 *buf, u32 len, u8 *missing, u32 *insert_at, int latest);
 typedef void (*h264_copy_fn)(u8 *dst, u32 from, u32 offset, u32 len);
 int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy);

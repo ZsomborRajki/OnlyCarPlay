@@ -52,7 +52,7 @@ STORIES = [
     "clustercamerastart",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
-    "backlog_splitcfg_short",
+    "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterscale", "clusterscalestock",
@@ -3826,6 +3826,63 @@ def backlog_splitcfg_multi_idr():
           fed_b and not fed_a and props["pictureHeight"] == 480 and
           drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
           (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_recovery_trim():
+    connected()
+    live()
+    advance(120)
+    write = Car.write
+    Car.write = lambda *_: 20
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    pps1 = pps_one(pps)
+    updated = pps + b"\x80"
+    scanning = STORY == "backlog_recovery_scan"
+
+    def send(*units):
+        assert not write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+
+    def reject_once(_):
+        Decoder.refill = None
+        return 0x80001005
+
+    for i, (discarded, inline, required, slice_header) in enumerate((
+        ((pps1,), (sps, pps), pps, b"\x25\xb8"),
+        ((updated, pps1), (sps,), updated, b"\x25\xb8"),
+        ((pps1, pps), (sps,), pps1, b"\x25\xb4"),
+        ((sps, pps1), (pps,), pps, b"\x25\xb8"),
+    )):
+        Decoder.refill = reject_once
+        send(b"\x21\x80" + b"\x77" * 600)
+        advance(100)
+        check("one rejected output leaves five before saturation", Decoder.freed == i and len(Decoder.free_out) == 5)
+        Decoder.delay = 5000
+        Decoder.ready = now + 5000
+        for n in range(30 if scanning else 12):
+            send(b"\x21\x80" + bytes([n + 1]) * 600)
+        advance(70)
+        delta = b"\x21\x40" + b"\x61" * 600
+        if scanning:
+            for unit in discarded:
+                send(unit)
+            send(delta)
+        else:
+            send(*discarded, delta)
+        target = slice_header + bytes([250 - i]) * 600
+        send(*inline, target)
+        advance(60)
+        Decoder.delay = 0
+        Decoder.ready = now
+        advance(450)
+        observed = [d for d in Decoder.given if d.endswith(start + target)]
+        check("only the referenced SPS and PPS reach the restarted component",
+              observed == [start + sps + start + required + start + target] and
+              Decoder.freed == i + 1 and len(Decoder.free_out) == 6 and Car.lost == 0,
+              (i, [d[:50] for d in observed], Decoder.freed, len(Decoder.free_out)))
+
+
+backlog_recovery_scan = backlog_recovery_trim
 
 
 def backlog_configured_idrs():
