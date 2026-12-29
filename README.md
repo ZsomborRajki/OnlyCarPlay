@@ -135,6 +135,8 @@ The default build only reads the phone’s ownership word. After connection it w
 
 For emulator testing, run `IPLAYVIEW_CONNECT_MARKER=1 build/tools/bin/python build.py` and rerun `build/tools/bin/python tests/test_unit.py`. The suite selects the connection tests for the active build. This experimental mode writes a temporary marker to distinguish repeated values. A simultaneous phone update can be lost because the two processes do not share a lock for this word. Run the normal build again to restore the default.
 
+The 12.3-inch driver display keeps NEON conversion. The [GPU feasibility report](docs/cluster-gpu.md) explains why the emulator prototype was rejected and how to reproduce the comparison.
+
 ## License
 
 `iPlayView` application source is licensed under GNU GPL v2 ([LICENSE](LICENSE)). See [NOTICE.txt](NOTICE.txt), [ihu/LICENSE.md](ihu/LICENSE.md), and [ihu/openihu/LICENSE](ihu/openihu/LICENSE) for third-party tooling licenses.
