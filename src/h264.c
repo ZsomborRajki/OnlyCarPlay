@@ -42,7 +42,7 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
   return 1;
 }
 
-void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
+static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete)
 {
   u32 at = 0, from = 0;
   int open = 0, bad = 0;
@@ -51,6 +51,7 @@ void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
   for (;;) {
     int code = at + 3 <= len && !buf[at] && !buf[at + 1] && buf[at + 2] == 1;
     if (code || at >= len) {
+      if (!code && !complete) break;
       if (open && !collect_nal(out, buf, from, at < len ? at : len)) bad = 1;
       if (!code) break;
       open = 1;
@@ -61,6 +62,34 @@ void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
     }
   }
   out->valid = starts && !bad;
+}
+
+void h264_parse_annexb(h264_frame *out, const u8 *buf, u32 len)
+{
+  parse_annexb(out, buf, len, 1);
+}
+
+static int probe_avcc(h264_frame *f, const u8 *buf, u32 available, u32 len)
+{
+  u32 at = 0;
+  while (len - at > 4) {
+    if (at + 4 >= available) return 1;
+    u32 n = read_be32(buf + at);
+    at += 4;
+    if (!n || n > len - at || (buf[at] & 0x80)) return 0;
+    if (n <= available - at && !collect_nal(f, buf, at, at + n)) return 0;
+    at += n;
+  }
+  return at == len;
+}
+
+int h264_probe_sps(h264_sps *out, const u8 *buf, u32 available, u32 len)
+{
+  h264_frame f = {0};
+  if (available > len) return 0;
+  if (probe_avcc(&f, buf, available, len) && f.sps && h264_parse_sps(out, f.sps, f.sps_len)) return 1;
+  parse_annexb(&f, buf, available, available == len);
+  return f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
 }
 
 typedef struct {

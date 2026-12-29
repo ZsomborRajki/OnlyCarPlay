@@ -46,6 +46,7 @@ STORIES = [
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
+    "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
 ]
@@ -1014,7 +1015,15 @@ class Car:
                                 c.sent.append(b"\0\0\0\1" + pad_u)
                                 c.sent_at.append(now)
                 before_put = u32(c.DATA + 4)
-                wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))
+                if key and STORY in ("guardaud", "guardstock"):
+                    units.insert(0, b"\x09\xf0")
+                if STORY == "guardannex":
+                    payload = b"".join(b"\0\0\0\1" + u for u in units)
+                else:
+                    payload = b"".join(struct.pack(">I", len(u)) + u for u in units)
+                if key and STORY == "guardshort":
+                    payload = struct.pack(">I", len(units[0]) + 1) + units[0]
+                wait = c.write(struct.pack("<Q", 0), payload)
                 if not wait:
                     if key and Decoder.delay and u32(c.DATA + 4) < before_put:
                         c.wrapped_key = True
@@ -3095,6 +3104,39 @@ def lateuiimport():
           now_is("car", "size", "requested") == (1, 2, 1) and
           picture_size() == Car.OURS and told() == Car.OURS[:4],
           (props, picture_size(), told()))
+
+
+def guardaud():
+    connected()
+    w32(Car.DATA + 4, Car.RING - 28, Car.RING - 28)
+    live()
+    advance(500)
+    n = len(Decoder.given)
+    check("full-height video with a wrapped SPS bypasses the native reader and reaches OMX intact",
+          Car.played == Car.lost == 0 and n > 25 and Decoder.given == Car.sent[:n],
+          (Car.played, Car.lost, n))
+
+
+guardannex = guardaud
+
+
+def guardstock():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(500)
+    check("the native reader still receives stock video after a leading AUD",
+          Car.played > 25 and len(Car.sent) - Car.played < 2, (Car.played, len(Car.sent)))
+
+
+def guardunknown():
+    connected()
+    Car.size = (752, 856)
+    check("unsupported geometry passes through to the native reader", until(lambda: Car.played > 0, 3000))
+
+
+def guardshort():
+    connected()
+    check("an incomplete SPS passes through to the native reader", until(lambda: Car.played > 0, 3000))
 
 
 def fastersteady():
