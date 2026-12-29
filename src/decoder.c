@@ -1,4 +1,5 @@
 #include "app.h"
+#include "h264.h"
 
 enum {
   OMX_LOADED = 1,
@@ -379,7 +380,8 @@ static DWORD decoder_thread(void *unused)
       int inline_mask = queue[idx].cfg_mask;
       if (can_recover && queue[idx].kind == 2 &&
           (inline_mask == full_cfg || (!inline_mask && saved_mask == full_cfg) ||
-           (inline_mask == DECODER_CFG_PPS && cfg_len && saved_mask == DECODER_CFG_SPS))) {
+           (inline_mask == DECODER_CFG_PPS && cfg_len && saved_mask == DECODER_CFG_SPS)) &&
+          h264_can_restart(cfg, inline_mask == full_cfg ? 0 : cfg_saved, queue[idx].buf, queue[idx].len)) {
         if (!close_omx()) goto fail;
         if (seen_gen != gen_asked) break;
         if (!inline_mask) cfg_len = cfg_saved;

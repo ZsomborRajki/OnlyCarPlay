@@ -183,7 +183,7 @@ check("stock picture keeps black letterbox and reconnect hint",
 tap("reconnect")
 did("reconnect text does not forward touch")
 tap("touch")
-did("touch inside stock picture sends single press", (3, 1))
+did("touch inside stock picture sends single press", (3, (375 << 16) | 240))
 
 tell(size=2, pictureHeight=856)
 look("live")
@@ -192,7 +192,7 @@ check("full picture uses transparent box with no overlays",
 check("touch covers full 748x856 picture",
       part("touch").property("enabled") and part("touch").width() == 748 and part("touch").height() == 856)
 tap("touch")
-did("touch inside full picture sends single press", (3, 1))
+did("touch inside full picture sends single press", (3, (375 << 16) | 428))
 tap("settingsButton")
 did("top-center overlay pill opens settings without forwarding CarPlay touch", (8, 1))
 tell(settingsOpen=1)

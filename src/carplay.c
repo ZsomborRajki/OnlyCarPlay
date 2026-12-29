@@ -40,7 +40,7 @@ void carplay_set_overlay(int open)
   __atomic_store_n(&carplay_overlay, next, __ATOMIC_RELEASE);
   if (!next) decoder_request_frame();
 }
-void carplay_touch_press(void) { touch_on_press(); }
+void carplay_touch_press(u32 point) { touch_on_press(point); }
 
 static int acquire_try_marker(void)
 {
@@ -97,7 +97,7 @@ static void end_session(int reason)
   carplay_live = CARPLAY_LIVE_IDLE;
   decoder_stop();
   int restored = dipo_restore_touch_rects();
-  int released = dipo_release_display();
+  int released = dipo_release_display(reason == CARPLAY_LIVE_NO_PICTURE ? DIPO_EXHAUSTED : DIPO_HANDOFF);
   if (!restored || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
   else carplay_live = reason;
   carplay_w = 0;
@@ -435,6 +435,7 @@ static DWORD carplay_worker(void *unused)
       if (!sync_touch_and_size(now, &looked)) continue;
     }
     if (fresh && carplay_w && !ring_needs_sps()) {
+      dipo_confirm_start();
       resuming = 0;
       decoded = seq;
       decoded_at = now;
@@ -469,10 +470,10 @@ static DWORD carplay_worker(void *unused)
     }
     int retry_stream = ring_was_lost() ||
                        (decoded_at != since && !dipo_st.stream && dipo_st.owner == OWNER_PHONE) ||
-                       (decoded_at == since && now - since > 12000) ||
+                       (decoded_at == since && now - since > PHONE_START_MS) ||
                        (ring_frames_in() - given > 20 && now - decoded_at > 3000);
     if (retry_stream) {
-      if (!dipo_release_display()) {
+      if (!dipo_release_display(DIPO_RETRY)) {
         live_open = 0;
         end_session(CARPLAY_LIVE_RESTORE_FAILED);
         continue;
@@ -542,5 +543,5 @@ int carplay_shutdown(void)
     ring_wake();
     for (u32 t = GetTickCount(); ending != 2 && GetTickCount() - t < 24000; ) Sleep(20);
   }
-  return ending == 2 && carplay_live != CARPLAY_LIVE_RESTORE_FAILED && decoder_stopped() == 1;
+  return ending == 2 && !dipo_start_unanswered() && carplay_live != CARPLAY_LIVE_RESTORE_FAILED && decoder_stopped() == 1;
 }
