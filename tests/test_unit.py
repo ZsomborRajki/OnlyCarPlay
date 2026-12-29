@@ -69,12 +69,12 @@ STORIES = [
     "clustercadence",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
-    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
+    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "clusterpersist1", "clusterpersist2",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
-    "clusterscale", "clusterscalestock",
+    "clustercrop", "clustercropstock",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "settingsframes",
@@ -307,7 +307,7 @@ class Cluster:
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     restore_failures = 0
-    patterned = STORY in ("clusterscale", "clusterscalestock", "clusterstaged", "clustermixed")
+    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed")
     allocations, row_copies = {}, Counter()
     nocache = set()
     pause_flip = False
@@ -701,7 +701,7 @@ def on_call(_uc, at, _size, _):
         allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll")
         assert dll.lower() in allowed_dlls, dll
         if dll.lower() in ("graphicslib.dll", "appsettinglib.dll"):
-            assert STORY != "clusterpersist", dll + " loaded when driver display is disabled by config"
+            assert STORY not in ("clusterpersist", "clusterpersist1"), dll + " loaded when driver display is disabled by config"
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"):
             r = handle(dll)
     elif n == "GetProcAddressW":
@@ -1500,11 +1500,29 @@ def decode(d_):
             continue
         out, p = d_.free_out.pop(0), d_.ports[1]
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
-        for i in range(0, p[14] * p[13], p[14] * 100):
-            uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
-        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and d in Car.sent:
-            uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
-        uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
+        if STORY == "cluster" and p[12] >= 748 and p[13] >= 856:
+            y_base = u32(out + 8)
+            uv_base = y_base + p[14] * p[15]
+            uc.mem_write(y_base, b"\x10" * (p[14] * p[13]))
+            uc.mem_write(uv_base, b"\x80" * (p[14] * (p[13] // 2)))
+            for rx, ry, val in ((54, 338, 235), (53, 338, 120), (54, 337, 120),
+                                (154, 538, 80), (693, 817, 160), (694, 817, 235), (693, 818, 235)):
+                uc.mem_write(y_base + ry * p[14] + rx, bytes([val]))
+        elif STORY == "small":
+            stride = p[14]
+            y_base = u32(out + 8)
+            uv_base = y_base + stride * p[15]
+            top = 0 if p[13] == 480 else 338
+            for x, y, uv in ((54, top, (112, 152)), (692, top + 478, (152, 112))):
+                uc.mem_write(y_base + y * stride + x, bytes([80, 100]))
+                uc.mem_write(y_base + (y + 1) * stride + x, bytes([120, 140]))
+                uc.mem_write(uv_base + (y // 2) * stride + x, bytes(uv if top == 0 else uv[::-1]))
+        else:
+            for i in range(0, p[14] * p[13], p[14] * 100):
+                uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
+            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey") and d in Car.sent:
+                uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
+            uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         if Cluster.patterned:
             pitch, rows = p[14:16]
             padding = bytes(pitch - 748)
@@ -1512,7 +1530,6 @@ def decode(d_):
             chroma = b"".join(row + padding for row in Cluster.chroma)
             repeats = rows // len(Cluster.luma)
             uc.mem_write(u32(out + 8), luma * repeats + chroma * repeats)
-            d_.deaf = True
         if STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx"):
             pixels = p[14] * p[15]
             uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
@@ -1815,6 +1832,19 @@ def edge(w, h):
           Car.normalized == [((w - 1) / w, (h - 1) / h)] * 2, Car.normalized)
 
 
+def check_cluster_crop(height):
+    check(f"driver display mirrors the 748x{height} frame",
+          props.get("cluster") == 2 and Cluster.regs[0x1B6] in Cluster.buffers, props)
+    buf = Cluster.buffers[Cluster.regs[0x1B6]]
+    warm = (0xFF713D2A, 0xFF885542, 0xFF9F6C59, 0xFFB78370)
+    cool = (0xFF314E7B, 0xFF486592, 0xFF607DA9, 0xFF7794C1)
+    first, last = (warm, cool) if height == 480 else (cool, warm)
+    for x, y, expected in ((0, 0, first), (638, 478, last)):
+        pixels = tuple(u32(buf + ((y + dy) * 640 + x + dx) * 4) for dy in range(2) for dx in range(2))
+        check(f"748x{height} 1:1 crop preserves 2x2 chroma at ({x}, {y})",
+              pixels == expected, [hex(pixel) for pixel in pixels])
+
+
 def small():
     connected(first_size=False)
     check("an iPhone that was there before keeps its size, touches with it, and that is said", now_is("car", "size") == (2, 1) and picture_size() == Car.UNIT and told() == Car.OURS[:4], (props, told()))
@@ -1826,12 +1856,14 @@ def small():
     check("touches count from the small picture's corner", Car.touches == [(1, 0, 0), (0, 747, 479)], Car.touches)
     check("the unit's player gets every picture of its own size", len(Car.sent) - Car.played < 2 and Car.player in ("waits", "reads"), (Car.played, len(Car.sent)))
     edge(748, 480)
+    check_cluster_crop(480)
     Car.unplug()
     advance(1500)
     check("the iPhone is pulled out: now the size is set", now_is("car", "size", "live") == (1, 2, 0) and picture_size() == Car.OURS and Decoder.freed == 1 and Car.says == [3], (props, Car.says))
     Car.connect()
     check("and comes back with the full size, shown at once", until(lambda: props["pictureHeight"] == 856, 6000) and drawn["at"] == place_of(10, 56, 748, 856), props)
     edge(748, 856)
+    check_cluster_crop(856)
 
 
 def menu():
@@ -3973,14 +4005,17 @@ def cluster():
           os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
           (props.get("cluster"), len(Cluster.writes), hex(Cluster.regs[0x1B6])))
     buf = Cluster.buffers[Cluster.regs[0x1B6]]
-    sample = struct.unpack_from("<4I", uc.mem_read(buf, 16), 0)
-    check("NEON converter produced opaque BGRA pixels", all((px >> 24) == 0xFF for px in sample) and any(px != 0xFF000000 for px in sample), [hex(x) for x in sample])
-    for mode in (1, 2, 3, 0):
-        press(5, mode)
-        advance(220)
-        check("driver display framing mode %d renders cleanly and persists" % mode,
-              props.get("clusterMode") == mode and props.get("cluster") == 2 and
-              saved_config() == bytes([1, mode, 32]), props)
+    px = lambda x, y: struct.unpack_from("<I", uc.mem_read(buf + (y * 640 + x) * 4, 4), 0)[0]
+    corners = (px(0, 0), px(1, 0), px(100, 200), px(638, 479), px(639, 479))
+    check("NEON converter crops 1:1 640x480 with 38 px bottom trim",
+          corners == (0xFFFFFFFF, 0xFF000000, 0xFF4B4B4B, 0xFF000000, 0xFFA8A8A8),
+          [hex(x) for x in corners])
+    press(5, 0)
+    press(7, 44)
+    advance(220)
+    check("removed framing and trim commands are ignored and not exposed",
+          "clusterMode" not in props and "clusterTrim" not in props and
+          not os.path.exists(real(HOME + "data\\cluster.cfg")) and props.get("cluster") == 2, props)
     Car.menu(0)
     advance(600)
     check("camera restores Sensus driver display addresses and frees buffers",
@@ -3994,16 +4029,14 @@ def cluster():
     check("opting out restores Sensus driver display immediately while CarPlay keeps playing",
           props.get("cluster") == 0 and props.get("live") == 2 and
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved and
-          saved_config() == bytes([0, 0, 32]), props)
+          saved_config() == bytes([0]), props)
     place(3)
     advance(1000)
-    press(5, 2)
-    press(7, 44)
     press(4, 1)
     advance(200)
-    check("cluster toggle, framing, and trim also work on compact tile",
-          props.get("cluster") == 1 and props.get("clusterMode") == 2 and props.get("clusterTrim") == 44 and
-          saved_config() == bytes([1, 2, 44]), props)
+    check("cluster toggle also works on compact tile",
+          props.get("cluster") == 1 and
+          saved_config() == bytes([1]), props)
 
 
 def cluster8():
@@ -4017,42 +4050,29 @@ def cluster8():
     check("clearing unavailable state returns toggle to OFF", props.get("cluster") == 0, props)
 
 
-def clusterscale():
-    if STORY == "clusterscale":
-        test = Path(UNIT) / "test_lookup.exe"
-        source = Path(__file__).with_name("test_lookup.c")
-        subprocess.run([sys.executable, "-m", "ziglang", "cc", source, "-o", test], check=True)
-        subprocess.run([test], check=True)
+def clustercrop():
     Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
     Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
-    height = 480 if STORY == "clusterscalestock" else 856
+    height = 480 if STORY == "clustercropstock" else 856
     connected(first_size=height == 856)
     live((10, 244 if height == 480 else 56, 748, height))
-    check("the patterned frame reaches the mirror", until(lambda: Cluster.regs[0x1B6] in Cluster.buffers, 1500))
+    check("the patterned frame reaches the mirror", until(lambda: bool(Cluster.flips), 1500))
 
-    def pixel(x, y, width):
-        left = (748 - width) // 2
-        value = (Cluster.luma[y][left + x * width // 640] - 16) * 149 // 2
-        pair = left + 2 * ((x // 2) * width // 640)
+    def pixel(x, y):
+        value = (Cluster.luma[y][54 + x] - 16) * 149 // 2
+        pair = 54 + (x & ~1)
         u, v = (c - 128 for c in Cluster.chroma[y // 2][pair:pair + 2])
         channels = (129 * u, -25 * u - 52 * v, 102 * v)
         return bytes(max(0, min(255, (value + delta + 32) >> 6)) for delta in channels) + b"\xff"
 
-    for mode in (0, 1, 2, 3, 0):
-        width, rows = ((748, 560), (704, 528), (640, 480), (748, 620))[mode]
-        rows = min(rows, height)
-        lines = [b"".join(pixel(x, y, width) for x in range(640)) for y in range(len(Cluster.luma))]
-        press(5, mode)
-        for trim in (0, 32, 140):
-            press(7, trim)
-            advance(100)
-            top = max(0, height - rows - trim)
-            expected = b"".join(lines[(top + r * rows // 480) % len(lines)] for r in range(480))
-            buf = Cluster.buffers[Cluster.regs[0x1B6]]
-            check("mirror pixels match nearest-neighbor NV12 for mode %d trim %d" % (mode, trim),
-                  uc.mem_read(buf, len(expected)) == expected)
-            check("mirror stores stay within the mapped image",
-                  uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
+    top = max(0, height - 480 - 38)
+    lines = [b"".join(pixel(x, y) for x in range(640)) for y in range(len(Cluster.luma))]
+    expected = b"".join(lines[(top + r) % len(lines)] for r in range(480))
+    advance(420)
+    for buf in Cluster.buffers.values():
+        check("mirror pixels match the 1:1 NV12 crop", uc.mem_read(buf, len(expected)) == expected)
+        check("mirror stores stay within the mapped image",
+              uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
     direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
     flips = Counter(first for first, _ in Cluster.writes)
     check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
@@ -4069,7 +4089,7 @@ def clusterscale():
           (Cluster.row_copies, total))
 
 
-clusterscalestock = clusterstaged = clustermixed = clusterscale
+clustercropstock = clusterstaged = clustermixed = clustercrop
 
 
 def clustershortmap():
@@ -4154,9 +4174,12 @@ def clustercadence():
     Decoder.deaf = True
     advance(250)
     count = len(flips)
-    press(5, 2)
+    press(4, 0)
     advance(2)
-    check("a settings change wakes the static mirror", len(flips) == count + 1, flips)
+    check("turning off a static mirror immediately restores the car", Cluster.writes[-1] == Cluster.CARS, Cluster.writes)
+    check("the retired surfaces are released after scanout", until(lambda: not Cluster.reserved, 80))
+    press(4, 1)
+    check("reenabling a static mirror repaints the parked frame", until(lambda: len(flips) == count + 1, 150), flips)
     advance(90)
     made = Decoder.made
     Decoder.deaf = False
@@ -4369,8 +4392,8 @@ def clusterpersist():
     connected()
     live()
     advance(1500)
-    check("saved OFF preference, Tall mode, and 48 px trim are loaded and never touch DTD1:",
-          props.get("cluster") == 0 and props.get("clusterMode") == 3 and props.get("clusterTrim") == 48 and
+    check("legacy 3-byte OFF preference is loaded and never touches DTD1:",
+          props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
           not Cluster.writes and not Cluster.opened_dtd, props)
 
 
@@ -4477,6 +4500,31 @@ def framepitch():
         advance(200)
         check(f"an incomplete final chroma pair cannot be published with a {allocation} allocation",
               Decoder.deaf and Decoder.notifications == 3, Decoder.notifications)
+
+
+def clusterpersist1():
+    put(HOME + "data\\cluster.cfg", bytes([0]))
+    connected()
+    live()
+    advance(1500)
+    check("1-byte OFF preference is loaded and never touches DTD1:",
+          props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
+          not Cluster.writes and not Cluster.opened_dtd, props)
+
+
+def clusterpersist2():
+    path = HOME + "data\\cluster.cfg"
+    put(path, bytes([0, 3]))
+    connected()
+    live()
+    advance(1500)
+    check("legacy 2-byte OFF preference is loaded and never touches DTD1:",
+          props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
+          not Cluster.writes and not Cluster.opened_dtd, props)
+    press(4, 1)
+    check("enabling the driver display replaces the legacy preference with one byte",
+          until(lambda: props.get("cluster") == 2 and Cluster.flushes == 1, 1500) and Cluster.writes and
+          saved_config() == bytes([1]), props)
 
 
 def framebuffergrow():
@@ -5549,20 +5597,24 @@ def settings_modal():
     check("Settings modal pauses center GL draws and suppresses CarPlay touches while keeping cluster live",
           props.get("settingsOpen") == 1 and drawn["n"] == before_draws and not Car.fingers and
           len(Cluster.writes) > before_cluster + 3 and props.get("cluster") == 2 and
-          props.get("clusterMode") == 1 and props.get("clusterTrim") == 44 and
-          saved_config() == bytes([1, 1, 44]),
+          "clusterMode" not in props and "clusterTrim" not in props and
+          not os.path.exists(real(HOME + "data\\cluster.cfg")),
           (props, drawn["n"] - before_draws, len(Cluster.writes) - before_cluster, Car.fingers))
+    press(4, 0)
+    advance(400)
+    check("toggling driver HUD off in Settings restores Sensus cluster and saves 1-byte config",
+          props.get("cluster") == 0 and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          not Cluster.reserved and saved_config() == bytes([0]), props)
     Decoder.deaf = True
     advance(250)
     before_static = len(Cluster.writes)
-    press(7, 60)
-    advance(250)
-    check("changing trim re-renders driver display immediately even on a static parked frame",
-          len(Cluster.writes) > before_static and props.get("clusterTrim") == 60,
+    press(4, 1)
+    advance(400)
+    check("toggling driver HUD back on in Settings renders immediately even on a static parked frame",
+          props.get("cluster") == 2 and len(Cluster.writes) > before_static and
+          saved_config() == bytes([1]),
           (len(Cluster.writes) - before_static, props))
     Decoder.deaf = False
-    press(7, 44)
-    advance(250)
     press(8, 0)
     advance(500)
     check("Closing Settings resumes CarPlay instantly with no reconnect",
@@ -5581,44 +5633,36 @@ def settingssaves():
     connected()
     live()
     press(8, 1)
-    press(5, 2)
-    Decoder.deaf = True
-    advance(300)
-    before = len(Cluster.flips)
     Cluster.activity.clear()
-    press(9, 44)
-    check("preset changes both values before storage runs",
-          now_is("clusterMode", "clusterTrim") == (0, 44) and Cluster.flushes == 1, props)
+    press(4, 0)
+    check("the mirror turns off before storage runs",
+          props.get("cluster") == 0 and not Cluster.flushes, props)
     advance(250)
-    check("preset refreshes a parked frame once and saves one complete snapshot",
-          len(Cluster.flips) == before + 1 and Cluster.configs == [bytes([1, 2, 32]), bytes([1, 0, 44])]
-          and Cluster.opens == Cluster.flushes == 2
-          and Cluster.activity == ["CreateFileW", "WriteFile", "FlushFileBuffers", "DeleteFileW"],
-          (Cluster.flips, Cluster.configs, Cluster.activity))
+    check("disabling saves one complete snapshot",
+          Cluster.configs == [bytes([0])] and Cluster.opens == Cluster.flushes == 1
+          and Cluster.activity == ["CreateFileW", "WriteFile", "FlushFileBuffers", "DeleteFileW"], Cluster.activity)
     Cluster.activity.clear()
+    press(4, 0)
     press(9, 44)
-    press(5, 0)
-    press(7, 45)
     advance(250)
-    check("equivalent settings skip refresh and storage",
-          len(Cluster.flips) == before + 1 and Cluster.opens == Cluster.flushes == len(Cluster.configs) == 2,
-          (Cluster.flips, Cluster.configs))
-    check("repeating a preset performs no file operations", not Cluster.activity, Cluster.activity)
-    Decoder.deaf = False
-    for trim in range(48, 72, 4):
-        press(7, trim)
+    check("unchanged or removed settings skip storage",
+          not Cluster.activity and Cluster.opens == Cluster.flushes == len(Cluster.configs) == 1, Cluster.activity)
+    for enabled in (1, 0, 1, 0, 1):
+        press(4, enabled)
         advance(10)
     press(8, 0)
     advance(300)
-    check("rapid trim changes survive closing Settings with a single flush",
-          Cluster.opens == Cluster.flushes == len(Cluster.configs) == 3 and saved_config() == bytes([1, 0, 68]), Cluster.configs)
+    check("rapid changes survive closing Settings with a single flush",
+          Cluster.opens == Cluster.flushes == len(Cluster.configs) == 2 and saved_config() == bytes([1]), Cluster.configs)
+    press(4, 0)
+    advance(300)
     Cluster.flush_failures = 1
-    press(9, 32)
+    press(4, 1)
     host_quit()
     advance(5000)
     check_clean_exit()
     check("exit retries a failed flush without saving shutdown's disabled state",
-          Cluster.opens == Cluster.flushes == len(Cluster.configs) == 5 and saved_config() == bytes([1, 0, 32]), Cluster.configs)
+          Cluster.opens == Cluster.flushes == len(Cluster.configs) == 5 and saved_config() == bytes([1]), Cluster.configs)
 
 
 def settingsslow():
@@ -5627,10 +5671,10 @@ def settingsslow():
     check("mirror active", until(lambda: props["cluster"] == 2, 1500), props)
     press(8, 1)
     Cluster.flush_delay = 2500
-    press(9, 44)
+    press(4, 0)
     advance(200)
     check("preference flush in progress", Cluster.flushes == 1, Cluster.configs)
-    press(7, 60)
+    press(4, 1)
     Car.menu(0)
     advance(400)
     check("camera restores the display during a slow preference flush",
@@ -5646,7 +5690,7 @@ def settingsslow():
     host_quit()
     advance(5000)
     check("exit drains the latest choice after the outstanding flush",
-          exit_state.get("rc") == 0 and Cluster.configs == [bytes([1, 0, 44]), bytes([1, 0, 60])],
+          exit_state.get("rc") == 0 and Cluster.configs == [bytes([0]), bytes([1])],
           (exit_state, Cluster.configs))
 
 
@@ -5654,7 +5698,7 @@ def settingsfail():
     connected()
     live()
     Cluster.flush_failures = 100
-    press(9, 44)
+    press(4, 0)
     advance(900)
     check("storage retries are bounded", Cluster.flushes == 3, Cluster.configs)
     host_quit()
@@ -5672,7 +5716,7 @@ def settingsretryclose():
         Cluster.open_failures = 3
     else:
         Cluster.flush_failures = 3
-    press(9, 44)
+    press(4, 0)
     advance(900)
     check("the first retry budget is exhausted before close",
           Cluster.opens == 3 and not Cluster.open_failures and not Cluster.flush_failures, Cluster.opens)
@@ -5680,10 +5724,10 @@ def settingsretryclose():
     advance(600)
     check("closing Settings retries the unsaved choice while still running",
           Cluster.opens == 4 and Cluster.flushes == (1 if STORY == "settingsretryclose" else 4)
-          and saved_config() == bytes([1, 0, 44]), Cluster.opens)
+          and saved_config() == bytes([0]), Cluster.opens)
     Cluster.activity.clear()
     press(8, 1)
-    press(9, 44)
+    press(4, 0)
     press(8, 0)
     advance(600)
     check("closing unchanged Settings performs no further storage work",
@@ -5694,13 +5738,15 @@ settingsretrycloseflush = settingsretryclose
 
 
 def settingswrite():
-    previous = bytes([0, 3, 48])
+    held = STORY == "settingsshort"
+    previous = bytes([int(held)])
     put(HOME + "data\\cluster.cfg", previous)
-    put(HOME + "data\\plane.try", b"held")
+    if held:
+        put(HOME + "data\\plane.try", b"held")
     connected()
     live()
-    Cluster.write_limit = 0 if STORY == "settingswrite" else 2
-    press(9, 44)
+    Cluster.write_limit = 0
+    press(4, int(not held))
     advance(900)
     host_quit()
     advance(5000)
@@ -5709,8 +5755,12 @@ def settingswrite():
           exit_state.get("rc") == 1 and Cluster.opens == len(Cluster.configs) == Cluster.flushes == 6
           and cfg.with_suffix(".next").stat().st_size == Cluster.write_limit and cfg.read_bytes() == previous,
           (exit_state, Cluster.configs))
-    check("preference failures leave display recovery files untouched",
-          not Cluster.opened_dtd and {p.name: p.read_bytes() for p in cfg.parent.glob("plane.*")} == {"plane.try": b"held"})
+    if held:
+        check("preference failures leave display recovery files untouched",
+              not Cluster.opened_dtd and {p.name: p.read_bytes() for p in cfg.parent.glob("plane.*")} == {"plane.try": b"held"})
+    else:
+        check("the enabled mirror returns to its original surfaces after storage failure",
+              exit_state["cluster"] == Cluster.CARS and not exit_state["cluster_reserved"], exit_state)
 
 
 settingsshort = settingswrite
@@ -5718,16 +5768,16 @@ settingsshort = settingswrite
 
 def settingsrecover():
     put(HOME + "data\\cluster.cfg", b"" if STORY == "settingsrecoverempty" else bytes([1, 0]))
-    put(HOME + "data\\cluster.bak", bytes([0, 3, 48]))
+    put(HOME + "data\\cluster.bak", bytes([0]) if STORY == "settingsrecoverempty" else bytes([0, 3, 48]))
     connected()
     live()
     check("an empty or legacy-sized partial write cannot override the backup",
-          now_is("cluster", "clusterMode", "clusterTrim") == (0, 3, 48) and not Cluster.opened_dtd, props)
-    press(7, 64)
+          props["cluster"] == 0 and not Cluster.opened_dtd, props)
+    press(4, 1)
     advance(600)
     cfg = Path(real(HOME + "data\\cluster.cfg"))
     check("a successful save retires the backup without overwriting it",
-          saved_config() == cfg.read_bytes() == bytes([0, 3, 64]) and not cfg.with_suffix(".bak").exists()
+          saved_config() == cfg.read_bytes() == bytes([1]) and not cfg.with_suffix(".bak").exists()
           and Cluster.opens == len(Cluster.configs) == Cluster.flushes == 1)
 
 
@@ -5739,24 +5789,24 @@ def settingsinterrupted():
     old = HOME + "data\\" + PREFERENCE_FILES[slot]
     pending = HOME + "data\\" + PREFERENCE_FILES[(slot + 1) % 3]
     put(old, bytes([0, 3, 48]))
-    put(pending, bytes([1, 0, 32]))
+    put(pending, bytes([1]))
     connected()
     live()
     check("an interrupted full-length write does not supersede confirmed settings",
-          now_is("cluster", "clusterMode", "clusterTrim") == (0, 3, 48) and not Cluster.opened_dtd, props)
+          props["cluster"] == 0 and not Cluster.opened_dtd, props)
     press(8, 1)
     Cluster.flush_failures = 3
-    press(7, 64)
+    press(4, 1)
     advance(900)
     check("the confirmed slot survives failed flushes while the new bytes are visible",
           Cluster.opens == len(Cluster.configs) == Cluster.flushes == 3
           and Path(real(old)).read_bytes() == bytes([0, 3, 48])
-          and Path(real(pending)).read_bytes() == bytes([0, 3, 64]))
+          and Path(real(pending)).read_bytes() == bytes([1]))
     press(8, 0)
     advance(500)
     check("retry commits the new slot with one additional write and retires the old slot",
           Cluster.opens == len(Cluster.configs) == Cluster.flushes == 4
-          and saved_config() == Path(real(pending)).read_bytes() == bytes([0, 3, 64]))
+          and saved_config() == Path(real(pending)).read_bytes() == bytes([1]))
 
 
 settingsinterruptednext = settingsinterrupted
@@ -5769,7 +5819,7 @@ def settingslegacy():
     connected()
     live()
     check("only the original config can be a two-byte legacy preference",
-          now_is("cluster", "clusterMode", "clusterTrim") == (0, 0, 32) and not Cluster.opened_dtd, props)
+          props["cluster"] == 0 and not Cluster.opened_dtd, props)
 
 
 def settingspartialbackup():
@@ -5782,7 +5832,7 @@ def settingsstuck():
     connected()
     live()
     Cluster.flush_delay = 30000
-    press(9, 44)
+    press(4, 0)
     advance(200)
     host_quit()
     advance(1000)

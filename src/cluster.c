@@ -4,6 +4,7 @@ enum {
   DISP_W = 640,
   DISP_H = 480,
   DISP_BYTES = DISP_W * DISP_H * 4,
+  BOTTOM_TRIM = 38,
   REG_FIRST = 0x1B6,
   REG_SECOND = 0x1B7,
   REG_ORDER = 0x27D,
@@ -65,13 +66,12 @@ static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
 static volatile int enabled = 1;
-static u32 preferences = (1u << 16) | 32;
+static u32 preferences = 1;
 static u32 saved_preferences;
 enum { CFG_PRIMARY, CFG_NEXT, CFG_BACKUP, CFG_SLOTS };
 static int saved_slot = -1;
 static HANDLE save_event;
 static int save_started, save_pending, save_stop, save_result;
-static volatile u32 cfg_rev;
 static volatile int dev_state, held, worker_started, worker_done;
 static int buf_idx, uncovered, try_marked, own_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
@@ -110,9 +110,9 @@ static int write_config(u32 value)
 {
   wchar_t path[320];
   int target = saved_slot < 0 ? CFG_NEXT : next_slot(saved_slot);
-  u8 cfg[3] = { (u8)(value >> 16), (u8)(value >> 8), (u8)value };
+  u8 cfg = (u8)value;
   path_cfg(path, target);
-  if (!sys_write_file(path, cfg, sizeof cfg)) {
+  if (!sys_write_file(path, &cfg, sizeof cfg)) {
     if (saved_slot < 0) DeleteFileW(path);
     return 0;
   }
@@ -163,9 +163,9 @@ void cluster_settings_closed(void)
     wake_writer();
 }
 
-static void update_config(int mode, int trim)
+static void update_config(int on)
 {
-  u32 next = ((u32)enabled << 16) | ((u32)mode << 8) | (u32)trim;
+  u32 next = (u32)on;
   if (next == config_snapshot()) return;
   __atomic_store_n(&preferences, next, __ATOMIC_RELEASE);
   save_pending = 1;
@@ -180,9 +180,10 @@ static int read_config(int slot, u32 *value)
   if (!ihu_file_exists(path)) return 0;
   u8 *raw = ihu_read_file(path, &n);
   if (!raw) return 0;
-  int valid = (n == 3 || (slot == CFG_PRIMARY && n == 2)) && raw[0] <= 1 && raw[1] < 4 &&
-              (n == 2 || raw[2] <= 140);
-  if (valid) *value = ((u32)raw[0] << 16) | (n == 2 ? 32 : ((u32)raw[1] << 8) | (raw[2] & ~1u));
+  int valid = (n == 1 && raw[0] <= 1) ||
+              (slot == CFG_PRIMARY && n == 2 && raw[0] <= 1 && raw[1] < 4) ||
+              (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140);
+  if (valid) *value = raw[0];
   ihu_free(raw);
   return valid;
 }
@@ -199,7 +200,7 @@ static void load_config(void)
   }
   if (saved_slot >= 0) {
     preferences = values[saved_slot];
-    enabled = preferences >> 16;
+    enabled = (int)preferences;
   }
   saved_preferences = preferences;
 }
@@ -504,72 +505,14 @@ static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
 
 static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int direct)
 {
-  static const u16 mode_w[4] = { 748, 704, 640, 748 };
-  static const u16 mode_h[4] = { 560, 528, 480, 620 };
-  static u8 scaled_y[DISP_W] __attribute__((aligned(64)));
-  static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
-  static u16 map_y[DISP_W], map_uv[DISP_W / 2];
-  static int map_src_w;
-#if IPLAYVIEW_NEON_SCALE
-  static nv12_lookup lookup_y[DISP_W / 16], lookup_uv[DISP_W / 16];
-  static int use_lookups;
-#endif
-  u32 cfg = config_snapshot();
-  int mode = (cfg >> 8) & 3;
-  int src_w = mode_w[mode];
-  int src_h = mode_h[mode];
-  if (src_w > w) src_w = w;
-  if (src_h > h) src_h = h;
-  int left = ((w - src_w) / 2) & ~1;
-  int max_trim = h - src_h;
-  int trim = (u8)cfg;
+  int left = ((w - DISP_W) / 2) & ~1;
+  int max_trim = h - DISP_H;
+  int trim = BOTTOM_TRIM;
   if (trim > max_trim) trim = max_trim;
-  int top = (h - src_h - trim) & ~1;
+  int top = (h - DISP_H - trim) & ~1;
   if (top < 0) top = 0;
-  if (src_w == DISP_W && src_h == DISP_H) {
-    for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-      render_row(dst, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, direct);
-    }
-    return;
-  }
-  if (map_src_w != src_w) {
-    for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
-    for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
-#if IPLAYVIEW_NEON_SCALE
-    use_lookups = nv12_build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w, DISP_W);
-#endif
-    map_src_w = src_w;
-  }
-  int prev_uv = -1;
-  u16 *scaled_uv16 = (u16 *)(void *)scaled_uv;
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-    int sy = top + (r * src_h) / DISP_H;
-    const u8 *yr = y + sy * pitch + left;
-#if IPLAYVIEW_NEON_SCALE
-    if (use_lookups) nv12_scale_row(scaled_y, yr, lookup_y, DISP_W);
-    else
-#endif
-    for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
-    int uv_row = sy >> 1;
-    if (uv_row != prev_uv) {
-      const u8 *uvr = uv + uv_row * pitch + left;
-#if IPLAYVIEW_NEON_SCALE
-      if (use_lookups) nv12_scale_row(scaled_uv, uvr, lookup_uv, DISP_W);
-      else
-#endif
-      if (!((size_t)uvr & 1u)) {
-        const u16 *uvr16 = (const u16 *)(const void *)uvr;
-        for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
-      } else {
-        for (int x = 0; x < DISP_W / 2; x++) {
-          u32 u = (u32)map_uv[x] * 2u;
-          scaled_uv[2 * x] = uvr[u];
-          scaled_uv[2 * x + 1] = uvr[u + 1];
-        }
-      }
-      prev_uv = uv_row;
-    }
-    render_row(dst, scaled_y, scaled_uv, direct);
+    render_row(dst, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, direct);
   }
 }
 
@@ -653,14 +596,13 @@ static void wait_cluster(u32 ms)
 
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0, seen_rev = 0, deadline = GetTickCount();
+  u32 seq = 0, deadline = GetTickCount();
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
     if (!enabled || !carplay_is_showing() || held || dev_state < 0) {
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       seq = 0;
-      seen_rev = cfg_rev;
       wait_cluster(100);
       deadline = GetTickCount();
       continue;
@@ -669,10 +611,6 @@ static DWORD cluster_thread(void *unused)
     if ((int)(deadline - start) > 0) {
       wait_cluster(deadline - start);
       continue;
-    }
-    if (seen_rev != cfg_rev) {
-      seen_rev = cfg_rev;
-      seq = decoder_frames - 1u;
     }
     const u8 *uv = 0;
     int w = 0, h = 0, pitch = 0;
@@ -749,7 +687,7 @@ void cluster_set_enabled(int on)
     enabled = 0;
     cluster_wake();
     if (dev_state < 0 && !owning) dev_state = 0;
-    update_config(cluster_get_mode(), cluster_get_trim());
+    update_config(0);
     return;
   }
   if (held) {
@@ -764,7 +702,7 @@ void cluster_set_enabled(int on)
   if (dev_state >= 0) {
     enabled = 1;
     cluster_wake();
-    update_config(cluster_get_mode(), cluster_get_trim());
+    update_config(1);
   }
 }
 
@@ -774,26 +712,6 @@ int cluster_status(void)
   if (dev_state < 0) return -1;
   if (!enabled) return 0;
   return dev_state > 0 && owning ? 2 : 1;
-}
-
-void cluster_set_crop(int mode, int trim)
-{
-  if (stopping || (unsigned)mode >= 4 || (unsigned)trim > 140) return;
-  trim &= ~1;
-  if (mode == cluster_get_mode() && trim == cluster_get_trim()) return;
-  update_config(mode, trim);
-  cfg_rev++;
-  cluster_wake();
-}
-
-int cluster_get_mode(void)
-{
-  return (config_snapshot() >> 8) & 3;
-}
-
-int cluster_get_trim(void)
-{
-  return (u8)config_snapshot();
 }
 
 int cluster_shutdown(u32 start)
