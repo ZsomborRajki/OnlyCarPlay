@@ -30,6 +30,12 @@ enum {
   GL_ACTIVE_TEXTURE = 0x84E0,
   GL_TEXTURE_BINDING_2D = 0x8069,
   GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622,
+  GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623,
+  GL_VERTEX_ATTRIB_ARRAY_STRIDE = 0x8624,
+  GL_VERTEX_ATTRIB_ARRAY_TYPE = 0x8625,
+  GL_VERTEX_ATTRIB_ARRAY_POINTER = 0x8645,
+  GL_VERTEX_ATTRIB_ARRAY_NORMALIZED = 0x886A,
+  GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F,
   GL_FRAGMENT_SHADER = 0x8B30,
   GL_VERTEX_SHADER = 0x8B31,
   GL_COMPILE_STATUS = 0x8B81,
@@ -81,6 +87,7 @@ enum {
   X(void, GetBufferParameteriv, (unsigned, unsigned, int *)) \
   X(void, BindBuffer, (unsigned, unsigned)) \
   X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) \
+  X(void, GetVertexAttribPointerv, (unsigned, unsigned, void **)) \
   X(void, EnableVertexAttribArray, (unsigned)) \
   X(void, DisableVertexAttribArray, (unsigned)) \
   X(void, VertexAttribPointer, (unsigned, int, unsigned, unsigned char, int, const void *)) \
@@ -277,7 +284,7 @@ void gl_view_draw(void)
   int resized = pitch != tex_w[s] || fh != tex_h[s];
   if (resized && drain_errors() < 0) return;
 
-  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_attrib, prev_align = 4;
+  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_align = 4;
   int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0;
   int save_blend = !gl_ready || gl_pill_prog;
   unsigned char prev_caps[5];
@@ -295,7 +302,6 @@ void gl_view_draw(void)
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex1);
   glActiveTexture(GL_TEXTURE0);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prev_attrib);
   for (int i = 0; i < 5; i++) {
     prev_caps[i] = glIsEnabled(caps[i]);
     if (prev_caps[i]) glDisable(caps[i]);
@@ -344,9 +350,18 @@ void gl_view_draw(void)
       tex_w[s] = pitch;
       tex_h[s] = fh;
     }
+    int enabled, buf, size, type, normalized, stride;
+    void *ptr;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buf);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &normalized);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &ptr);
     glViewport(x, vp[3] - y - h, w, h);
     glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
-    glEnableVertexAttribArray(0);
+    if (!enabled) glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (gl_pill_prog) {
@@ -359,11 +374,13 @@ void gl_view_draw(void)
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
       glDisable(GL_BLEND);
     }
+    if (!enabled) glDisableVertexAttribArray(0);
+    if ((unsigned)buf != gl_vbo) glBindBuffer(GL_ARRAY_BUFFER, (unsigned)buf);
+    glVertexAttribPointer(0, size, (unsigned)type, (unsigned char)normalized, stride, ptr);
     gl_view_state = 1;
   }
 
 restore:
-  if (!prev_attrib) glDisableVertexAttribArray(0);
   if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
     if (prev_caps[i]) glEnable(caps[i]);

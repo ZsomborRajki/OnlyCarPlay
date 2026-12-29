@@ -247,8 +247,8 @@ public:
       auto_launch = false;
       auto_full_sent = false;
       carplay_set_wanted(1);
-    } else if (what == 3 && val == 1 && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
-      carplay_touch_press();
+    } else if (what == 3 && (val == 1 || val >= 65536) && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
+      carplay_touch_press((u32)val);
     }
   }
 
