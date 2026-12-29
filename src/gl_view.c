@@ -110,6 +110,17 @@ int gl_view_init(void)
   return 1;
 }
 
+void gl_view_invalidate(void)
+{
+  gl_view_state = 0;
+  gl_ready = 0;
+  gl_prog = gl_pill_prog = gl_vbo = 0;
+  memset(gl_tex, 0, sizeof gl_tex);
+  memset(tex_w, 0, sizeof tex_w);
+  memset(tex_h, 0, sizeof tex_h);
+  tex_slot = 0;
+}
+
 void gl_view_place(int x, int y, int w, int h)
 {
   sys_lock_enter(&view_lock);

@@ -104,6 +104,7 @@ void decoder_release_mirror(void);
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
+void gl_view_invalidate(void);
 void gl_view_draw(void);
 extern volatile int gl_view_state;
 

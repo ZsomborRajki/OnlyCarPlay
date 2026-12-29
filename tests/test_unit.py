@@ -48,6 +48,7 @@ STORIES = [
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
+    "glhome", "glcamera",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -303,9 +304,14 @@ def omx_state(d, new):
         pending.append(change)
 
 
+gl_calls = [] if STORY in ("glhome", "glcamera", "vbofail") else None
+
+
 def on_call(_uc, at, _size, _):
     global updates, last_error
     n = names[(at - STUBS) // 4]
+    if gl_calls is not None and n.startswith("gl"):
+        gl_calls.append(n)
     r = 0
     if n.startswith("omx."):
         dec = Decoder
@@ -3149,6 +3155,54 @@ def settingsquicktap():
           (Car.touches, Car.fingers))
 
 
+def lose_context():
+    check("Qt invalidates on the render thread", links["sceneGraphInvalidated()"][2] == 1)
+    drawn["vbo_sizes"].clear()
+    gl_calls.clear()
+    emit("sceneGraphInvalidated()")
+    check("lost context teardown makes no GLES calls", not gl_calls, gl_calls)
+
+
+def check_pipeline(lost):
+    check("only rebuild the pipeline after context loss",
+          gl_calls.count("glCreateProgram") == 2 * lost and gl_calls.count("glGenTextures") == lost
+          and gl_calls.count("glBufferData") == lost)
+    if lost:
+        first = gl_calls[:gl_calls.index("glDrawArrays")]
+        check("both texture planes are fully uploaded before the first draw",
+              first.count("glTexImage2D") == 2 and "glTexSubImage2D" not in first, first)
+
+
+def glhome():
+    connected()
+    live()
+    advance(500)
+    for lost in (False, True):
+        gl_calls.clear()
+        if STORY == "glcamera":
+            Car.menu(0)
+            advance(600)
+        place(2)
+        advance(1200)
+        before = drawn["n"]
+        if lost:
+            lose_context()
+        if STORY == "glcamera":
+            Car.menu(3)
+            check("camera release requests full screen", until(lambda: requests, 1800))
+        else:
+            place(3)
+            advance(300)
+        requests.clear()
+        place(4)
+        check("video resumes after hide", until(lambda: drawn["n"] > before, 5000), props)
+        check_pipeline(lost)
+        advance(500)
+
+
+glcamera = glhome
+
+
 def vbofail():
     connected()
     live()
@@ -3160,6 +3214,16 @@ def vbofail():
           21 in drawn.get("deleted_vbos", []) and qbuf == 0 and pbuf == 0 and
           qptr != 0 and pptr == qptr and verts == (-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0),
           (drawn.get("deleted_vbos"), (qbuf, qptr), (pbuf, pptr), verts))
+    emit("afterRendering()")
+    lose_context()
+    Car.touch(5, (200, 300), (200, 300))
+    press(3, 1)
+    emit("afterRendering()")
+    check_pipeline(True)
+    check("the rebuilt pipeline retries the VBO fallback", gl_calls.count("glDeleteBuffers") == 1)
+    advance(100)
+    check("touch is blocked until the static picture is redrawn", not Car.fingers, Car.fingers)
+    edge(748, 856)
 
 
 def popupshort():
