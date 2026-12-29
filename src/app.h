@@ -69,7 +69,7 @@ void carplay_set_overlay(int open);
 void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
-void carplay_touch_press(void);
+void carplay_touch_press(u32 point);
 int carplay_can_reset(void);
 int carplay_resetting(void);
 void carplay_reset(void);
@@ -104,6 +104,7 @@ void decoder_release_mirror(void);
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
+void gl_view_invalidate(void);
 void gl_view_draw(void);
 extern volatile int gl_view_state;
 
