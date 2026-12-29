@@ -3795,7 +3795,7 @@ def steadypoll():
     advance(2000)
     polls = Car.poll_reads.count(0xD038C)
     check("steady playback polls at the normal cadence with one status check before touch",
-          45 <= polls <= 51 and Car.poll_reads == [0xD038C, 0xC2ADC, 0xD03AC, 0xC2ADC] * polls
+          45 <= polls <= 51 and Car.poll_reads == [0xD038C, 0xC2ADC, 0xC2ADC, 0xD03AC] * polls
           and len(Car.written) == before and props["live"] == 2, (polls, len(Car.poll_reads), props))
     Car.put(Car.TOLD + 0x10, 30)
     camera_on_read[0] = True
