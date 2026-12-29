@@ -19,8 +19,6 @@ Item {
     property int live: 0
     property int pictureHeight: 0
     property int cluster: 1
-    property int clusterMode: 0
-    property int clusterTrim: 32
     property int launching: 0
     property int canRestart: 0
     property int settingsOpen: 0
@@ -33,10 +31,6 @@ Item {
     property bool showing: full && !covered && !stopping && live === 2 && pictureHeight > 0
     property bool waiting: full && requested === 1
     property bool modalOpen: full && settingsOpen !== 0 && !covered && !stopping
-
-    function modeName(m) {
-        return m === 0 ? "Full" : m === 1 ? "Mid" : m === 2 ? "1:1" : "Tall"
-    }
 
     function activate() {
         if (live === -6 && canRestart) command(6, 1)
@@ -150,36 +144,6 @@ Item {
                     color: "#e6eff2"
                 }
 
-                Rectangle {
-                    id: clusterView
-                    objectName: "clusterView"
-                    visible: view.cluster > 0
-                    anchors.right: clusterState.left
-                    anchors.rightMargin: 18
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: view.compact ? 136 : 156
-                    height: view.compact ? 42 : 48
-                    radius: 10
-                    color: viewPress.pressed ? "#294d54" : "#0f2327"
-                    border.width: 1
-                    border.color: "#68d8be"
-
-                    Text {
-                        objectName: "clusterViewLabel"
-                        anchors.centerIn: parent
-                        text: view.modeName(view.clusterMode) + " +" + view.clusterTrim
-                        font.pixelSize: view.compact ? 19 : 21
-                        font.bold: true
-                        color: "#68d8be"
-                    }
-
-                    MouseArea {
-                        id: viewPress
-                        anchors.fill: parent
-                        onClicked: view.full ? view.command(8, 1) : view.command(5, (view.clusterMode + 1) % 4)
-                    }
-                }
-
                 Text {
                     id: clusterState
                     objectName: "clusterState"
@@ -255,21 +219,11 @@ Item {
                 color: "#ffffff"
             }
 
-            Text {
-                objectName: "settingsSummary"
-                x: 36
-                y: 92
-                width: parent.width - 72
-                text: "Driver HUD: " + view.modeName(view.clusterMode) + " / Trim " + view.clusterTrim + " px"
-                font.pixelSize: 24
-                color: "#68d8be"
-            }
-
             Rectangle {
                 id: modalCluster
                 objectName: "modalCluster"
                 x: 36
-                y: 148
+                y: 124
                 width: parent.width - 72
                 height: 76
                 radius: 14
@@ -292,6 +246,7 @@ Item {
                 }
 
                 Text {
+                    objectName: "modalClusterState"
                     anchors.right: parent.right
                     anchors.rightMargin: 24
                     anchors.verticalCenter: parent.verticalCenter
@@ -299,165 +254,6 @@ Item {
                     font.pixelSize: 25
                     font.bold: true
                     color: view.cluster > 0 ? "#68d8be" : view.cluster < 0 ? "#e6b87c" : "#8fa3ad"
-                }
-            }
-
-            Text {
-                x: 36
-                y: 252
-                text: "Full HUD presets"
-                font.pixelSize: 24
-                color: "#9fb4bd"
-            }
-
-            Row {
-                x: 36
-                y: 292
-                spacing: 9
-                Repeater {
-                    model: [0, 24, 32, 44, 60]
-                    Rectangle {
-                        objectName: "preset" + modelData
-                        width: 128
-                        height: 76
-                        radius: 14
-                        property bool active: view.clusterMode === 0 && view.clusterTrim === modelData
-                        color: pArea.pressed ? "#294d54" : active ? "#16353a" : "#121d23"
-                        border.width: 2
-                        border.color: active ? "#68d8be" : "#2c3d45"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "Full +" + modelData
-                            font.pixelSize: 22
-                            font.bold: true
-                            color: parent.active ? "#68d8be" : "#dce6eb"
-                        }
-
-                        MouseArea {
-                            id: pArea
-                            anchors.fill: parent
-                            onClicked: {
-                                view.command(5, 0)
-                                view.command(7, modelData)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Text {
-                x: 36
-                y: 398
-                text: "Bottom trim (hide dock edge)"
-                font.pixelSize: 24
-                color: "#9fb4bd"
-            }
-
-            Item {
-                x: 36
-                y: 438
-                width: parent.width - 72
-                height: 82
-
-                Rectangle {
-                    objectName: "trimMinus"
-                    x: 0
-                    width: 180
-                    height: parent.height
-                    radius: 14
-                    color: tmPress.pressed ? "#294d54" : "#15232a"
-                    border.width: 2
-                    border.color: "#2c3d45"
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "- 4 px"
-                        font.pixelSize: 28
-                        font.bold: true
-                        color: "#ffffff"
-                    }
-
-                    MouseArea {
-                        id: tmPress
-                        anchors.fill: parent
-                        onClicked: view.command(7, Math.max(0, view.clusterTrim - 4))
-                    }
-                }
-
-                Text {
-                    objectName: "trimValue"
-                    anchors.centerIn: parent
-                    text: view.clusterTrim + " px"
-                    font.pixelSize: 34
-                    font.bold: true
-                    color: "#ffffff"
-                }
-
-                Rectangle {
-                    objectName: "trimPlus"
-                    anchors.right: parent.right
-                    width: 180
-                    height: parent.height
-                    radius: 14
-                    color: tpPress.pressed ? "#294d54" : "#15232a"
-                    border.width: 2
-                    border.color: "#2c3d45"
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "+ 4 px"
-                        font.pixelSize: 28
-                        font.bold: true
-                        color: "#ffffff"
-                    }
-
-                    MouseArea {
-                        id: tpPress
-                        anchors.fill: parent
-                        onClicked: view.command(7, Math.min(140, view.clusterTrim + 4))
-                    }
-                }
-            }
-
-            Text {
-                x: 36
-                y: 550
-                text: "Framing"
-                font.pixelSize: 24
-                color: "#9fb4bd"
-            }
-
-            Row {
-                x: 36
-                y: 590
-                spacing: 12
-                Repeater {
-                    model: ["Full", "Mid", "1:1", "Tall"]
-                    Rectangle {
-                        objectName: "frame" + index
-                        width: 160
-                        height: 76
-                        radius: 14
-                        property bool active: view.clusterMode === index
-                        color: fArea.pressed ? "#294d54" : active ? "#16353a" : "#121d23"
-                        border.width: 2
-                        border.color: active ? "#68d8be" : "#2c3d45"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: modelData
-                            font.pixelSize: 25
-                            font.bold: true
-                            color: parent.active ? "#68d8be" : "#dce6eb"
-                        }
-
-                        MouseArea {
-                            id: fArea
-                            anchors.fill: parent
-                            onClicked: view.command(5, index)
-                        }
-                    }
                 }
             }
 

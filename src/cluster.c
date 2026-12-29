@@ -4,6 +4,7 @@ enum {
   DISP_W = 640,
   DISP_H = 480,
   DISP_BYTES = DISP_W * DISP_H * 4,
+  BOTTOM_TRIM = 38,
   REG_FIRST = 0x1B6,
   REG_SECOND = 0x1B7,
   REG_ORDER = 0x27D,
@@ -63,8 +64,7 @@ static u8 *buf_virt[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
-static volatile int enabled = 1, crop_mode = 0, crop_trim = 32;
-static volatile u32 cfg_rev;
+static volatile int enabled = 1;
 static volatile int dev_state, held, worker_started, worker_done;
 static int buf_idx, uncovered, try_marked, own_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
@@ -86,9 +86,9 @@ static void set_try_marker(int on)
 static void save_config(void)
 {
   wchar_t w[320];
-  u8 cfg[3] = { (u8)(enabled ? 1 : 0), (u8)(crop_mode & 3), (u8)crop_trim };
+  u8 cfg = (u8)(enabled ? 1 : 0);
   path_cfg(w);
-  sys_write_file(w, cfg, sizeof cfg);
+  sys_write_file(w, &cfg, sizeof cfg);
 }
 
 static void load_config(void)
@@ -99,11 +99,9 @@ static void load_config(void)
   if (!ihu_file_exists(w)) return;
   u8 *raw = ihu_read_file(w, &n);
   if (raw) {
-    if (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140) {
-      enabled = raw[0];
-      crop_mode = raw[1];
-      crop_trim = raw[2];
-    } else if (n == 2 && raw[0] <= 1 && raw[1] < 4) {
+    if ((n == 1 && raw[0] <= 1) ||
+        (n == 2 && raw[0] <= 1 && raw[1] < 4) ||
+        (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140)) {
       enabled = raw[0];
     }
     ihu_free(raw);
@@ -394,59 +392,15 @@ static int open_cluster(void)
 
 static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
 {
-  static const u16 mode_w[4] = { 748, 704, 640, 748 };
-  static const u16 mode_h[4] = { 560, 528, 480, 620 };
   static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
-  static u8 scaled_y[DISP_W] __attribute__((aligned(64)));
-  static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
-  static u16 map_y[DISP_W], map_uv[DISP_W / 2];
-  static int map_src_w;
-  int mode = crop_mode & 3;
-  int src_w = mode_w[mode];
-  int src_h = mode_h[mode];
-  if (src_w > w) src_w = w;
-  if (src_h > h) src_h = h;
-  int left = ((w - src_w) / 2) & ~1;
-  int max_trim = h - src_h;
-  int trim = crop_trim;
-  if (trim < 0) trim = 0;
+  int left = ((w - DISP_W) / 2) & ~1;
+  int max_trim = h - DISP_H;
+  int trim = BOTTOM_TRIM;
   if (trim > max_trim) trim = max_trim;
-  int top = (h - src_h - trim) & ~1;
+  int top = (h - DISP_H - trim) & ~1;
   if (top < 0) top = 0;
-  if (src_w == DISP_W && src_h == DISP_H) {
-    for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-      nv12_row_to_bgra(row_bgra, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, DISP_W);
-      sys_copy(dst, row_bgra, sizeof row_bgra);
-    }
-    return;
-  }
-  if (map_src_w != src_w) {
-    for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
-    for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
-    map_src_w = src_w;
-  }
-  int prev_uv = -1;
-  u16 *scaled_uv16 = (u16 *)(void *)scaled_uv;
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-    int sy = top + (r * src_h) / DISP_H;
-    const u8 *yr = y + sy * w + left;
-    for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
-    int uv_row = sy >> 1;
-    if (uv_row != prev_uv) {
-      const u8 *uvr = uv + uv_row * w + left;
-      if (!((size_t)uvr & 1u)) {
-        const u16 *uvr16 = (const u16 *)(const void *)uvr;
-        for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
-      } else {
-        for (int x = 0; x < DISP_W / 2; x++) {
-          u32 u = (u32)map_uv[x] * 2u;
-          scaled_uv[2 * x] = uvr[u];
-          scaled_uv[2 * x + 1] = uvr[u + 1];
-        }
-      }
-      prev_uv = uv_row;
-    }
-    nv12_row_to_bgra(row_bgra, scaled_y, scaled_uv, DISP_W);
+    nv12_row_to_bgra(row_bgra, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, DISP_W);
     sys_copy(dst, row_bgra, sizeof row_bgra);
   }
 }
@@ -522,20 +476,15 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
 
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0, seen_rev = 0;
+  u32 seq = 0;
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
     if (!enabled || !carplay_is_showing() || held || dev_state < 0) {
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       seq = 0;
-      seen_rev = cfg_rev;
       Sleep(100);
       continue;
-    }
-    if (seen_rev != cfg_rev) {
-      seen_rev = cfg_rev;
-      seq = decoder_frames - 1u;
     }
     const u8 *uv = 0;
     int w = 0, h = 0;
@@ -611,34 +560,6 @@ int cluster_status(void)
   if (dev_state < 0) return -1;
   if (!enabled) return 0;
   return dev_state > 0 && owning ? 2 : 1;
-}
-
-void cluster_set_mode(int mode)
-{
-  if ((unsigned)mode < 4) {
-    crop_mode = mode;
-    cfg_rev++;
-    save_config();
-  }
-}
-
-int cluster_get_mode(void)
-{
-  return crop_mode;
-}
-
-void cluster_set_trim(int trim)
-{
-  if (trim < 0) trim = 0;
-  if (trim > 140) trim = 140;
-  crop_trim = trim & ~1;
-  cfg_rev++;
-  save_config();
-}
-
-int cluster_get_trim(void)
-{
-  return crop_trim;
 }
 
 int cluster_shutdown(void)

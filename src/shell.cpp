@@ -112,7 +112,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_CLUSTER, P_CLUSTER_MODE, P_CLUSTER_TRIM, P_LAUNCHING, P_CAN_RESTART,
+    P_CLUSTER, P_LAUNCHING, P_CAN_RESTART,
     P_SETTINGS_OPEN, P_COUNT
   };
 
@@ -230,16 +230,6 @@ public:
       setProp(P_CLUSTER, "cluster", cluster_status());
       return;
     }
-    if (what == 5 && (unsigned)val < 4 && (fullView() || last.layoutState == 3)) {
-      cluster_set_mode(val);
-      setProp(P_CLUSTER_MODE, "clusterMode", cluster_get_mode());
-      return;
-    }
-    if (what == 7 && val >= 0 && val <= 140 && (fullView() || last.layoutState == 3)) {
-      cluster_set_trim(val);
-      setProp(P_CLUSTER_TRIM, "clusterTrim", cluster_get_trim());
-      return;
-    }
     if (!fullView()) return;
     if (what == 2 && val == 1) {
       auto_launch = false;
@@ -254,8 +244,6 @@ public:
   {
     loaded = true;
     setProp(P_CLUSTER, "cluster", cluster_status());
-    setProp(P_CLUSTER_MODE, "clusterMode", cluster_get_mode());
-    setProp(P_CLUSTER_TRIM, "clusterTrim", cluster_get_trim());
     setProp(P_SETTINGS_OPEN, "settingsOpen", 0);
     beat_timer = startTimer(decoder_on_frame ? 25 : 10, Qt::CoarseTimer);
     syncLayout();
@@ -477,8 +465,6 @@ private:
     setProp(P_SIZE, "size", carplay_size);
     setProp(P_LIVE, "live", carplay_live);
     setProp(P_CLUSTER, "cluster", cluster_status());
-    setProp(P_CLUSTER_MODE, "clusterMode", cluster_get_mode());
-    setProp(P_CLUSTER_TRIM, "clusterTrim", cluster_get_trim());
     setProp(P_LAUNCHING, "launching", auto_full_sent ? 1 : 0);
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
   }

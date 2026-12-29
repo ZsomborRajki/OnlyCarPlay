@@ -40,7 +40,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
+    "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "clusterpersist1",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
     "clusterunknown",
@@ -542,7 +542,7 @@ def on_call(_uc, at, _size, _):
         allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll")
         assert dll.lower() in allowed_dlls, dll
         if dll.lower() in ("graphicslib.dll", "appsettinglib.dll"):
-            assert STORY != "clusterpersist", dll + " loaded when driver display is disabled by config"
+            assert STORY not in ("clusterpersist", "clusterpersist1"), dll + " loaded when driver display is disabled by config"
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"):
             r = handle(dll)
     elif n == "GetProcAddressW":
@@ -1152,11 +1152,20 @@ def decode(d_):
             continue
         out, p = d_.free_out.pop(0), d_.ports[1]
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
-        for i in range(0, p[14] * p[13], p[14] * 100):
-            uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
-        if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
-            uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
-        uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
+        if STORY == "cluster" and p[12] >= 748 and p[13] >= 856:
+            y_base = u32(out + 8)
+            uv_base = y_base + p[14] * p[15]
+            uc.mem_write(y_base, b"\x10" * (p[14] * p[13]))
+            uc.mem_write(uv_base, b"\x80" * (p[14] * (p[13] // 2)))
+            for rx, ry, val in ((54, 338, 235), (53, 338, 120), (54, 337, 120),
+                                (154, 538, 80), (693, 817, 160), (694, 817, 235), (693, 818, 235)):
+                uc.mem_write(y_base + ry * p[14] + rx, bytes([val]))
+        else:
+            for i in range(0, p[14] * p[13], p[14] * 100):
+                uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
+            if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
+                uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
+            uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
         w32(out + 0x10, p[14] * p[15] * 3 // 2)
         w32(out + 0x40, 0x10)
         d_.made += 1
@@ -2532,14 +2541,17 @@ def cluster():
           os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
           (props.get("cluster"), len(Cluster.writes), hex(Cluster.regs[0x1B6])))
     buf = Cluster.buffers[Cluster.regs[0x1B6]]
-    sample = struct.unpack_from("<4I", uc.mem_read(buf, 16), 0)
-    check("NEON converter produced opaque BGRA pixels", all((px >> 24) == 0xFF for px in sample) and any(px != 0xFF000000 for px in sample), [hex(x) for x in sample])
-    for mode in (1, 2, 3, 0):
-        press(5, mode)
-        advance(220)
-        check("driver display framing mode %d renders cleanly and persists" % mode,
-              props.get("clusterMode") == mode and props.get("cluster") == 2 and
-              open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, mode, 32]), props)
+    px = lambda x, y: struct.unpack_from("<I", uc.mem_read(buf + (y * 640 + x) * 4, 4), 0)[0]
+    corners = (px(0, 0), px(1, 0), px(100, 200), px(638, 479), px(639, 479))
+    check("NEON converter crops 1:1 640x480 with 38 px bottom trim",
+          corners == (0xFFFFFFFF, 0xFF000000, 0xFF4B4B4B, 0xFF000000, 0xFFA8A8A8),
+          [hex(x) for x in corners])
+    press(5, 0)
+    press(7, 44)
+    advance(220)
+    check("removed framing and trim commands are ignored and not exposed",
+          "clusterMode" not in props and "clusterTrim" not in props and
+          not os.path.exists(real(HOME + "data\\cluster.cfg")) and props.get("cluster") == 2, props)
     Car.menu(0)
     advance(600)
     check("camera restores Sensus driver display addresses and frees buffers",
@@ -2553,16 +2565,14 @@ def cluster():
     check("opting out restores Sensus driver display immediately while CarPlay keeps playing",
           props.get("cluster") == 0 and props.get("live") == 2 and
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([0, 0, 32]), props)
+          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([0]), props)
     place(3)
     advance(1000)
-    press(5, 2)
-    press(7, 44)
     press(4, 1)
     advance(200)
-    check("cluster toggle, framing, and trim also work on compact tile",
-          props.get("cluster") == 1 and props.get("clusterMode") == 2 and props.get("clusterTrim") == 44 and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 2, 44]), props)
+    check("cluster toggle also works on compact tile",
+          props.get("cluster") == 1 and
+          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1]), props)
 
 
 def cluster8():
@@ -2640,8 +2650,18 @@ def clusterpersist():
     connected()
     live()
     advance(1500)
-    check("saved OFF preference, Tall mode, and 48 px trim are loaded and never touch DTD1:",
-          props.get("cluster") == 0 and props.get("clusterMode") == 3 and props.get("clusterTrim") == 48 and
+    check("legacy 3-byte OFF preference is loaded and never touches DTD1:",
+          props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
+          not Cluster.writes and not Cluster.opened_dtd, props)
+
+
+def clusterpersist1():
+    put(HOME + "data\\cluster.cfg", bytes([0]))
+    connected()
+    live()
+    advance(1500)
+    check("1-byte OFF preference is loaded and never touches DTD1:",
+          props.get("cluster") == 0 and "clusterMode" not in props and "clusterTrim" not in props and
           not Cluster.writes and not Cluster.opened_dtd, props)
 
 
@@ -3050,20 +3070,24 @@ def settings_modal():
     check("Settings modal pauses center GL draws and suppresses CarPlay touches while keeping cluster live",
           props.get("settingsOpen") == 1 and drawn["n"] == before_draws and not Car.fingers and
           len(Cluster.writes) > before_cluster + 3 and props.get("cluster") == 2 and
-          props.get("clusterMode") == 1 and props.get("clusterTrim") == 44 and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 1, 44]),
+          "clusterMode" not in props and "clusterTrim" not in props and
+          not os.path.exists(real(HOME + "data\\cluster.cfg")),
           (props, drawn["n"] - before_draws, len(Cluster.writes) - before_cluster, Car.fingers))
+    press(4, 0)
+    advance(400)
+    check("toggling driver HUD off in Settings restores Sensus cluster and saves 1-byte config",
+          props.get("cluster") == 0 and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          not Cluster.reserved and open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([0]), props)
     Decoder.deaf = True
     advance(250)
     before_static = len(Cluster.writes)
-    press(7, 60)
-    advance(250)
-    check("changing trim re-renders driver display immediately even on a static parked frame",
-          len(Cluster.writes) > before_static and props.get("clusterTrim") == 60,
+    press(4, 1)
+    advance(400)
+    check("toggling driver HUD back on in Settings renders immediately even on a static parked frame",
+          props.get("cluster") == 2 and len(Cluster.writes) > before_static and
+          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1]),
           (len(Cluster.writes) - before_static, props))
     Decoder.deaf = False
-    press(7, 44)
-    advance(250)
     press(8, 0)
     advance(500)
     check("Closing Settings resumes CarPlay instantly with no reconnect",
