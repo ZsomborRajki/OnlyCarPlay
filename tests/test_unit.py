@@ -32,6 +32,7 @@ STORIES = [
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
+    "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
@@ -234,6 +235,7 @@ class Cluster:
     kind = 1 if STORY == "cluster8" else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
+    restore_failures = 0
 
 
 class Decoder:
@@ -421,10 +423,13 @@ def on_call(_uc, at, _size, _):
         elif code == 0x80000008:
             assert u32(arg(2)) == 2
             r1, v1, r2, v2 = u32(arg(2) + 4), u32(arg(2) + 8), u32(arg(2) + 16), u32(arg(2) + 20)
-            Cluster.regs[r1], Cluster.regs[r2] = v1, v2
-            Cluster.writes.append((v1, v2))
-            w32(arg(6), 0)
-            r = 1
+            if Cluster.restore_failures and (v1, v2) == Cluster.CARS:
+                Cluster.restore_failures -= 1
+            else:
+                Cluster.regs[r1], Cluster.regs[r2] = v1, v2
+                Cluster.writes.append((v1, v2))
+                w32(arg(6), 0)
+                r = 1
     elif n == "VirtualQuery":
         addr, out, sz = arg(0), arg(1), arg(2)
         for base_a, blk_n in sizes.items():
@@ -2034,6 +2039,26 @@ def check_clean_exit():
           and exit_state["owner"] == 0 and not exit_state["stream"]
           and exit_state["cluster"] == Cluster.CARS and not exit_state["cluster_reserved"]
           and exit_state["areas"] == [(10, 424, 748, 480)] * 2, exit_state)
+
+
+def clusterrestoreonce():
+    connected()
+    live()
+    check("mirror owns the display before shutdown", until(lambda: props["cluster"] == 2, 1500), props)
+    Cluster.restore_failures = 1 if STORY == "clusterrestoreonce" else 1000
+    host_quit()
+    advance(5000)
+    if STORY == "clusterrestoreonce":
+        check_clean_exit()
+    else:
+        check("failed cluster restore is reported and preserves ownership data",
+              exit_state.get("rc") == 1 and exit_state["cluster"] != Cluster.CARS and
+              exit_state["cluster_reserved"] and os.path.exists(real(HOME + "data\\plane.own")), exit_state)
+        check("DiPO cleanup still runs after a failed cluster restore",
+              exit_state["size"] == Car.UNIT and exit_state["owner"] == 0 and not exit_state["stream"], exit_state)
+
+
+clusterrestorefails = clusterrestoreonce
 
 
 def slowdecoder():

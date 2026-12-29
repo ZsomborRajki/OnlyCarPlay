@@ -534,6 +534,10 @@ static DWORD cluster_thread(void *unused)
     }
   }
   close_cluster();
+  for (int attempt = 0; owning && attempt < 3; attempt++) {
+    Sleep(20);
+    close_cluster();
+  }
   if (dtd_handle) {
     CloseHandle(dtd_handle);
     dtd_handle = 0;
@@ -622,12 +626,16 @@ int cluster_get_trim(void)
   return crop_trim;
 }
 
-void cluster_shutdown(void)
+int cluster_shutdown(void)
 {
   enabled = 0;
   stopping = 1;
   __sync_synchronize();
-  if (!worker_started) return;
+  if (!worker_started) return 1;
   for (u32 t = GetTickCount(); !worker_done && GetTickCount() - t < 4000; ) Sleep(20);
-  if (!worker_done) cluster_emergency_restore();
+  if (!worker_done) {
+    cluster_emergency_restore();
+    return 0;
+  }
+  return !owning;
 }

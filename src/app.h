@@ -109,7 +109,7 @@ void cluster_set_mode(int mode);
 int cluster_get_mode(void);
 void cluster_set_trim(int trim);
 int cluster_get_trim(void);
-void cluster_shutdown(void);
+int cluster_shutdown(void);
 
 #ifdef __cplusplus
 }
