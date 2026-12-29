@@ -50,6 +50,7 @@ STORIES = [
     "popupcopy", "popupunread",
     "connecting3", "lateword", "sametime", "callreturn",
     "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
+    "calltomedia", "calltoother", "calltooff", "calltocamera",
     "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordcleanup", "wordinstall",
     "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
     "wordreplaced", "wordchanged", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
@@ -675,9 +676,10 @@ def on_call(_uc, at, _size, _):
                 Car.said(1 if STORY == "callclaim" else 0)
             if STORY == "claimbounce" and a == 0xC2ADC and size == 4 and u32(arg(2)) == 0:
                 Car.said(3)
-            if (STORY in ("callagain", "callloan") and a == Car.SCREEN + 0x1C and size == 4 and
+            if (Car.menu_on_reclaim is not None and a == Car.SCREEN + 0x1C and size == 4 and
                     u32(arg(2)) == 3 and Car.get(a) in (1, 2) and Car.get(0xC2ADC) == 3):
-                Car.said(1)
+                Car.said(Car.menu_on_reclaim)
+                Car.menu_on_reclaim = None
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
             Car.written.append((a, size))
             w32(arg(4), size)
@@ -875,6 +877,7 @@ def settings(w, h):
 class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    menu_on_reclaim = None
     correction_read = False
     correction_transition = None
     word_handoff = 0
@@ -3728,6 +3731,7 @@ def callagain():
     advance(300)
     if STORY == "callloan":
         Car.put(Car.SCREEN + 0x1C, 1)
+    Car.menu_on_reclaim = 1
     Car.menu(3)
     advance(150)
     check("a renewed call wins during the owner write",
@@ -3736,6 +3740,28 @@ def callagain():
 
 
 callloan = callagain
+
+
+def calltomedia():
+    connected()
+    live()
+    Car.menu(1)
+    advance(300)
+    menu = {"calltomedia": 2, "calltoother": 6, "calltooff": 4, "calltocamera": 0}[STORY]
+    Car.menu_on_reclaim = menu
+    Car.menu(3)
+    advance(125)
+    check("the new menu keeps its stock owner during call return",
+          Car.menu_on_reclaim is None and Car.get(0xC2ADC) == Car.get(Car.SCREEN + 0x58) == menu and
+          Car.get(Car.SCREEN + 0x1C) == (2 if menu == 0 else 0) and props["requested"],
+          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+    if menu in (0, 4):
+        check("the camera or blank screen remains covered", now_is("covered", "live") == (1, 3), props)
+        Car.menu(3)
+    check("the pending request resumes when permitted", until(lambda: props["live"] == 2, 5000), props)
+
+
+calltoother = calltooff = calltocamera = calltomedia
 
 
 def sametime():

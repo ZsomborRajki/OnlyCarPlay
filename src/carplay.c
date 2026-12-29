@@ -158,11 +158,14 @@ static int try_resume_after_pause(int *lent, u32 changed, u32 covered_at, u32 *s
       dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) {
     if (dipo_u32(DIPO_SCREEN) != dipo_st.screen || dipo_u32(DIPO_STATUS) != SAID_CARPLAY ||
         dipo_u32(dipo_st.screen + 0x1C) != OWNER_PHONE) {
-      u32 menu;
-      if (dipo_read(dipo_st.screen + 0x58, &menu, 4) && (menu == SAID_CALL || menu == SAID_CAMERA))
-        owner = OWNER_CALL;
+      u32 menu, restored;
+      if (dipo_read(dipo_st.screen + 0x58, &menu, 4)) {
+        if (menu == SAID_CALL || menu == SAID_CAMERA) owner = OWNER_CALL;
+        else if (menu == SAID_MEDIA || menu == SAID_OTHER || menu == SAID_OFF) owner = OWNER_CAR;
+      }
       if (dipo_u32(DIPO_SCREEN) == dipo_st.screen && dipo_u32(dipo_st.screen + 0x1C) == OWNER_PHONE &&
-          (!dipo_write_u32(dipo_st.screen + 0x1C, owner) || dipo_u32(dipo_st.screen + 0x1C) != owner))
+          (!dipo_write_u32(dipo_st.screen + 0x1C, owner) ||
+           !dipo_read(dipo_st.screen + 0x1C, &restored, 4) || restored != owner))
         mark_restore_failed();
       carplay_busy = 1;
       return 0;
