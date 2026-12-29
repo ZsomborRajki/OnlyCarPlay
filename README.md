@@ -86,7 +86,7 @@ Each session allocates four OMX inputs (2,097,152 bytes total) and eight outputs
 
 The ring scratch buffer (468,992 bytes), 24 compressed queue slots (1,572,864 bytes) and four application objects (3,316 bytes) remain stable across reconnects. Larger packets can grow individual slots. The recovery test injects a failed growth and a successful retry with a 70,001-byte NAL unit, leaving one extra 64 KiB after stop. Releasing the slots at each stop would save idle memory at the cost of 24 new allocations on each reconnect, with no reduction in playback peak. This workload showed no reason to change buffer lifetimes or decoder capacity.
 
-These measurements cover `LocalAlloc` requests, OMX payloads, GL buffer and texture storage, and mirror pixels. They exclude shared DiPO mappings, static arrays, stacks, allocator overhead and private Qt, OMX and graphics driver memory. The emulator identifies local video buffers by request size for this fixture. Actual IHU memory usage and timing require device measurements.
+These measurements cover `LocalAlloc` requests, OMX payloads, GL buffer and texture storage, and mirror pixels. The profiler tracks EGLImages and fences but excludes GL texture names for zero-copy aliases, shader programs and framebuffer objects (FBOs). The byte counts exclude shared DiPO mappings, static arrays, stacks, allocator overhead and private Qt, OMX and graphics driver memory. The emulator identifies local video buffers by request size for this fixture. Actual IHU memory usage and timing require device measurements.
 
 ## Benchmark the 1:1 driver display conversion
 

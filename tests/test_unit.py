@@ -8563,7 +8563,7 @@ def allocations():
               and 0 < warm["image"] <= 8 and not warm["readback"] and not warm["texture"], warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
         advance(2000)
-        check("120 frames at full capacity with only per-draw fence creation",
+        check("120 frames at full capacity with one fence per draw and no other tracked resources created",
               (len(Car.sent) - sent, Decoder.made - made, drawn["n"] - shown) == (120, 120, 120)
               and profile.created == {"fence": 120} and len(Direct.syncs) <= 8, profile.created)
         profile.report(session, "playback")

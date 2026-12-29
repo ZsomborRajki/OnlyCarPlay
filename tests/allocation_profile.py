@@ -1,4 +1,3 @@
-"""Measure requested video storage at the ARM emulator's API boundary."""
 import json
 from collections import Counter
 
@@ -13,7 +12,6 @@ class AllocationProfile:
 
     @staticmethod
     def local_kind(size):
-        # Distinct request sizes for the 748 x 856 synthetic stream.
         if size == 0x70800 + 8192:
             return "ring"
         if size == 748 * 16 * 4:
@@ -47,7 +45,6 @@ class AllocationProfile:
             self.peak_by_kind[kind] = max(self.peak_by_kind[kind], self.sizes()[kind])
 
     def invalidate(self):
-        # The lost context owns GL storage. EGL resources still need explicit destruction.
         self.live = {k: v for k, v in self.live.items() if k[0] not in ("vbo", "texture")}
 
     def record(self, name, result, arg, read, drawn):
@@ -69,13 +66,13 @@ class AllocationProfile:
         elif name == "glDeleteBuffers":
             del self.live["vbo", read(arg(1))]
         elif name == "glTexImage2D":
-            assert arg(6) == 0x1908  # RGBA probe
+            assert arg(6) == 0x1908
             self.add("texture", drawn["bind"], arg(3) * arg(4) * 4)
         elif name == "glDeleteTextures":
             for i in range(arg(0)):
                 self.live.pop(("texture", read(arg(1) + 4 * i)), None)
         elif name == "eglCreateImageKHR" and result:
-            self.add("image", result)  # Imports existing OMX storage.
+            self.add("image", result)
         elif name == "eglDestroyImageKHR" and result:
             del self.live["image", arg(1)]
         elif name == "eglCreateSyncKHR" and result:
