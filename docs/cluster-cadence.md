@@ -2,7 +2,7 @@
 
 [Issue #74](https://github.com/ZsomborRajki/iPlayView/issues/74) keeps the 66 ms mirror schedule. When the active mirror finds no new decoder output, it now waits up to one period instead of polling every 20 ms. The decoder registers the waiter while holding its frame lock, so the next picture can wake the worker immediately. Startup and the fallback without a worker event retain 20 ms polling. Identical pixels in a new decoder frame still count as activity for scheduling.
 
-A longer timeout would extend the delay if a signal were missed. One period keeps this bound within the existing wait during playback. A failed owner read now signals the worker when pausing, so a camera takeover during the recheck can release the display before the timeout. The decoder generation and visibility checks still guard every submission.
+A longer timeout would extend the delay if a signal were missed. One period keeps this bound within the existing wait during playback. After a failed owner read, the recheck wakes the mirror worker only if playback stays interrupted. This lets a camera takeover release the display before the timeout while a successful recheck avoids an unnecessary handoff. The decoder generation and visibility checks still guard every submission.
 
 ## ARM emulator comparison
 

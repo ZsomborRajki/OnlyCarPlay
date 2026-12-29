@@ -291,6 +291,12 @@ static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
   return elapsed < ACTIVE_POLL_MS ? ACTIVE_POLL_MS - elapsed : 0;
 }
 
+static void worker_wait(int ready, int wait_for_poll, u32 looked, int resume_picture)
+{
+  if (resume_picture && carplay_live != CARPLAY_LIVE_ACTIVE) cluster_wake();
+  ring_wait(worker_wait_ms(ready, wait_for_poll, looked));
+}
+
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
@@ -299,7 +305,8 @@ static DWORD carplay_worker(void *unused)
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
-  for (int wait_for_poll = 0;; ring_wait(worker_wait_ms(ready, wait_for_poll, looked))) {
+  for (int wait_for_poll = 0, resume_picture = 0;; worker_wait(ready, wait_for_poll, looked, resume_picture)) {
+    resume_picture = 0;
     wait_for_poll = 0;
     u32 now = GetTickCount();
     if (reset_pending) {
@@ -395,7 +402,7 @@ static DWORD carplay_worker(void *unused)
       looked = now - 250;
     }
     dipo_state before_poll;
-    int recheck = 0, resume_picture = 0, polled, away;
+    int recheck = 0, polled, away;
 poll_again:
     polled = 0;
     away = active && !in_full;
@@ -677,7 +684,7 @@ unavailable:
     }
     carplay_busy = 1;
     resume_picture = carplay_live == CARPLAY_LIVE_ACTIVE;
-    if (active) leave_active(CARPLAY_LIVE_PAUSED);
+    if (active) carplay_live = CARPLAY_LIVE_PAUSED;
     recheck = 1;
     goto poll_again;
   }

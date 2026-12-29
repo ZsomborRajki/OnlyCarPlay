@@ -5143,8 +5143,24 @@ def clusteridle():
     check("minimum spacing survives rapid transitions", min(gaps(flips)) >= 20, flips)
     Decoder.deaf = True
     advance(140)
+    Cluster.worker.wake += 4
     advance(Cluster.worker.wake - now)
     count = len(flips)
+    writes = len(Cluster.writes)
+
+    def delay_recheck(address):
+        if address == Car.blocked_read and not Car.failed_reads:
+            Car.on_read = None
+            check("owner recheck starts well before the idle timeout", Cluster.worker.wake - now > 15)
+            pause("owner recheck", now + 8)
+
+    Car.on_read = delay_recheck
+    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    advance(150)
+    check("a delayed successful owner recheck keeps the same mirror surfaces",
+          not Car.on_read and not Car.failed_reads and Cluster.active() and len(Cluster.writes) == writes
+          and len(flips) == count, Cluster.writes[writes:])
+    advance(Cluster.worker.wake - now)
     Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
     Car.menu(0)
     advance(50)
