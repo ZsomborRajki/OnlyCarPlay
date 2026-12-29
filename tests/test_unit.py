@@ -49,7 +49,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "glhome", "glcamera",
-    "gltextures", "glpartial",
+    "gltextures", "glpartial", "glcontextwait",
     "glvertices",
 ]
 
@@ -306,7 +306,7 @@ def omx_state(d, new):
         pending.append(change)
 
 
-track_textures = STORY in ("gltextures", "glpartial")
+track_textures = STORY in ("gltextures", "glpartial", "glcontextwait")
 gl_calls = [] if track_textures or STORY in ("glhome", "glcamera", "vbofail", "glvertices") else None
 
 
@@ -802,6 +802,8 @@ def on_call(_uc, at, _size, _):
     elif n == "glGenBuffers":
         w32(arg(1), 21)
     elif n == "glBufferData":
+        if STORY == "vbofail":
+            drawn["error"] = 0x0505
         drawn.setdefault("vbo_sizes", {})[drawn.get("abuf", 0)] = 0 if STORY == "vbofail" or drawn.get("fail_vbo") else arg(1)
     elif n == "glGetBufferParameteriv":
         if arg(1) == 0x8764:
@@ -3252,6 +3254,36 @@ def glhome():
 glcamera = glhome
 
 
+def glcontextwait():
+    drawn.update(storage={}, fail_once=set())
+    connected()
+    live()
+    lose_context()
+    drawn["storage"].clear()
+    emit("afterRendering()")
+    check("first slot draws before context loss", len(drawn["storage"]) == 2 and "glDrawArrays" in gl_calls)
+    before = drawn["n"]
+    gl_calls.clear()
+    drawn.update(exhausted=True, allocation_error=0x0507)
+    advance(300)
+    check("second slot context loss suspends GL without closing playback",
+          gl_calls.count("glTexImage2D") == 2 and gl_calls[-2:] == ["glTexImage2D", "glGetError"]
+          and drawn["n"] == before and props["live"] == 2 and Car.stream, props)
+    Car.fingers.clear()
+    Car.touch(5, (200, 300), (200, 300))
+    press(3, 1)
+    advance(100)
+    check("touch waits for the replacement context", not Car.fingers, Car.fingers)
+    lose_context()
+    drawn["storage"].clear()
+    drawn["exhausted"] = False
+    check("a replacement context resumes playback after delayed invalidation",
+          until(lambda: drawn["n"] > before, 1500) and props["live"] == 2, props)
+    if drawn["n"] > before:
+        check_pipeline(True)
+        edge(748, 856)
+
+
 def glpartial():
     drawn.update(storage={}, fail_once=set())
     connected(first_size=False)
@@ -3357,6 +3389,8 @@ def vbofail():
     connected()
     live()
     advance(200)
+    check("handled VBO error requires only one upload per plane",
+          gl_calls.count("glTexImage2D") == 4 and gl_calls[:gl_calls.index("glDrawArrays")].count("glTexImage2D") == 2)
     qbuf, qptr = drawn.get("quad_vptr", (-1, 0))
     pbuf, pptr = drawn.get("pill_vptr", (-1, 0))
     verts = struct.unpack("<8f", uc.mem_read(qptr, 32)) if qptr else ()

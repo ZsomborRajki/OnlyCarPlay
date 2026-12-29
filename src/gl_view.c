@@ -240,7 +240,11 @@ static int drain_errors(void)
   for (int i = 0; i < 8; i++) {
     unsigned error = glGetError();
     if (!error) return i;
-    if (error == GL_CONTEXT_LOST) return -1;
+    if (error == GL_CONTEXT_LOST) {
+      gl_view_state = 0;
+      gl_ready = -1;
+      return -1;
+    }
   }
   return 8;
 }
@@ -259,10 +263,7 @@ void gl_view_draw(void)
 
   int s = fresh ? tex_slot ^ 1 : tex_slot;
   int resized = fw != tex_w[s] || fh != tex_h[s];
-  if (resized && drain_errors() < 0) {
-    gl_ready = gl_view_state = -1;
-    return;
-  }
+  if (resized && drain_errors() < 0) return;
 
   int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_align = 4;
   int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0;
@@ -301,6 +302,7 @@ void gl_view_draw(void)
         align_changed = 1;
       }
     }
+    if (resized && drain_errors() < 0) return;
     for (int attempt = 0; ; attempt++) {
       glActiveTexture(GL_TEXTURE0 + 1);
       glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
@@ -312,10 +314,7 @@ void gl_view_draw(void)
       else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
       int errors = resized ? drain_errors() : 0;
       if (!errors) break;
-      if (errors < 0) {
-        gl_ready = gl_view_state = -1;
-        return;
-      }
+      if (errors < 0) return;
       gl_view_state = 0;
       if (attempt) {
         gl_ready = gl_view_state = -1;
