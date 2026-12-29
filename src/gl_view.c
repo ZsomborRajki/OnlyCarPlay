@@ -125,7 +125,7 @@ typedef struct {
 } direct_prog_t;
 
 static struct {
-  int tried;
+  void *(*get_display)(void);
   void *display;
   void *(*create_image)(void *, void *, unsigned, void *, const int *);
   unsigned (*destroy_image)(void *, void *);
@@ -194,6 +194,20 @@ static int init_direct_policy(int have_opt_gl)
   return DIRECT_POLICY_NEW;
 }
 
+#if IPLAYVIEW_DIRECT_VIDEO
+static int load_egl(void)
+{
+  HANDLE dll = sys_load_dll("libEGL.dll");
+  if (!dll) return 0;
+  egl_api.get_display = sys_sym(dll, "eglGetCurrentDisplay");
+  void *(*get_proc)(const char *) = sys_sym(dll, "eglGetProcAddress");
+  if (!egl_api.get_display || !get_proc) return 0;
+  egl_api.create_image = get_proc("eglCreateImageKHR");
+  egl_api.destroy_image = get_proc("eglDestroyImageKHR");
+  return egl_api.create_image && egl_api.destroy_image;
+}
+#endif
+
 int gl_view_init(void)
 {
   sys_lock_init(&view_lock);
@@ -210,7 +224,7 @@ int gl_view_init(void)
   GL_OPT_FUNCS(LOAD_OPT)
 #undef LOAD_OPT
   gl_finish = sys_sym(dll, "glFinish");
-  direct_policy = init_direct_policy(have_opt && gl_finish);
+  direct_policy = init_direct_policy(have_opt && gl_finish && load_egl());
 #else
   direct_policy = init_direct_policy(0);
 #endif
@@ -342,32 +356,14 @@ static void draw_quad(void)
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-static int egl_ensure(void)
-{
-  if (egl_api.display) return 1;
-  if (egl_api.tried) return 0;
-  egl_api.tried = 1;
-  HANDLE dll = sys_load_dll("libEGL.dll");
-  if (!dll) return 0;
-  void *(*get_dpy)(void) = sys_sym(dll, "eglGetCurrentDisplay");
-  void *(*get_proc)(const char *) = sys_sym(dll, "eglGetProcAddress");
-  if (!get_dpy || !get_proc) return 0;
-  void *dpy = get_dpy();
-  if (!dpy) return 0;
-  egl_api.create_image = get_proc("eglCreateImageKHR");
-  egl_api.destroy_image = get_proc("eglDestroyImageKHR");
-  if (!egl_api.create_image || !egl_api.destroy_image) return 0;
-  egl_api.display = dpy;
-  return 1;
-}
-
 static void *make_egl_image(u32 addr, int stride, int total_rows)
 {
   static const int keep[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
   u32 pixmap[4] = { (u32)(stride / 4), (u32)total_rows, PIXMAP_BGRA8888, addr };
-  if (!addr || (addr & 15u) || !egl_ensure()) return 0;
-  void *img = egl_api.create_image(egl_api.display, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep);
-  return img ? img : egl_api.create_image(egl_api.display, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, 0);
+  if (!addr || (addr & 15u)) return 0;
+  egl_api.display = egl_api.get_display();
+  if (!egl_api.display) return 0;
+  return egl_api.create_image(egl_api.display, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep);
 }
 
 static unsigned drain_gl_errors(void)
@@ -395,10 +391,10 @@ static void make_nearest_tex(unsigned *tex)
 static int release_image(void *image, unsigned tex)
 {
   if (!image) return 1;
-  drain_gl_errors();
   gl_finish();
   if (tex) glDeleteTextures(1, &tex);
-  return !drain_gl_errors() && egl_api.destroy_image(egl_api.display, image);
+  unsigned cleanup_error = drain_gl_errors();
+  return egl_api.destroy_image(egl_api.display, image) && !cleanup_error;
 }
 
 static int clamp_byte(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
@@ -455,7 +451,6 @@ static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, 
   return 1;
 }
 
-/* Returns byte order (0=bgra, 1=rgba), -1 if frame lacks contrast, -2 on failure. */
 static int direct_verify(unsigned tex, const u8 *src, int cw, int ch, int stride, int rows)
 {
   if (cw <= 0 || cw > MAX_TEST_W || ch < TEST_H) return -2;
@@ -678,7 +673,13 @@ static void draw_locked(void)
     if (mode == DECODER_DIRECT_PROBE) mode = probe_image(tex, &image, fw, fh);
 release:
     if (image.mode) {
+      unsigned draw_error = drain_gl_errors();
       if (!release_image(egl_image, tex)) mode = -1;
+      else if (use_direct && draw_error) {
+        mode = DECODER_DIRECT_OFF;
+        direct_policy = DIRECT_POLICY_NO;
+        decoder_set_direct_enabled(0);
+      }
       if (mode == DECODER_DIRECT_OFF) set_try_mark(0);
       if (use_direct && mode == DECODER_DIRECT_ALL && fresh && direct_policy != DIRECT_POLICY_GOOD && ++direct_frames >= 100) {
         direct_policy = DIRECT_POLICY_GOOD;

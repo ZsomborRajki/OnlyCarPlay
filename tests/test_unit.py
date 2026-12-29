@@ -55,6 +55,7 @@ DIRECT_STORIES = [
     "direct_crash_once", "direct_crash_twice", "direct_small", "direct_cluster_modes",
     "direct_no_finish", "direct_ambiguous", "direct_hidden", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return",
+    "direct_draw_failure", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
     "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_import_failure",
 ]
 
@@ -274,6 +275,8 @@ class Direct:
     return_delay, returning = 0, None
     reads = 0
     import_failure = False
+    draw_failure = False
+    gl_error = draw_errors = rejected_imports = 0
 
     @classmethod
     def check_released(cls, addr):
@@ -641,7 +644,8 @@ def on_call(_uc, at, _size, _):
         assert dll.lower() in allowed_dlls, dll
         if dll.lower() in ("graphicslib.dll", "appsettinglib.dll"):
             assert STORY != "clusterpersist", dll + " loaded when driver display is disabled by config"
-        if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"):
+        if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"
+                or STORY == "direct_no_egl" and dll.lower() == "libegl.dll"):
             r = handle(dll)
     elif n == "GetProcAddressW":
         symbol = wstr(arg(1))
@@ -785,7 +789,7 @@ def on_call(_uc, at, _size, _):
                     p[:] = req
                     if p[2]:
                         p[6] = p[14] * p[15] * 3 // 2
-    elif (n == "omx.allocate" and STORY in ("direct_alloc_idle", "direct_alloc_pending")
+    elif (n == "omx.allocate" and STORY in ("direct_alloc_idle", "direct_alloc_pending", "direct_no_egl", "direct_no_destroy")
           and arg(2) == 1 and len(dec.buffers[1]) == 6 and dec.ports[1][4] > 6):
         if STORY == "direct_alloc_idle":
             soon_done.append((now + 120, lambda: omx_state(dec, 2)))
@@ -931,16 +935,24 @@ def on_call(_uc, at, _size, _):
         assert Direct.in_render
         Direct.pending_gpu.clear()
     elif n == "glGetError":
-        r = 0
+        r, Direct.gl_error = Direct.gl_error, 0
     elif n == "glReadPixels":
         uc.mem_write(arg(6), Direct.read_pixels(arg(2), arg(3)))
     elif n == "eglGetCurrentDisplay":
+        assert Direct.in_render
         r = 0xE610 if Direct.enabled else 0
     elif n == "eglGetProcAddress":
-        r = stub(cstr(arg(0))) if Direct.enabled else 0
+        name = cstr(arg(0))
+        if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR"):
+            r = stub(name)
     elif n == "eglCreateImageKHR":
         assert Direct.in_render
-        r = 0 if Direct.import_failure else Direct.create_image()
+        if arg(4):
+            assert struct.unpack("<3I", uc.mem_read(arg(4), 12)) == (0x30D2, 1, 0x3038)
+        if STORY == "direct_no_preservation" and arg(4):
+            Direct.rejected_imports += 1
+        else:
+            r = 0 if Direct.import_failure else Direct.create_image()
     elif n == "eglDestroyImageKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.images
         assert Direct.in_render
@@ -991,6 +1003,10 @@ def on_call(_uc, at, _size, _):
         elif drawn["last"][2] == 84:
             drawn["pill"] = drawn["last"]
             drawn["pill_vptr"] = (abuf, ptr)
+        elif Direct.draw_failure and drawn["bind"] in Direct.textures:
+            Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = now + 80
+            Direct.gl_error = 0x0505
+            Direct.draw_errors += 1
         else:
             drawn["at"] = drawn["last"]
             drawn["quad_vptr"] = (abuf, ptr)
@@ -3692,6 +3708,44 @@ def direct_default():
 
 
 direct_no_finish = direct_default
+
+
+def direct_no_egl():
+    connected()
+    live()
+    advance(1600)
+    check("missing EGL capabilities leave the output port at stock capacity",
+          Decoder.ports[1][4] == 6 and props["live"] == 2 and drawn["n"] > 65 and not Direct.reads)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+direct_no_destroy = direct_no_egl
+
+
+def direct_no_preservation():
+    connected()
+    live()
+    advance(1600)
+    check("rejected preservation keeps packed video without an unpreserved retry",
+          Direct.rejected_imports == 1 and not Direct.reads and not Direct.direct_draws
+          and drawn["n"] > 65 and props["live"] == 2)
+
+
+def direct_draw_failure():
+    connected()
+    live()
+    check("direct rendering starts before the fault", until(lambda: Direct.direct_draws > 10, 800))
+    Direct.draw_failure = True
+    before = Direct.direct_draws
+    advance(1200)
+    check("one failed direct draw drains GPU work and resumes packed video",
+          Direct.draw_errors == 1 and Direct.direct_draws == before and Direct.sub_after_direct > 50
+          and not Direct.images and not Direct.textures and not Direct.pending_gpu and props["live"] == 2)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
 
 
 def direct_alloc_idle():
