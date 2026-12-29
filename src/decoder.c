@@ -385,7 +385,7 @@ static int open_omx(int w, int h, int gen)
     for (u32 i = 0; i < port_def[k][4]; i++) {
       omx_buf *b = 0;
       if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) {
-        if (omx_extra_bufs || !omx_unsorted || allocation_failed || b) return 0;
+        if ((!omx_extra_bufs && !omx_unsorted) || allocation_failed || b) return 0;
         allocation_failed = 1;
         if (comp->alloc_buf(comp, &b, base_port + k, 0, port_def[k][6]) || !b) return 0;
       }
@@ -397,7 +397,11 @@ static int open_omx(int w, int h, int gen)
       }
     }
   }
-  if (allocation_failed || !wait_omx_state(OMX_IDLE)) return 0;
+  if (allocation_failed) {
+    if (omx_unsorted) __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
+    return 0;
+  }
+  if (!wait_omx_state(OMX_IDLE)) return 0;
   if (set_omx_state(OMX_RUN) || !wait_omx_state(OMX_RUN)) return 0;
   sys_lock_enter(&dec_lock);
   configure_output_layout();

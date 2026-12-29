@@ -398,16 +398,18 @@ static void *make_egl_image(u32 addr, int stride, int total_rows)
   return egl_api.create_image(egl_api.display, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep);
 }
 
-static unsigned drain_gl_errors(void)
+static int drain_errors(void)
 {
-  unsigned err = 0;
-  if (!glGetError) return 0;
-  for (int i = 0; i < 10; i++) {
-    unsigned e = glGetError();
-    if (!e) break;
-    err = e;
+  for (int i = 0; i < 8; i++) {
+    unsigned error = glGetError();
+    if (!error) return i;
+    if (error == GL_CONTEXT_LOST) {
+      gl_view_state = 0;
+      gl_ready = -1;
+      return -1;
+    }
   }
-  return err;
+  return 8;
 }
 
 static void make_nearest_tex(unsigned *tex)
@@ -420,12 +422,33 @@ static void make_nearest_tex(unsigned *tex)
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+typedef struct {
+  void *handle;
+  unsigned tex;
+} imported_image;
+
+static int import_image(imported_image *out, const decoder_image *image)
+{
+  if (direct_policy != DIRECT_POLICY_GOOD) set_try_mark(1);
+  out->handle = make_egl_image((u32)(size_t)image->data, image->stride, image->rows * 3 / 2);
+  if (out->handle) {
+    make_nearest_tex(&out->tex);
+    if (out->tex) glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, out->handle);
+  }
+  if (!drain_errors() && out->tex) return 1;
+  if (gl_ready > 0) {
+    direct_policy = DIRECT_POLICY_NO;
+    decoder_set_direct_enabled(0);
+  }
+  return 0;
+}
+
 static int release_image(void *image, unsigned tex)
 {
   if (!image) return 1;
   gl_finish();
   if (tex) glDeleteTextures(1, &tex);
-  unsigned cleanup_error = drain_gl_errors();
+  int cleanup_error = drain_errors();
   return egl_api.destroy_image(egl_api.display, image) && !cleanup_error;
 }
 
@@ -467,7 +490,7 @@ static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, 
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   memset(got, 0, (size_t)cw * TEST_H * 4u);
   glReadPixels(0, 0, cw, TEST_H, GL_RGBA, GL_UNSIGNED_BYTE, got);
-  if (drain_gl_errors()) return -1;
+  if (drain_errors()) return -1;
   for (int y = 0; y < TEST_H; y++) {
     for (int x = 0; x < cw; x++) {
       const u8 *g = got + ((TEST_H - 1 - y) * cw + x) * 4;
@@ -483,8 +506,10 @@ static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, 
   return 1;
 }
 
-static int direct_verify(unsigned tex, const u8 *src, int cw, int ch, int stride, int rows)
+static int direct_verify(imported_image *imported, const decoder_image *image, int cw, int ch)
 {
+  const u8 *src = image->data;
+  int stride = image->stride, rows = image->rows;
   if (cw <= 0 || cw > MAX_TEST_W || ch < TEST_H) return -2;
   int best_start = -1, best_span = 40;
   for (int s = 0; s <= ch - TEST_H; s += TEST_H) {
@@ -522,25 +547,29 @@ static int direct_verify(unsigned tex, const u8 *src, int cw, int ch, int stride
   glGenFramebuffers(1, &fbo);
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fbo_tex, 0);
-  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && !drain_gl_errors()) {
-    int bgra = verify_order(0, tex, best_start, cw, ch, stride, rows, got);
-    int rgba = verify_order(1, tex, best_start, cw, ch, stride, rows, got);
+  unsigned status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  if (!drain_errors() && status == GL_FRAMEBUFFER_COMPLETE && import_image(imported, image)) {
+    int bgra = verify_order(0, imported->tex, best_start, cw, ch, stride, rows, got);
+    int rgba = gl_ready > 0 ? verify_order(1, imported->tex, best_start, cw, ch, stride, rows, got) : -1;
     if (bgra >= 0 && rgba >= 0 && (bgra || rgba)) result = bgra && rgba ? -1 : rgba;
   }
-  glBindFramebuffer(GL_FRAMEBUFFER, (unsigned)prev_fbo);
-  glDeleteFramebuffers(1, &fbo);
-  glDeleteTextures(1, &fbo_tex);
+  if (gl_ready > 0) {
+    glBindFramebuffer(GL_FRAMEBUFFER, (unsigned)prev_fbo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &fbo_tex);
+  }
   ihu_free(got);
   return result;
 }
 
-static int probe_image(unsigned tex, const decoder_image *image, int cw, int ch)
+static int probe_image(imported_image *imported, const decoder_image *image, int cw, int ch)
 {
   if (direct_cur_gen != image->gen) {
     direct_cur_gen = image->gen;
     direct_looks = 0;
   }
-  int res = direct_verify(tex, image->data, cw, ch, image->stride, image->rows);
+  int res = direct_verify(imported, image, cw, ch);
+  if (gl_ready < 0 || direct_policy == DIRECT_POLICY_NO) return DECODER_DIRECT_OFF;
   if (res == -1 && ++direct_looks < 600) return DECODER_DIRECT_PROBE;
   if (res >= 0) {
     direct_order = res;
@@ -592,20 +621,6 @@ static int setup_pipeline(void)
   }
   gl_prog = prog;
   return 1;
-}
-
-static int drain_errors(void)
-{
-  for (int i = 0; i < 8; i++) {
-    unsigned error = glGetError();
-    if (!error) return i;
-    if (error == GL_CONTEXT_LOST) {
-      gl_view_state = 0;
-      gl_ready = -1;
-      return -1;
-    }
-  }
-  return 8;
 }
 
 static void draw_locked(void)
@@ -660,26 +675,14 @@ static void draw_locked(void)
   }
   int align_changed = 0;
   if (gl_ready > 0) {
-    void *egl_image = 0;
-    unsigned tex = 0;
-    int mode = image.mode;
-    if (mode) {
-      if (direct_policy != DIRECT_POLICY_GOOD) set_try_mark(1);
-      drain_gl_errors();
-      egl_image = make_egl_image((u32)(size_t)image.data, image.stride, image.rows * 3 / 2);
-      if (egl_image) {
-        make_nearest_tex(&tex);
-        if (tex) glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, egl_image);
-      }
-      if (!tex || drain_gl_errors()) {
-        mode = DECODER_DIRECT_OFF;
-        direct_policy = DIRECT_POLICY_NO;
-        decoder_set_direct_enabled(0);
-      }
-    }
+    imported_image imported = { 0 };
+    int mode = image.mode, draw_error = 0;
     int use_direct = mode == DECODER_DIRECT_ALL;
-    if (image.mode == DECODER_DIRECT_ALL && !use_direct) goto release;
     if (use_direct) {
+      if (drain_errors() < 0 || !import_image(&imported, &image)) {
+        mode = DECODER_DIRECT_OFF;
+        goto release;
+      }
       const direct_prog_t *dp = &direct_progs[direct_order];
       const float part[2] = { 0.0f, 1.0f };
       const float size[2] = { (float)fw, (float)fh };
@@ -751,22 +754,22 @@ static void draw_locked(void)
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
       glDisable(GL_BLEND);
     }
-    if (mode == DECODER_DIRECT_PROBE) mode = probe_image(tex, &image, fw, fh);
+    if (mode == DECODER_DIRECT_PROBE) {
+      if (!drain_errors()) mode = probe_image(&imported, &image, fw, fh);
+      if (gl_ready < 0) goto release;
+    }
     if (!enabled) glDisableVertexAttribArray(0);
     if ((unsigned)buf != gl_vbo) glBindBuffer(GL_ARRAY_BUFFER, (unsigned)buf);
     glVertexAttribPointer(0, size, (unsigned)type, (unsigned char)normalized, stride, ptr);
     gl_view_state = 1;
 release:
+    if (image.mode && gl_ready > 0) draw_error = drain_errors();
     if (gl_ready < 0 && !gl_view_state) {
-      if (image.mode) {
-        int released = !egl_image || egl_api.destroy_image(egl_api.display, egl_image);
-        decoder_release_gl(released ? DECODER_DIRECT_OFF : -1);
-      }
+      if (image.mode) decoder_release_gl(imported.handle ? -1 : DECODER_DIRECT_OFF);
       return;
     }
     if (image.mode) {
-      unsigned draw_error = drain_gl_errors();
-      if (!release_image(egl_image, tex)) mode = -1;
+      if (!release_image(imported.handle, imported.tex)) mode = -1;
       else if (use_direct && draw_error) {
         mode = DECODER_DIRECT_OFF;
         direct_policy = DIRECT_POLICY_NO;
@@ -780,6 +783,7 @@ release:
         set_try_mark(0);
       }
       decoder_release_gl(mode);
+      if (gl_ready < 0 && !gl_view_state) return;
     }
   } else if (image.mode) {
     decoder_release_gl(DECODER_DIRECT_OFF);

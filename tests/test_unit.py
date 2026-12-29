@@ -106,6 +106,7 @@ DIRECT_STORIES = [
     "direct_crash_once", "direct_crash_twice", "direct_small", "direct_cluster_crop",
     "direct_no_finish", "direct_no_display", "direct_context", "direct_ambiguous", "direct_hidden", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return",
+    "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
     "direct_draw_failure", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
     "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_import_failure",
 ]
@@ -328,7 +329,7 @@ class Direct:
     reads = 0
     import_failure = False
     draw_failure = False
-    gl_error = draw_errors = rejected_imports = 0
+    gl_error = draw_errors = rejected_imports = context_losses = 0
 
     @classmethod
     def check_released(cls, addr):
@@ -496,7 +497,7 @@ def omx_state(d, new):
 
 
 track_textures = STORY in ("gltextures", "glpartial", "glcontextwait")
-gl_calls = [] if track_textures or STORY in ("glhome", "glcamera", "vbofail", "glvertices", "direct_context") else None
+gl_calls = [] if track_textures or STORY in ("glhome", "glcamera", "vbofail", "glvertices", "direct_context", "direct_probe_loss") else None
 
 
 def on_call(_uc, at, _size, _):
@@ -1028,21 +1029,26 @@ def on_call(_uc, at, _size, _):
                         p[6] = p[14] * p[15] * 3 // 2
         elif what == 0x7F004000:
             assert u32(a) == 0x10 and u32(a + 8) == 1
-            if STORY == "reorder_unsupported":
+            if STORY in ("reorder_unsupported", "direct_partial_no_reorder"):
                 r = 0x8000101A
             elif n == "omx.get":
                 w32(a + 12, dec.reorder)
             else:
                 dec.reorder = u32(a + 12)
                 dec.reorder_sets.append(dec.reorder)
+    elif (n == "omx.allocate" and STORY in ("direct_partial", "direct_partial_no_reorder")
+          and dec.ports[1][4] > 6 and len(dec.buffers[1]) == 2 and not dec.allocation_failures):
+        dec.allocation_failures += 1
+        r = 1
     elif (n == "omx.allocate" and not dec.reorder and len(dec.buffers[1]) == 2 and
           (STORY == "reorder_partial_stuck" or (STORY == "reorder_partial" and not dec.allocation_failures))):
         dec.allocation_failures += 1
         r = 1
     elif (n == "omx.allocate" and STORY in ("direct_alloc_idle", "direct_alloc_pending", "direct_no_egl", "direct_no_destroy")
           and arg(2) == 1 and len(dec.buffers[1]) == 6 and dec.ports[1][4] > 6):
-        if STORY == "direct_alloc_idle":
+        if STORY == "direct_alloc_idle" and not dec.allocation_failures:
             soon_done.append((now + 120, lambda: omx_state(dec, 2)))
+        dec.allocation_failures += 1
         r = 0x80001000
     elif n == "omx.allocate":
         b = alloc(0x4C)
@@ -1233,6 +1239,8 @@ def on_call(_uc, at, _size, _):
         Direct.pending_gpu.clear()
     elif n == "glReadPixels":
         uc.mem_write(arg(6), Direct.read_pixels(arg(2), arg(3)))
+        if STORY == "direct_import_loss":
+            Direct.gl_error = 0x0507
     elif n == "eglGetCurrentDisplay":
         assert Direct.in_render
         r = 0xE610 if Direct.enabled and STORY != "direct_no_display" else 0
@@ -1286,6 +1294,9 @@ def on_call(_uc, at, _size, _):
     elif n == "glUniform3fv" and STORY == "framepitch":
         drawn["bounds"] = struct.unpack("<3f", uc.mem_read(arg(2), 12))
     elif n == "glTexImage2D":
+        if STORY == "direct_probe_loss" and arg(8) and not Direct.context_losses:
+            Direct.context_losses += 1
+            Direct.gl_error = 0x0507
         if track_textures:
             name = drawn["bind"]
             if drawn.get("exhausted") or name in drawn["fail_once"] or drawn.get("fail_format") == arg(6):
@@ -7125,6 +7136,48 @@ def direct_no_egl():
     host_quit()
     advance(5000)
     check_clean_exit()
+
+
+def direct_import_loss():
+    connected()
+    advance(6000)
+    check("context loss during readback retains the attached output without further draws",
+          Direct.reads == 1 and Direct.images and Direct.textures and Direct.pending_gpu
+          and not Decoder.freed and props["live"] == -6, props)
+    host_quit()
+    advance(3000)
+    check("unconfirmed GPU completion blocks reuse and reports failure",
+          exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+
+
+def direct_probe_loss():
+    connected()
+    check("first packed upload loses the context", until(lambda: Direct.context_losses, 3000))
+    advance(300)
+    check("the suspended probe leaves no GPU work or imported siblings",
+          not Direct.images and not Direct.textures and not Direct.pending_gpu and not Direct.reads
+          and gl_calls[-1:] == ["glGetError"] and props["live"] == 2, gl_calls[-5:])
+    lose_context()
+    check("a replacement context probes and renders direct video",
+          until(lambda: Direct.direct_draws > 10, 1800) and Direct.reads >= 2 and not drawn.get("enabled")
+          and drawn.get("attrib") == (0, 4, 0x1406, 0, 0, 0), props)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def direct_partial():
+    connected()
+    live()
+    advance(800)
+    expected_sets = [0] if STORY == "direct_partial" else []
+    check("one transient direct allocation failure recovers with stock ordering and capacity",
+          Decoder.allocation_failures == Decoder.freed == 1 and Decoder.ports[1][4] == 6
+          and Decoder.reorder_sets == expected_sets and Decoder.reorder == 1 and not Direct.reads
+          and drawn["n"] > 20 and props["live"] == 2, (Decoder.reorder_sets, Decoder.freed, props))
+
+
+direct_partial_no_reorder = direct_partial
 
 
 def direct_context():
