@@ -21,6 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
+    "pendingresetinput", "pendingresetread", "pendingresetinputunplug", "pendingresetgap",
     "pendingreset", "pendingresetunplug", "steadyreleased", "steadychanged", "steadystream",
     "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
@@ -2251,6 +2252,44 @@ def pendingreset():
 
 
 pendingresetunplug = pendingreset
+
+
+def pendingresetinput():
+    gap = STORY == "pendingresetgap"
+    Car.grant_delay = 15500 if gap else 4500
+    connected()
+    check("the start is outstanding", until(lambda: Car.asked_phone, 2000) and not Car.stream)
+    if gap:
+        check("Home falls between attempts", until(lambda: Car.says == [3, 6], 13000))
+    place(3)
+    before = len(Car.written)
+    if STORY == "pendingresetread":
+        Car.blocked_read, Car.failed_reads = 0xC2ADC, 1
+    elif not gap:
+        Car.put(0xD03AC, Car.INPUT + 0x100)
+    advance(1800)
+    check("the unreconciled grant permits Restart",
+          now_is("live", "canRestart", "stopping") == (-6, 1, 0) and not Car.stream, props)
+    press(6, 1)
+    advance(400)
+    check("Restart clears the warning without a second request",
+          now_is("live", "requested", "layoutState") == (0, 0, 3) and len(Car.asked_phone) == 1, props)
+    unplug = STORY == "pendingresetinputunplug"
+    if unplug:
+        Car.unplug()
+        check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
+    host_quit()
+    advance(400)
+    check("Restart cannot certify an unverified start without a disconnect",
+          exit_state.get("rc") == (0 if unplug else 1) and not Car.stream, exit_state)
+    advance(2200)
+    check("the delayed callback runs only while connected", Car.stream == (not unplug))
+    check("no writes through an unverified claim",
+          Car.says == ([3, 6] if gap else [3]) and not any(
+              a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:]), Car.says)
+
+
+pendingresetread = pendingresetinputunplug = pendingresetgap = pendingresetinput
 
 
 def steadyreleased():

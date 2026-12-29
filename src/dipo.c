@@ -211,11 +211,17 @@ int dipo_ipc_used(void)
   return ipc_q != 0;
 }
 
+static void finish_start(int reconciled)
+{
+  if (!reconciled && pending_start.screen && !pending_start.confirmed) unanswered_start = 1;
+  pending_start.screen = 0;
+}
+
 int dipo_reset_after_loss(int active)
 {
   int uncertain = active && (dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
   ipc_q = 0;
-  pending_start.screen = 0;
+  finish_start(0);
   dipo_taken = dipo_release_pending = dipo_own_status = dipo_resized = 0;
   dipo_pending_echo = 0;
   carplay_busy = 0;
@@ -311,7 +317,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     st = ipc_q->state;
     if (st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
-      if (pending_start.screen && !pending_start.confirmed) unanswered_start = 1;
+      finish_start(0);
       pending_start.confirmed = 0;
       pending_start.screen = dipo_st.screen;
       pending_start.input = dipo_st.input;
@@ -640,18 +646,13 @@ int dipo_release_display(enum dipo_release_mode mode)
 {
   int had_view = dipo_taken, had_own = dipo_own_status, timed_out = 0;
   if (!had_view && !dipo_release_pending) {
-    int unresolved = pending_start.screen != 0 || unanswered_start;
-    pending_start.screen = 0;
-    return !unresolved || mode == DIPO_EXHAUSTED;
+    finish_start(0);
+    return !unanswered_start || mode == DIPO_EXHAUSTED;
   }
   dipo_taken = dipo_release_pending = dipo_own_status = 0;
   int released = (!pending_start.screen || (pending_start.confirmed && !unanswered_start) ||
                   await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500)) &&
                  release_display(had_view, had_own);
-  if (timed_out) {
-    unanswered_start = 1;
-    if (released && mode == DIPO_RETRY) return 1;
-  }
-  pending_start.screen = 0;
-  return released && !timed_out && (!unanswered_start || mode == DIPO_RETRY);
+  finish_start(released && !timed_out);
+  return released && (mode == DIPO_RETRY || (!timed_out && !unanswered_start));
 }
