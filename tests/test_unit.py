@@ -35,7 +35,7 @@ STORIES = [
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
-    "refill", "refillhard", "refillsplit", "refillbare", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
+    "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -2262,11 +2262,66 @@ def slowcopy():
 longcopy = stuckcopy = slowcopy
 
 
+def refillids():
+    connected()
+    live()
+    sps, pps = settings(*Car.size)
+
+    def parameter(pic, seq):
+        fields = ue(pic) + ue(seq) + "".join(f"{v:08b}" for v in pps[1:])[2:]
+        fields += "0" * (-len(fields) % 8)
+        return b"\x28" + int(fields, 2).to_bytes(len(fields) // 8, "big")
+
+    def send(*units, wait=150):
+        assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(wait)
+
+    def reject_once(b):
+        Decoder.refill = None
+        return 0x80001005
+
+    key0 = b"\x25\xb8" + b"\x55" * 200
+    key1 = b"\x25\xb4" + b"\x55" * 200
+    pps1 = parameter(1, 0)
+    send(sps, pps1)
+    Decoder.refill = reject_once
+    advance(150)
+    draws = drawn["n"]
+    send(key0)
+    advance(3500)
+    check("a bare IDR for an older PPS keeps the configured component drawing",
+          not Decoder.freed and len(Decoder.free_out) == 5 and drawn["n"] > draws + 150 and Car.says == [3])
+    for reason, units in (
+        ("unknown PPS", (sps, pps1, key0)),
+        ("unknown SPS", (sps, parameter(1, 1), key1)),
+        ("truncated slice", (sps, pps1, b"\x25\x01")),
+        ("conflicting slice", (sps, pps1, key1, key0)),
+    ):
+        before = len(Decoder.given)
+        send(*units)
+        check(f"healthy outputs stay active on inline IDR rejection for {reason}",
+              b"".join(b"\0\0\0\1" + u for u in units) in Decoder.given[before:]
+              and not Decoder.freed and len(Decoder.free_out) == 5)
+    send(sps, wait=0)
+    send(pps1, key0)
+    check("a split pair must match the slice PPS", not Decoder.freed and len(Decoder.free_out) == 5)
+    send(sps, wait=0)
+    send(pps1, key1)
+    check("a matching nonzero PPS restores all outputs from split records",
+          Decoder.freed == 1 and len(Decoder.free_out) == 6 and Decoder.configured and Car.says == [3])
+    send(sps, pps1)
+    Decoder.refill = reject_once
+    advance(150)
+    send(key1)
+    check("a bare IDR can reuse a matching nonzero PPS",
+          Decoder.freed == 2 and len(Decoder.free_out) == 6 and Decoder.configured and Car.says == [3])
+
+
 def refillbare():
     connected()
     live()
     config = settings(*Car.size)
-    key = b"\x25" + b"\x55" * 200
+    key = b"\x25\xb8" + b"\x55" * 200
     start_code = b"\0\0\0\1"
     prefix = b"".join(start_code + u for u in config)
     bare = start_code + key
@@ -2317,7 +2372,7 @@ def refill():
     def send(*units):
         assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
 
-    key = b"\x25" + b"\x55" * 200
+    key = b"\x25\xb8" + b"\x55" * 200
     config = settings(*Car.size)
 
     def inject(b):
