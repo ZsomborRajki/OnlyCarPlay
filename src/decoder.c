@@ -62,6 +62,7 @@ typedef struct { int w, h, x, y, cw, ch; } stream_spec;
 static stream_spec want_spec, active_spec;
 static volatile int gen_asked, gen_done, running, shutdown_failed, threads_ready;
 static sys_lock dec_lock;
+static int submitting, generation_pending;
 static HANDLE ev_work, ev_room, ev_state, ev_filled;
 
 volatile unsigned decoder_frames;
@@ -289,6 +290,12 @@ static omx_buf *take_input_buf(int gen)
   return 0;
 }
 
+static void request_generation_locked(void)
+{
+  if (submitting) generation_pending = 1;
+  else gen_asked++;
+}
+
 static int feed_omx(int gen, const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
 {
   u32 at = 0, total = an + bn;
@@ -315,10 +322,18 @@ static int feed_omx(int gen, const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
     for (int i = 0; ; i++) {
       sys_lock_enter(&dec_lock);
       int active = running && gen == gen_asked;
+      submitting = active;
       sys_lock_leave(&dec_lock);
       if (!active) break;
       err = comp->empty_buf(comp, buf);
-      if (err != OMX_ERR_RETRY || i == 500) break;
+      sys_lock_enter(&dec_lock);
+      submitting = 0;
+      if (generation_pending) {
+        generation_pending = 0;
+        gen_asked++;
+      }
+      sys_lock_leave(&dec_lock);
+      if (gen != gen_asked || err != OMX_ERR_RETRY || i == 500) break;
       Sleep(1);
     }
     if (err) {
@@ -650,7 +665,7 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   want_spec.ch = crop_h;
   q_out = q_in;
   running = 1;
-  gen_asked++;
+  request_generation_locked();
   sys_lock_leave(&dec_lock);
   SetEvent(ev_room);
   SetEvent(ev_work);
@@ -832,7 +847,7 @@ void decoder_stop(void)
   if (!threads_ready) return;
   sys_lock_enter(&dec_lock);
   running = 0;
-  gen_asked++;
+  request_generation_locked();
   sys_lock_leave(&dec_lock);
   SetEvent(ev_room);
   SetEvent(ev_work);
@@ -842,7 +857,7 @@ int decoder_stopped(void)
 {
   if (!threads_ready) return 1;
   sys_lock_enter(&dec_lock);
-  int res = shutdown_failed ? -1 : (!running && gen_done == gen_asked);
+  int res = shutdown_failed ? -1 : (!running && !submitting && gen_done == gen_asked);
   sys_lock_leave(&dec_lock);
   return res;
 }
