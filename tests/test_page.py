@@ -156,18 +156,19 @@ check("waiting full screen shows USB hint and Cancel",
 
 
 def test_startup():
-    # Exercise Qt's asynchronous XMLHttpRequest against a disposable loopback service.
     button = part("startup")
+    label_item = part("startupLabel")
     calls = []
     state = {"storeId": "0x000000C1", "autostart": "0x00000000"}
+    post_reply = {"status": 200, "body": {"ok": True}}
 
     class Homebrew(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def respond(self, obj):
+        def respond(self, obj, status=200):
             calls.append((self.command, self.path))
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(obj).encode())
@@ -176,7 +177,7 @@ def test_startup():
             self.respond(state if self.path == "/api/state" else {})
 
         def do_POST(self):
-            self.respond({"ok": not state.get("reject")})
+            self.respond(post_reply["body"], post_reply["status"])
 
     def choose(expected):
         tap("startup")
@@ -206,9 +207,40 @@ def test_startup():
         choose("is off")
         check("only the confirmed choices were posted", [path for method, path in calls if method == "POST"] ==
               ["/api/autostart?id=0x000000E5", "/api/autostart?id=0"])
-        state["reject"] = True
+        stick_error = "Homebrew's recovery stick is plugged in: nothing of Homebrew starts by itself now. Take it out first."
+        post_reply["body"] = {"ok": False, "error": stick_error}
+        choose("Tap to turn off")
+        choose(stick_error)
+        QTest.qWait(30)
+        look("startup-error")
+        btn_rect = button.mapRectToScene(button.boundingRect())
+        txt_rect = label_item.mapRectToScene(label_item.boundingRect())
+        check("long Homebrew error wraps cleanly inside startup button",
+              label_item.property("lineCount") > 1 and
+              not label_item.property("truncated") and
+              btn_rect.contains(txt_rect) and
+              button.height() > 82,
+              (label_item.property("lineCount"), btn_rect, txt_rect))
+        markup_error = "<b>Only installed apps</b><br>next"
+        post_reply["body"] = {"ok": False, "error": markup_error}
+        choose("Tap to turn off")
+        choose(markup_error)
+        QTest.qWait(30)
+        check("HTML-like Homebrew error stays plain text",
+              label_item.property("text") == markup_error and
+              label_item.property("lineCount") == 1,
+              (label_item.property("text"), label_item.property("lineCount")))
+        post_reply["body"] = {"ok": False}
         choose("Tap to turn off")
         choose("Could not confirm")
+        post_reply["body"] = {"ok": False, "error": "   "}
+        choose("Tap to turn off")
+        choose("Could not confirm")
+        post_reply["status"] = 500
+        post_reply["body"] = {"ok": False, "error": "Out of memory."}
+        choose("Tap to turn off")
+        choose("Could not confirm")
+        post_reply["status"] = 200
         state.clear()
         choose("Open Homebrew")
         server.shutdown()

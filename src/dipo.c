@@ -678,7 +678,6 @@ void dipo_confirm_start(void)
 
 static int classify_geom(const u32 *v, int n)
 {
-  // The height distinguishes the two layouts. Check the remaining words once.
   int full = v[1] == FULL_H;
   const u32 *expected = full ? full_geom : stock_geom;
   for (int i = 0; i < n; i++) {
@@ -709,8 +708,6 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
   const u32 *future = on ? full_geom : stock_geom;
   const u32 *visible = visible_full ? full_geom : stock_geom;
   int update_told = dipo_st.told && (next != on || rate != FRAME_RATE);
-  // classify_geom also accepts full size at 30 fps. Correct that rate even
-  // when the dimensions already match.
   int update_settings = has != visible_full || cur[5] != FRAME_RATE;
   if (on && (recheck || !dipo_taken || dipo_st.status != dipo_prev_status || update_told || update_settings)) {
     int status = dipo_check_status(dipo_st.status, recheck);

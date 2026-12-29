@@ -51,7 +51,7 @@ While parked, leave the iPhone unplugged, open **Homebrew**, then open **iPlayVi
 
 [Homebrew 1.6.0](https://github.com/aaayd/SPAppstore/blob/1.6.0/docs/qtarbiter.md#L82-L93) makes one launch request about 75 seconds after a cold start, even without a phone connected. iPlayView then waits for USB as usual. A phone that connected earlier may need to be reconnected for full resolution. Homebrew can skip the next launch after an interrupted start.
 
-To turn it off, use the same control or tap **Starts with car** on iPlayView in **Homebrew → Installed**. Homebrew manages its own service. iPlayView only contacts its local API when you tap the control. This path has been tested in simulation and still needs in-car verification.
+To turn it off, use the same control or tap **Starts with car** on iPlayView in **Homebrew → Installed**. Homebrew manages its own service. iPlayView only contacts its local API when you tap the control and rechecks the current selection right before saving, though Homebrew 1.6.0's `/api/autostart` endpoint applies updates unconditionally. This path has been tested in simulation and still needs in-car verification.
 
 ## Stop, recover, or remove iPlayView
 

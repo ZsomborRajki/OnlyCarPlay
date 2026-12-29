@@ -122,11 +122,10 @@ Item {
                 anchors.bottomMargin: 20
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: action.width
-                height: 82
+                height: Math.max(82, startupLabel.implicitHeight + 28)
                 radius: 16
                 color: startupPress.pressed ? "#3e4e58" : "#1c2b34"
 
-                // Only contact Homebrew on demand. A second tap confirms the change.
                 property string prompt: "Start with car"
                 property string choice: ""
                 property var pending: null
@@ -169,7 +168,7 @@ Item {
                     choice = ""
                     prompt = "Checking Homebrew..."
                     request("GET", "state", function(state) {
-                        if (!state || state.storeId !== "0x000000C1" || !state.autostart) {
+                        if (!state || state.storeId !== "0x000000C1" || typeof state.autostart !== "string" || !state.autostart) {
                             report("Open Homebrew first, then try again")
                             return
                         }
@@ -186,8 +185,13 @@ Item {
                         }
                         prompt = "Saving in Homebrew..."
                         request("POST", "autostart?id=" + target, function(reply) {
-                            if (!reply || reply.ok !== true) report("Could not confirm. Check Homebrew.")
-                            else report(target === "0" ? "Start with car is off" : "Start with car is on")
+                            if (reply && reply.ok === true) {
+                                report(target === "0" ? "Start with car is off" : "Start with car is on")
+                                return
+                            }
+                            var reason = reply && reply.ok === false && typeof reply.error === "string"
+                                ? reply.error.replace(/\s+/g, " ").trim() : ""
+                            report(reason ? reason : "Could not confirm. Check Homebrew.")
                         })
                     })
                 }
@@ -203,8 +207,19 @@ Item {
                     }
                 }
                 Text {
-                    anchors.centerIn: parent
+                    id: startupLabel
+                    objectName: "startupLabel"
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 24
+                    anchors.rightMargin: 24
                     text: startup.prompt
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
                     font.pixelSize: 28
                     color: "#edf3f6"
                 }

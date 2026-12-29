@@ -2214,7 +2214,6 @@ def live(where=(10, 56, 748, 856)):
 
 
 def boot_wait():
-    # Homebrew opens the viewer by package ID. Sensus may still be starting DiPO.
     slot = running.index("DiPO.exe")
     running.pop(slot)
     start(initial_state=3, wait_ms=2500)
