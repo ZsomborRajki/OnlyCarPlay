@@ -78,4 +78,5 @@ void ring_mark_fresh_key(void);
 u32 ring_frames_in(void);
 
 int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr);
+int touch_prepare(void);
 void touch_on_press(void);

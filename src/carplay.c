@@ -245,6 +245,11 @@ static DWORD carplay_worker(void *unused)
       return 0;
     }
     if (ready && !refused && !draining && is_requested() && !active) {
+      if (!touch_prepare()) {
+        wanted = 0;
+        carplay_live = CARPLAY_LIVE_NO_TOUCH;
+        continue;
+      }
       if (!acquire_try_marker()) {
         wanted = 0;
         carplay_live = CARPLAY_LIVE_INTERRUPTED;
