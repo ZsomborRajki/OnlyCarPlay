@@ -255,6 +255,7 @@ static DWORD carplay_worker(void *unused)
     if (ending) {
       if (active || draining) continue;
       dipo_close();
+      dipo_release_owner();
       ending = 2;
       return 0;
     }
@@ -279,7 +280,7 @@ static DWORD carplay_worker(void *unused)
       if (!ready) {
         if (searched && now - searched < 2000) continue;
         searched = now | 1u;
-        if (carplay_link < 0) continue;
+        if (carplay_link < 0 && carplay_link != CARPLAY_LINK_RIVAL) continue;
         int link = dipo_attach();
         if (link == CARPLAY_LINK_NONE) continue;
         if (link < 0) {

@@ -48,6 +48,7 @@ STORIES = [
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
+    "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -189,7 +190,7 @@ def run(t, result=None):
     if stop is None:
         if t is gui and exiting:
             exit_state.update(rc=uc.reg_read(R[0]), elapsed=now - exiting, size=picture_size(), told=told(),
-                              freed=Decoder.freed, status=Car.get(0xC2ADC), queue=u32(Car.QUEUE + 16),
+                              freed=Decoder.freed, status=Car.get(Car.STATUS), queue=u32(Car.QUEUE + 16),
                               owner=Car.get(Car.SCREEN + 0x1C), stream=Car.stream,
                               cluster=(Cluster.regs[0x1B6], Cluster.regs[0x1B7]),
                               cluster_reserved=bool(Cluster.reserved),
@@ -230,6 +231,7 @@ def call(fn, *args):
 
 
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
+owned_mutexes = {}
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -358,7 +360,11 @@ def on_call(_uc, at, _size, _):
             r = handle("event " + (wstr(arg(3)) if arg(3) else ""))
             events[r] = bool(arg(2))
     elif n == "CreateMutexW":
-        r = handle("mutex " + (wstr(arg(2)) if arg(2) else ""))
+        mname = wstr(arg(2)) if arg(2) else ""
+        if mname:
+            last_error = 183 if owned_mutexes.get(mname, 0) > 0 else 0
+            owned_mutexes[mname] = owned_mutexes.get(mname, 0) + 1
+        r = handle("mutex " + mname)
     elif n == "ReleaseMutex":
         held.remove(files[arg(0)])
         r = 1
@@ -477,6 +483,10 @@ def on_call(_uc, at, _size, _):
     elif n in ("CloseHandle", "CloseToolhelp32Snapshot", "FindClose"):
         f = files.pop(arg(0), None)
         r = 1
+        if isinstance(f, str) and f.startswith("mutex ") and len(f) > 6:
+            mname = f[6:]
+            if owned_mutexes.get(mname, 0) > 0:
+                owned_mutexes[mname] -= 1
         if hasattr(f, "close"):
             f.close()
     elif n in ("DeleteFileW", "MoveFileW", "CreateDirectoryW"):
@@ -828,6 +838,17 @@ def settings(w, h):
 class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
+    SHIFT = -0x10 if STORY == "build_0f5d5c05" else 0
+    SUM = 0x0F5D5C05 if STORY == "build_0f5d5c05" else 0x4971FD1F
+    STATUS = 0xC2ADC + SHIFT
+    CLIENT_PTR = 0xD038C + SHIFT
+    SESSION = 0xD0390 + SHIFT
+    ASK_KIND = 0xD0398 + SHIFT
+    SCREEN_PTR = 0xD03A8 + SHIFT
+    INPUT_PTR = 0xD03AC + SHIFT
+    ASK = 0xD03B9 + SHIFT
+    ASK_NOT = 0xD03BC + SHIFT
+    STREAM = 0xD03ED + SHIFT
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
@@ -846,14 +867,18 @@ class Car:
 
     def begin():
         c, total = Car, 0x811C9DC5
-        for _ in range(0x1A000 // 4 - 1):
-            total = total * 0x01000193 & 0xFFFFFFFF
-        c.put(0x38000 - 4, total ^ (0x4971FD1F * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "other" else 1)
-        c.put(0xC2ADC, 6)
-        c.put(0xD038C, c.CLIENT)
-        c.put(0xD0390, 1)
-        c.put(0xD03A8, c.SCREEN, c.INPUT)
-        c.mem[0xD03BC] = 1
+        places = [c.STATUS, c.CLIENT_PTR, c.SESSION, c.ASK_KIND, c.SCREEN_PTR, c.INPUT_PTR, c.ASK, c.ASK_NOT, c.STREAM]
+        if STORY == "wrongplaces":
+            places[5] = 0
+        c.put(0x1E000, *places)
+        for off in range(0x1E000, 0x38000 - 4, 4):
+            total = ((total ^ c.get(off)) * 0x01000193) & 0xFFFFFFFF
+        c.put(0x38000 - 4, total ^ (c.SUM * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "other" else 1)
+        c.put(c.STATUS, 6)
+        c.put(c.CLIENT_PTR, c.CLIENT)
+        c.put(c.SESSION, 1)
+        c.put(c.SCREEN_PTR, c.SCREEN, c.INPUT)
+        c.mem[c.ASK_NOT] = 1
         c.put(c.CLIENT + 0x2C, 0)
         c.put(c.CLIENT + 0x3C, c.CLIENT + 0x100)
         c.put(c.CLIENT + 0x160, *c.UNIT)
@@ -875,15 +900,15 @@ class Car:
             c.put(c.TOLD + 0xC, 8, rate, 0, w, h, wm, hm)
             c.put(c.CLIENT + 0x2C, c.TOLD)
         c.size = struct.unpack_from("<2I", c.mem, c.TOLD + 0x18)
-        c.put(0xD0390, 2)
-        soon_done.append((now + 300, lambda: c.put(0xD0390, 4)))
+        c.put(c.SESSION, 2)
+        soon_done.append((now + 300, lambda: c.put(c.SESSION, 4)))
 
     def unplug():
-        Car.put(0xD0390, 1)
+        Car.put(Car.SESSION, 1)
         Car.put(Car.SCREEN + 0x1C, 0)
         Car.stop()
 
-    def phone(): return Car.get(0xD0390) in (3, 4)
+    def phone(): return Car.get(Car.SESSION) in (3, 4)
 
     def round():
         c, q = Car, Car.QUEUE
@@ -929,7 +954,7 @@ class Car:
         Car.event(lambda: Car.said(v))
 
     def said(v):
-        c, before = Car, Car.get(0xC2ADC)
+        c, before = Car, Car.get(Car.STATUS)
         if v != before:
             owner, popup = c.get(c.SCREEN + 0x1C), c.get(c.SCREEN + 0x58) == 3 and v == 5
             if popup:
@@ -939,10 +964,10 @@ class Car:
             elif v in (0, 1):
                 c.car_takes(2)
             elif v == 3 and owner != 3:
-                c.mem[0xD03B9] = 1
+                c.mem[c.ASK] = 1
             if not popup:
                 c.put(c.SCREEN + 0x58, v)
-            c.put(0xC2ADC, v)
+            c.put(c.STATUS, v)
         if not c.phone():
             return
         c.put(c.INPUT + 0x38, int(v == 3))
@@ -950,13 +975,13 @@ class Car:
             c.put(c.INPUT + 8, c.THREAD)
             c.mem[c.THREAD + 0xF0:c.THREAD + 0x100] = c.mem[c.INPUT + 0xC:c.INPUT + 0x1C]
             c.put(c.THREAD + 0x108, c.LIST, c.LIST, c.LIST + 2000)
-        if c.mem[0xD03B9]:
-            c.mem[0xD03B9] = 0
-            if not c.mem[0xD03BC] and c.get(0xD0398) == 0:
+        if c.mem[c.ASK]:
+            c.mem[c.ASK] = 0
+            if not c.mem[c.ASK_NOT] and c.get(c.ASK_KIND) == 0:
                 c.asked_phone.append(now)
                 soon_done.append((now + 300, lambda: c.event(c.phone_takes)))
-        if v != 3 or not c.mem[0xD03ED]:
-            c.mem[0xD03BC] = 0
+        if v != 3 or not c.mem[c.STREAM]:
+            c.mem[c.ASK_NOT] = 0
 
     def car_takes(owner):
         if Car.release_delay and owner == 0:
@@ -975,7 +1000,7 @@ class Car:
             c.put(c.SCREEN + 0x1C, 3)
         if not c.phone_sends or c.stream:
             return
-        c.stream, c.mem[0xD03ED], c.player = True, 1, "waits"
+        c.stream, c.mem[c.STREAM], c.player = True, 1, "waits"
         assert not u32(c.DATA + 20), "the player would end at once: the last one's stop is still set"
         sent = [0]
 
@@ -1030,7 +1055,7 @@ class Car:
             c.signal()
             soon_done.append((now + 40, c.stopped))
         c.stream = False
-        c.mem[0xD03ED] = 0
+        c.mem[c.STREAM] = 0
 
     def stopped():
         assert Car.player == "none" and not u32(Car.DATA + 20), "the player waits for its end forever"
@@ -3462,6 +3487,72 @@ def popupunread():
           until(lambda: drawn["n"] > before_drawn and props["live"] == 2, 700) and
           Car.says == [3] and Car.lost == 0 and Decoder.freed == 0,
           (drawn["n"] - before_drawn, props, Car.says, Car.lost, Decoder.freed))
+
+
+def build_0f5d5c05():
+    connected()
+    live()
+    advance(1500)
+    check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
+          now_is("car", "size", "live") == (2, 2, 2) and drawn["n"] > 60 and tap(),
+          (props, drawn["n"]))
+    place(3)
+    check("0F5D5C05 restores cleanly on Home",
+          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000) and
+          Car.get(Car.STATUS) == 6 and Decoder.freed == 1,
+          (props, Car.get(Car.STATUS), Decoder.freed))
+    host_quit()
+    advance(3000)
+    check("0F5D5C05 exits cleanly and releases owner mutex",
+          exit_state.get("rc") == 0 and owned_mutexes.get("CarPlayCoreOwner", 0) == 0,
+          (exit_state, owned_mutexes))
+
+
+def wrongplaces():
+    start()
+    place(4)
+    advance(600)
+    check("build missing a referenced global address is rejected without writes",
+          now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and
+          owned_mutexes.get("CarPlayCoreOwner", 0) == 0,
+          (props, Car.written, Car.says, owned_mutexes))
+
+
+def rival_mutex():
+    owned_mutexes["CarPlayCoreOwner"] = 1
+    start()
+    place(4)
+    advance(800)
+    check("existing CarPlayCoreOwner mutex reports rival without touching DiPO.exe",
+          now_is("car", "size", "live") == (-3, 0, 0) and not Car.written and not Car.says and not requests,
+          (props, Car.written, Car.says, requests))
+    owned_mutexes["CarPlayCoreOwner"] = 0
+    check("releasing rival mutex allows automatic attachment",
+          until(lambda: props.get("car") == 1, 3500) and owned_mutexes.get("CarPlayCoreOwner", 0) == 1,
+          (props, owned_mutexes))
+    press(2, 1)
+    check("activating sets full size before iPhone connects", until(lambda: props.get("size") == 2, 1000), props)
+    Car.connect()
+    live()
+    check("CarPlay runs cleanly after rival exits", tap())
+
+
+def rival_process():
+    running.append("Lysview.exe")
+    start()
+    place(4)
+    advance(800)
+    check("running rival process reports rival without touching DiPO.exe",
+          now_is("car", "size", "live") == (-3, 0, 0) and not Car.written and not Car.says and not requests,
+          (props, Car.written, Car.says, requests))
+    running.remove("Lysview.exe")
+    check("rival process exit allows automatic attachment",
+          until(lambda: props.get("car") == 1, 3500), props)
+    press(2, 1)
+    check("activating sets full size before iPhone connects", until(lambda: props.get("size") == 2, 1000), props)
+    Car.connect()
+    live()
+    check("CarPlay runs cleanly after rival process exits", tap())
 
 
 def refused():
