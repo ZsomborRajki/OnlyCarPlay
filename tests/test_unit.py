@@ -2712,10 +2712,21 @@ def submitstop():
     check("the reserved attempt enters OMX before the generation advances",
           len(attempts) == prior + 1 and attempts[-1] == attempts[1] and worker.wake == NEVER
           and not any(u32(addr) == 2 for addr in generation_candidates))
+    if resize:
+        notifications, draws = Decoder.notifications, drawn["n"]
+        old_inputs, outputs = len(Decoder.inputs), len(Decoder.free_out)
+        check("resize waits for a new picture", now_is("live", "pictureHeight") == (1, 0), props)
     Decoder.ready = now
     advance(20)
     check("callbacks run while submission is blocked",
           not Decoder.inputs and not pending and not Decoder.freed and worker.wake == NEVER)
+    if resize:
+        advance(60)
+        check("old output stays out of the refill queue during resize",
+              old_inputs and len(Decoder.free_out) == outputs - old_inputs and worker.wake == NEVER and not Decoder.freed)
+        check("old output cannot publish or activate the replacement stream",
+              Decoder.notifications == notifications and drawn["n"] == draws
+              and now_is("live", "pictureHeight") == (1, 0), props)
     if stuck:
         advance(9000)
         check("a hung submission times out without freeing the component",
@@ -2731,7 +2742,8 @@ def submitstop():
           and len(attempts) == prior + 1 and Decoder.freed == 1)
     advance(600)
     if resize:
-        check("the new stream plays", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480), props)
+        check("the new stream plays", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480)
+              and Decoder.notifications > notifications and drawn["n"] > draws and drawn[0x1909][:2] == (748, 480), props)
     else:
         check("stop finishes normally", props["live"] == 0 and not Decoder.buffers[0], props)
 

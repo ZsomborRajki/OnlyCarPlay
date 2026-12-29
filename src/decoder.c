@@ -576,7 +576,7 @@ static int is_covered_frame(u32 ts, u32 start_gen)
 
 static int capture_active_locked(void)
 {
-  return capture_on && running && gen_done == gen_asked;
+  return capture_on && running && !generation_pending && gen_done == gen_asked;
 }
 
 static void publish_batch(omx_buf **batch, u32 count)
