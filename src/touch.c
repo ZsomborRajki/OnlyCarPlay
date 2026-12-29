@@ -87,7 +87,7 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
   u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
   u32 point = __atomic_load_n(&press->point, __ATOMIC_RELAXED);
   if (pressed && __atomic_load_n(&press->picture, __ATOMIC_RELAXED) != picture) return -1;
-  int best = -1, distance = 0, grace = 0;
+  int best = -1, distance = 0;
   for (int end = n, from; end > 0; end = from) {
     from = end - 1;
     u32 finger = hist[from].finger;
@@ -110,10 +110,9 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
     if (i < n || (last->down && delta < 0 && end < n)) continue;
     best = from;
     distance = d;
-    if (delta >= 0 || (!d && point != 1 && last->down)) return best;
-    grace = (d || point == 1) ? PRESS_GRACE_MS : PRESS_RETRY_MS;
+    if (point != 1 && d == 0 && (delta >= 0 || last->down)) return best;
   }
-  return (int)(now - at) < grace ? -1 : best;
+  return (int)(now - at) < PRESS_GRACE_MS ? -1 : best;
 }
 
 static int can_dispatch(void)

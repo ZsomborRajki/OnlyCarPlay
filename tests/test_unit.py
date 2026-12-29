@@ -2874,6 +2874,30 @@ def touchorder():
     advance(16)
     delivered(7)
 
+    Car.touch(3, (300, 400), (300, 400))
+    advance(22)
+    press(3, point)
+    advance(1)
+    Car.touch(4, (319, 400), (319, 400))
+    advance(500)
+    delivered(3)
+
+    way = [(300 + 10 * i, 400) for i in range(20)]
+    Car.touch(8, (300, 400), (300, 400))
+    advance(22)
+    press(3, point)
+    advance(5)
+    Car.touch(6, *way)
+    advance(4)
+    check("a precise live swipe supersedes a buffered tap on the next poll",
+          Car.fingers == [6] and Car.touches == [(1, 290, 344)], (Car.fingers, Car.touches))
+    advance(500)
+    check("the swipe reaches the phone once without a preceding click", Car.fingers == [6] and
+          Car.touches == [(int(i < len(way) - 1), x - 10, y - 56) for i, (x, y) in enumerate(way)],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
     for other in ((550, 590), (319, 400)):
         Car.touch(3, (300, 400), (300, 400))
         advance(11)
@@ -2930,6 +2954,9 @@ def touchorder():
     advance(25)
     press(3, point)
     advance(8)
+    check("a completed tap waits for late samples", not Car.fingers and not Car.touches,
+          (Car.fingers, Car.touches))
+    advance(4)
     delivered(2)
     press(3, point)
     advance(3)
