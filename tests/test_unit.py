@@ -50,7 +50,7 @@ from unicorn.arm_const import *
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
 PKG = str(OUT / "pkg")
 UNIT = str(OUT / "test" / STORY)
-HOME = "\\HDD3\\Qt\\0x000000CE\\"
+HOME = "\\HDD3\\Qt\\0x000000E5\\"
 EXE = "iPlayView.exe"
 STUBS, HEAP, HEAP_SIZE, STACKS, STACK, BACK, SHARED = 0x70000000, 0x20000000, 0x08000000, 0x60000000, 0x100000, 0x700FFF00, 0x58000000
 R = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
@@ -224,7 +224,7 @@ activations = []
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000CE\\data(?:\\(?:full-try|plain-try|cluster\.cfg|plane\.(?:try|own|fix)))?", re.I)
+MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.cfg|plane\.(?:try|own|fix)))?", re.I)
 
 
 class Cluster:
@@ -1172,7 +1172,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600):
         put(HOME + "data\\out\\" + old, b"old")
     layout = LAYOUTS[initial_state]
     cmd = alloc(256)
-    wput(cmd, '0x00000004 0x000000CE "" "" 0:3:1:0:0x0a:2')
+    wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
     Car.begin()
     before()
     gui = Thread(base + entry, (1, 0, cmd), "first thread")

@@ -47,8 +47,8 @@ class PackageTests(unittest.TestCase):
 
     def test_manifest_identity(self):
         common = self.manifest["Common"]
-        self.assertEqual(common["PackageID"], "0x000000CE")
-        self.assertEqual(common["PartNumber"], '"49000186AA"')
+        self.assertEqual(common["PackageID"], "0x000000E5")
+        self.assertEqual(common["PartNumber"], '"49000229AA"')
         self.assertEqual(common["ViewProcessName"], f'"{EXE}"')
         self.assertEqual(common["ApplicationName"], '"iPlayView"')
         self.assertEqual(common["LegacyName"], common["ApplicationName"])
@@ -116,22 +116,22 @@ class PackageTests(unittest.TestCase):
             self.assertEqual([m["P"] for m in modules], ["HDD3\\deploytemp\\", "SD\\deploytemp\\"])
             icon_files = [f[0] for f in modules[1]["files"]]
             self.assertEqual(icon_files, [
-                "..\\Qt\\APPICON\\0x000000CE001.png",
-                "..\\Qt\\OTAICON\\0x000000CE001.png",
+                "..\\Qt\\APPICON\\0x000000E5001.png",
+                "..\\Qt\\OTAICON\\0x000000E5001.png",
             ])
             subprocess.check_call([
                 sys.executable, str(ROOT / "ihu" / "vbf.py"), "unpack", str(vbf_path), str(unpacked),
             ], stdout=subprocess.DEVNULL)
-            app_root = unpacked / "HDD3" / "Qt" / "0x000000CE" / "app"
+            app_root = unpacked / "HDD3" / "Qt" / "0x000000E5" / "app"
             for rel in {EXE, "ManifestFile.ini", *ICONS, *COPIES}:
                 self.assertEqual((app_root / rel).read_bytes(), (PACKAGE / rel).read_bytes(), rel)
-            self.assertTrue((unpacked / "HDD3" / "Qt" / "0x000000CE" / "data" / "placeholder.txt").is_file())
+            self.assertTrue((unpacked / "HDD3" / "Qt" / "0x000000E5" / "data" / "placeholder.txt").is_file())
             self.assertEqual(
-                (unpacked / "SD" / "Qt" / "APPICON" / "0x000000CE001.png").read_bytes(),
+                (unpacked / "SD" / "Qt" / "APPICON" / "0x000000E5001.png").read_bytes(),
                 (PACKAGE / "app_pane.png").read_bytes(),
             )
             self.assertEqual(
-                (unpacked / "SD" / "Qt" / "OTAICON" / "0x000000CE001.png").read_bytes(),
+                (unpacked / "SD" / "Qt" / "OTAICON" / "0x000000E5001.png").read_bytes(),
                 (PACKAGE / "icon.png").read_bytes(),
             )
 

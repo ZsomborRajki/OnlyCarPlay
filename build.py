@@ -81,7 +81,7 @@ def package():
         shutil.rmtree(PKG)
     (PKG / "qml").mkdir(parents=True)
     shutil.copy(APP / "qml" / "main.qml", PKG / "qml")
-    for name, side, share in (("app_pane", 84, 0.72), ("icon", 84, 0.72), ("mini", 80, 0.80), ("tile_icon", 176, 0.80)):
+    for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
     licenses = PKG / "licenses"
