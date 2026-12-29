@@ -16,6 +16,7 @@ from frame_trace import FrameTrace
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
+    "boot_wait", "full_rate",
     "autolaunch_late_grant",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand", "manual_try_again_retry",
@@ -2210,6 +2211,30 @@ def live(where=(10, 56, 748, 856)):
         press(2, 1)
     check("the page says that it asks", until(lambda: props["live"] == 1, 1500), props)
     check("the picture comes, in its place", until(lambda: "at" in drawn, 5000) and drawn["at"] == place_of(*where) and now_is("live", "pictureHeight") == (2, where[3]), (drawn, props))
+
+
+def boot_wait():
+    # Homebrew opens the viewer by package ID. Sensus may still be starting DiPO.
+    slot = running.index("DiPO.exe")
+    running.pop(slot)
+    start(initial_state=3, wait_ms=2500)
+    check("no takeover before DiPO is running",
+          props["car"] == 0 and not requests and not Car.written and not Car.says, props)
+    running.insert(slot, "DiPO.exe")
+    check("late DiPO startup triggers one full-screen request", until(lambda: len(requests) == 1, 3000), requests)
+    place(4)
+    check("waits at full size for a wired phone",
+          until(lambda: picture_size() == Car.OURS and props["requested"], 1500), props)
+    Car.connect()
+    check("phone arrival starts video without a tap",
+          until(lambda: props["live"] == 2 and "at" in drawn, 5000) and len(requests) == 1, props)
+
+
+def full_rate():
+    connected()
+    Car.put(Car.CLIENT + 0x160, *Car.OURS[:5], 30)
+    check("full-size settings at 30 fps are corrected to 60 fps",
+          until(lambda: picture_size() == Car.OURS, 500), picture_size())
 
 
 def autolaunch():

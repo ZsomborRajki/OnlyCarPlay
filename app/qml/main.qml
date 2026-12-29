@@ -115,6 +115,108 @@ Item {
             }
 
             Rectangle {
+                id: startup
+                objectName: "startup"
+                visible: view.full && !view.stopping && view.live === 0 && view.car > 0
+                anchors.bottom: action.top
+                anchors.bottomMargin: 20
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: action.width
+                height: 82
+                radius: 16
+                color: startupPress.pressed ? "#3e4e58" : "#1c2b34"
+
+                // Only contact Homebrew on demand. A second tap confirms the change.
+                property string prompt: "Start with car"
+                property string choice: ""
+                property var pending: null
+                property string homebrew: "http://127.0.0.1:47110/api/"
+                property string appId: "0x000000E5"
+
+                function reset() {
+                    expiry.stop()
+                    var xhr = pending
+                    pending = null
+                    if (xhr) xhr.abort()
+                    choice = ""
+                    prompt = "Start with car"
+                }
+
+                function report(message) {
+                    prompt = message
+                    expiry.restart()
+                }
+
+                function request(method, path, done) {
+                    var xhr = new XMLHttpRequest()
+                    pending = xhr
+                    expiry.restart()
+                    xhr.onreadystatechange = function() {
+                        if (xhr.readyState !== 4 || pending !== xhr) return
+                        pending = null
+                        var result = null
+                        if (xhr.status === 200) {
+                            try { result = JSON.parse(xhr.responseText) } catch (e) {}
+                        }
+                        done(result)
+                    }
+                    xhr.open(method, homebrew + path)
+                    xhr.send()
+                }
+
+                function select() {
+                    var confirmed = choice
+                    choice = ""
+                    prompt = "Checking Homebrew..."
+                    request("GET", "state", function(state) {
+                        if (!state || state.storeId !== "0x000000C1" || !state.autostart) {
+                            report("Open Homebrew first, then try again")
+                            return
+                        }
+                        var current = state.autostart
+                        if (current !== "0x00000000" && current !== appId) {
+                            report("Another app starts with the car")
+                            return
+                        }
+                        var target = current === appId ? "0" : appId
+                        if (confirmed !== target) {
+                            choice = target
+                            report(target === "0" ? "Tap to turn off start with car" : "Tap to start iPlayView with the car")
+                            return
+                        }
+                        prompt = "Saving in Homebrew..."
+                        request("POST", "autostart?id=" + target, function(reply) {
+                            if (!reply || reply.ok !== true) report("Could not confirm. Check Homebrew.")
+                            else report(target === "0" ? "Start with car is off" : "Start with car is on")
+                        })
+                    })
+                }
+
+                onVisibleChanged: if (!visible) reset()
+                Timer {
+                    id: expiry
+                    interval: 8000
+                    onTriggered: {
+                        var timedOut = startup.pending !== null
+                        startup.reset()
+                        if (timedOut) startup.report("No response. Check Homebrew.")
+                    }
+                }
+                Text {
+                    anchors.centerIn: parent
+                    text: startup.prompt
+                    font.pixelSize: 28
+                    color: "#edf3f6"
+                }
+                MouseArea {
+                    id: startupPress
+                    anchors.fill: parent
+                    enabled: startup.pending === null
+                    onClicked: startup.select()
+                }
+            }
+
+            Rectangle {
                 id: action
                 objectName: "action"
                 x: view.compact ? 28 : 36

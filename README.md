@@ -45,6 +45,14 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 
+## Start with the car through Homebrew (experimental)
+
+While parked, leave the iPhone unplugged, open **Homebrew**, then open **iPlayView**. On the full-screen launcher, tap **Start with car**. Tap again to confirm within eight seconds. If another app already starts with the car, clear its selection in **Homebrew → Installed** first.
+
+[Homebrew 1.6.0](https://github.com/aaayd/SPAppstore/blob/1.6.0/docs/qtarbiter.md#L82-L93) makes one launch request about 75 seconds after a cold start, even without a phone connected. iPlayView then waits for USB as usual. A phone that connected earlier may need to be reconnected for full resolution. Homebrew can skip the next launch after an interrupted start.
+
+To turn it off, use the same control or tap **Starts with car** on iPlayView in **Homebrew → Installed**. Homebrew manages its own service. iPlayView only contacts its local API when you tap the control. This path has been tested in simulation and still needs in-car verification.
+
 ## Stop, recover, or remove iPlayView
 
 - While parked, press **Home** to end a session or **Cancel** while iPlayView is waiting for CarPlay. Wait for any **Returning control to Sensus** message to clear before starting another session.

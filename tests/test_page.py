@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
+import json
 import os
 import sys
 import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -150,6 +153,70 @@ tell(size=2, requested=1)
 look("waiting")
 check("waiting full screen shows USB hint and Cancel",
       "USB" in says() and label() == "Cancel")
+
+
+def test_startup():
+    # Exercise Qt's asynchronous XMLHttpRequest against a disposable loopback service.
+    button = part("startup")
+    calls = []
+    state = {"storeId": "0x000000C1", "autostart": "0x00000000"}
+
+    class Homebrew(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, obj):
+            calls.append((self.command, self.path))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(obj).encode())
+
+        def do_GET(self):
+            self.respond(state if self.path == "/api/state" else {})
+
+        def do_POST(self):
+            self.respond({"ok": not state.get("reject")})
+
+    def choose(expected):
+        tap("startup")
+        for _ in range(100):
+            if expected in button.property("prompt"):
+                break
+            QTest.qWait(10)
+        check(expected, expected in button.property("prompt"), (button.property("prompt"), calls))
+
+    with HTTPServer(("127.0.0.1", 0), Homebrew) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        button.setProperty("homebrew", f"http://127.0.0.1:{server.server_port}/api/")
+        choose("Tap to start")
+        check("no change before confirmation", calls == [("GET", "/api/state")])
+        state["autostart"] = "0x00000023"
+        choose("Another app")
+        check("respects another selection made before confirmation", len(calls) == 2 and calls[-1][0] == "GET")
+        state["autostart"] = "0x00000000"
+        choose("Tap to start")
+        tell(covered=1)
+        tell(covered=0)
+        choose("Tap to start")
+        check("hiding the launcher cancels confirmation", all(method == "GET" for method, _ in calls))
+        choose("is on")
+        state["autostart"] = "0x000000E5"
+        choose("Tap to turn off")
+        choose("is off")
+        check("only the confirmed choices were posted", [path for method, path in calls if method == "POST"] ==
+              ["/api/autostart?id=0x000000E5", "/api/autostart?id=0"])
+        state["reject"] = True
+        choose("Tap to turn off")
+        choose("Could not confirm")
+        state.clear()
+        choose("Open Homebrew")
+        server.shutdown()
+    choose("Open Homebrew")
+    did("startup settings do not start or cancel CarPlay")
+
+
+test_startup()
 tap("action")
 did("Cancel stops waiting", (2, 0))
 
