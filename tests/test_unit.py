@@ -35,6 +35,7 @@ STORIES = [
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
+    "refill", "refillhard", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -260,6 +261,7 @@ class Decoder:
     starts = {"decoder": 0, "pictures": 0}
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
+    refill = None
 
     @classmethod
     def fail_once(cls, resource):
@@ -697,7 +699,13 @@ def on_call(_uc, at, _size, _):
         for x in (u32(b + 8), b):
             spare.setdefault(sizes.pop(x), []).append(x)
     elif n == "omx.fill":
-        dec.free_out.append(arg(1))
+        b = arg(1)
+        assert dec.state == 3 and b in dec.buffers[1] and b not in dec.free_out
+        assert not any(lock and lock[0] is current for lock in locks.values())
+        if dec.refill:
+            r = dec.refill(b)
+        if not r:
+            dec.free_out.append(b)
     elif n == "omx.empty":
         b = arg(1)
         assert dec.state == 3
@@ -2246,6 +2254,67 @@ def slowcopy():
 
 
 longcopy = stuckcopy = slowcopy
+
+
+def refill():
+    connected()
+    live()
+    comp, draws = Decoder.comp, drawn["n"]
+    calls, rejected = [], []
+
+    def inject(b):
+        if comp != Decoder.comp:
+            return 0x80001011 if STORY == "refillpermanent" and current is rejected[0] else 0
+        calls.append(b)
+        if STORY == "refill" and (len(calls) > 151 or len(calls) % 30 != 1):
+            return 0
+        rejected.append(current)
+        return 0x80001005 if STORY == "refillhard" else 0x80001011
+
+    Decoder.refill = inject
+    if STORY == "refill":
+        advance(300)
+        check("one rejected refill returns to the same pool", len(rejected) == 1 and len(calls) > 1
+              and calls[0] == calls[1] and len(Decoder.free_out) == 6 and not Decoder.freed)
+        advance(4000)
+        check("six spaced rejections leave every output available and drawing", len(rejected) == 6
+              and len(calls) > 151 and all(calls[i] == calls[i + 1] for i in range(0, 151, 30))
+              and sorted(Decoder.free_out) == sorted(Decoder.buffers[1]) and len(Decoder.free_out) == 6
+              and drawn["n"] > draws + 180 and not Decoder.freed and Car.says == [3])
+    elif STORY in ("refillhard", "refillpermanent"):
+        advance(500)
+        check("only transient errors receive bounded retries on the same buffer",
+              len(set(calls)) == 1 and (len(calls) == 1 if STORY == "refillhard" else len(calls) == 4))
+        if STORY == "refillhard":
+            check("the worker replaces a failed decoder without cycling the display",
+                  Decoder.freed == 1 and len(Decoder.free_out) == 6 and drawn["n"] > draws + 5 and Car.says == [3])
+        else:
+            check("persistent rejection on the replacement decoder stops playback",
+                  until(lambda: props["live"] == -4, 1500) and Decoder.freed == 2 and not Decoder.buffers[1], props)
+    else:
+        for _ in range(500):
+            advance(.1)
+            if rejected:
+                break
+        assert rejected
+        rejected[0].wake = now + 200
+        if STORY == "refillstop":
+            press(2, 0)
+        else:
+            units = settings(748, 480) + [b"\x25" + bytes(200)]
+            Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(100)
+        check("a pending retry keeps its output alive", not Decoder.freed and calls[0] in Decoder.buffers[1])
+        advance(800)
+        check("teardown cancels the stale refill", Decoder.freed == 1 and len(calls) == 1)
+        if STORY == "refillresize":
+            check("the replacement pool serves the resized stream", len(Decoder.free_out) == 6
+                  and now_is("live", "pictureHeight") == (2, 480), props)
+        else:
+            check("stop reclaims the rejected output", not Decoder.buffers[1] and props["live"] == 0)
+
+
+refillhard = refillpermanent = refillstop = refillresize = refill
 
 
 def decoderretry():

@@ -54,6 +54,7 @@ enum {
   PORT_WORDS = 24,
   MAX_BUFS = 32,
   OUT_QUEUE = 64,
+  REFILL_RETRIES = 3,
   BENCH_TRIES = 60
 };
 
@@ -77,7 +78,7 @@ static u32 frame_cap[4];
 static u32 frame_ts[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
-static int gl_fresh, capture_on, copying;
+static int gl_fresh, capture_on, copying, refill_failures;
 static u32 cover_ts, cover_gen;
 
 static struct {
@@ -342,15 +343,31 @@ static DWORD decoder_thread(void *unused)
         slot_newest = -1;
         q_out = q_in;
       }
+      refill_failures = 0;
       gen_done = seen_gen;
       sys_lock_leave(&dec_lock);
     }
     while (running && seen_gen == gen_asked) {
       u32 idx, avail;
       sys_lock_enter(&dec_lock);
+      int failed = opened > 0 && !capture_on ? refill_failures : 0;
       avail = q_in - q_out;
       idx = q_out % QUEUE_SLOTS;
       sys_lock_leave(&dec_lock);
+      if (failed) {
+        if (!close_omx()) goto fail;
+        if (failed > 1) {
+          sys_lock_enter(&dec_lock);
+          if (seen_gen == gen_asked) decoder_failed = 1;
+          sys_lock_leave(&dec_lock);
+          opened = -1;
+        } else {
+          opened = 0;
+          bad = 0;
+          cfg_len = cfg_saved;
+        }
+        continue;
+      }
       if (!avail) break;
       if (!opened) {
         sys_lock_enter(&dec_lock);
@@ -554,6 +571,11 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   if (decoder_on_frame) decoder_on_frame();
 }
 
+static int capture_active_locked(void)
+{
+  return capture_on && running && gen_done == gen_asked;
+}
+
 static DWORD capture_thread(void *unused)
 {
   (void)unused;
@@ -564,7 +586,7 @@ static DWORD capture_thread(void *unused)
       omx_buf *b = 0;
       int skip = 0;
       sys_lock_enter(&dec_lock);
-      if (capture_on && running && out_got != out_put) {
+      if (capture_active_locked() && out_got != out_put) {
         b = out_ready[out_got++ % OUT_QUEUE];
         if (b) {
           copying = 1;
@@ -591,14 +613,26 @@ static DWORD capture_thread(void *unused)
       b->filled = 0;
       b->offset = 0;
       b->flags = 0;
-      int active;
+      int err = 0;
+      for (int i = 0; ; i++) {
+        sys_lock_enter(&dec_lock);
+        int active = capture_active_locked();
+        sys_lock_leave(&dec_lock);
+        if (!active) break;
+        err = comp->fill_buf(comp, b);
+        if (err != OMX_ERR_RETRY || i == REFILL_RETRIES) break;
+        Sleep(1);
+      }
       sys_lock_enter(&dec_lock);
-      active = capture_on && running;
-      sys_lock_leave(&dec_lock);
-      if (active && comp) comp->fill_buf(comp, b);
-      sys_lock_enter(&dec_lock);
+      if (err && capture_active_locked()) {
+        capture_on = 0;
+        refill_failures++;
+      } else if (!err) {
+        refill_failures = 0;
+      }
       copying = 0;
       sys_lock_leave(&dec_lock);
+      if (err) SetEvent(ev_work);
     }
   }
   return 0;
