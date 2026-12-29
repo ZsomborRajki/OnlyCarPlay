@@ -101,6 +101,10 @@ static sys_lock view_lock;
 static int vx, vy, vw, vh;
 static int gl_ready;
 static unsigned gl_prog;
+#if IPLAYVIEW_PITCHED_NV12
+static void (*glUniform3fv)(int, int, const float *);
+static int sample_bounds;
+#endif
 static unsigned gl_pill_prog;
 static unsigned gl_vbo;
 static unsigned gl_tex[4];
@@ -114,6 +118,9 @@ int gl_view_init(void)
   sys_lock_init(&view_lock);
   HANDLE dll = sys_load_dll("libGLESv2.dll");
   if (!dll) return 0;
+#if IPLAYVIEW_PITCHED_NV12
+  if (!(glUniform3fv = sys_sym(dll, "glUniform3fv"))) return 0;
+#endif
 #define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) return 0;
   GL_FUNCS(LOAD_GL)
 #undef LOAD_GL
@@ -150,9 +157,17 @@ static const char vert_src[] =
 
 static const char frag_src[] =
   "uniform sampler2D y; uniform sampler2D c; varying highp vec2 v;"
+#if IPLAYVIEW_PITCHED_NV12
+  "uniform highp vec3 bounds;"
+  "void main() {"
+  "  highp float x = v.x * bounds.x;"
+  "  mediump float l = texture2D(y, vec2(min(x, bounds.y), v.y)).r;"
+  "  mediump vec2 u = texture2D(c, vec2(min(x, bounds.z), v.y)).ra;"
+#else
   "void main() {"
   "  mediump float l = texture2D(y, v).r;"
   "  mediump vec2 u = texture2D(c, v).ra;"
+#endif
   "  mediump vec3 rgb = vec3(l) * 1.1644 + vec3(-0.8742, 0.5318, -1.0856);"
   "  gl_FragColor = vec4(rgb.r + 1.596 * u.y, rgb.g - 0.3918 * u.x - 0.813 * u.y, rgb.b + 2.0172 * u.x, 1.0);"
   "}";
@@ -208,6 +223,10 @@ static int setup_pipeline(void)
   glUseProgram(prog);
   glUniform1i(glGetUniformLocation(prog, "y"), 0);
   glUniform1i(glGetUniformLocation(prog, "c"), 1);
+#if IPLAYVIEW_PITCHED_NV12
+  sample_bounds = glGetUniformLocation(prog, "bounds");
+  if (sample_bounds < 0) return -1;
+#endif
   gl_pill_prog = link_program(pill_frag_src);
   glGenTextures(4, gl_tex);
   for (int i = 0; i < 4; i++) {
@@ -252,17 +271,17 @@ static int drain_errors(void)
 void gl_view_draw(void)
 {
   static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
-  int x, y, w, h, fw = 0, fh = 0, fresh = 0;
+  int x, y, w, h, fw = 0, fh = 0, pitch = 0, fresh = 0;
   const u8 *uv = 0;
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
   if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing() || carplay_overlay) return;
-  const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &fresh);
+  const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &pitch, &fresh);
   if (!luma || fw != w || fh != h) return;
 
   int s = fresh ? tex_slot ^ 1 : tex_slot;
-  int resized = fw != tex_w[s] || fh != tex_h[s];
+  int resized = pitch != tex_w[s] || fh != tex_h[s];
   if (resized && drain_errors() < 0) return;
 
   int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_align = 4;
@@ -295,6 +314,10 @@ void gl_view_draw(void)
   int align_changed = 0;
   if (gl_ready > 0) {
     glUseProgram(gl_prog);
+#if IPLAYVIEW_PITCHED_NV12
+    float bounds[] = { (float)fw / pitch, (fw - 0.5f) / pitch, (fw - 1.0f) / pitch };
+    glUniform3fv(sample_bounds, 1, bounds);
+#endif
     if (resized || fresh) {
       glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
       if (prev_align != 4) {
@@ -306,12 +329,12 @@ void gl_view_draw(void)
     for (int attempt = 0; ; attempt++) {
       glActiveTexture(GL_TEXTURE0 + 1);
       glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
-      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, pitch / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pitch / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
       glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
-      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, fw, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
-      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, pitch, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pitch, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
       int errors = resized ? drain_errors() : 0;
       if (!errors) break;
       if (errors < 0) return;
@@ -324,7 +347,7 @@ void gl_view_draw(void)
     }
     tex_slot = s;
     if (resized) {
-      tex_w[s] = fw;
+      tex_w[s] = pitch;
       tex_h[s] = fh;
     }
     int enabled, buf, size, type, normalized, stride;

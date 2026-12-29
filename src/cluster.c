@@ -409,7 +409,7 @@ static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
   if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int direct)
+static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int direct)
 {
   static const u16 mode_w[4] = { 748, 704, 640, 748 };
   static const u16 mode_h[4] = { 560, 528, 480, 620 };
@@ -435,7 +435,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int di
   if (top < 0) top = 0;
   if (src_w == DISP_W && src_h == DISP_H) {
     for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-      render_row(dst, y + (top + r) * w + left, uv + ((top + r) / 2) * w + left, direct);
+      render_row(dst, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, direct);
     }
     return;
   }
@@ -451,7 +451,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int di
   u16 *scaled_uv16 = (u16 *)(void *)scaled_uv;
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
-    const u8 *yr = y + sy * w + left;
+    const u8 *yr = y + sy * pitch + left;
 #if IPLAYVIEW_NEON_SCALE
     if (use_lookups) nv12_scale_row(scaled_y, yr, lookup_y, DISP_W);
     else
@@ -459,7 +459,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int di
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
     int uv_row = sy >> 1;
     if (uv_row != prev_uv) {
-      const u8 *uvr = uv + uv_row * w + left;
+      const u8 *uvr = uv + uv_row * pitch + left;
 #if IPLAYVIEW_NEON_SCALE
       if (use_lookups) nv12_scale_row(scaled_uv, uvr, lookup_uv, DISP_W);
       else
@@ -582,9 +582,9 @@ static DWORD cluster_thread(void *unused)
       seq = decoder_frames - 1u;
     }
     const u8 *uv = 0;
-    int w = 0, h = 0;
+    int w = 0, h = 0, pitch = 0;
     u32 next_seq = seq;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &next_seq, worker_event);
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &next_seq, worker_event);
     if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
       if (stopping || !enabled || !carplay_is_showing()) continue;
@@ -603,7 +603,7 @@ static DWORD cluster_thread(void *unused)
     seq = next_seq;
     if (y) {
       int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
-      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, direct_bgra[buf_idx]);
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, direct_bgra[buf_idx]);
       mirror_generation generation = decoder_release_mirror();
       if (stopping || !enabled) close_cluster();
       else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
