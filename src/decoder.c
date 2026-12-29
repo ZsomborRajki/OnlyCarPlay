@@ -428,18 +428,38 @@ static int open_omx(int w, int h, int gen)
   return 1;
 }
 
-static omx_buf *take_input_buf(int gen)
+static int head_superseded_locked(void)
+{
+  if (q_in - q_out < 2) return 0;
+  const dec_item *head = &queue[q_out % QUEUE_SLOTS];
+  return !head->has_config && !head->is_idr && queue[(q_out + 1) % QUEUE_SLOTS].is_idr;
+}
+
+enum { FEED_SUPERSEDED = -1, FEED_FAILED, FEED_READY };
+
+static int take_input_buf(int gen, int first, omx_buf **buf)
 {
   for (u32 t = GetTickCount(); GetTickCount() - t < 1000; ) {
-    omx_buf *b = 0;
     sys_lock_enter(&dec_lock);
-    int active = running && gen == gen_asked;
-    if (active && in_got != in_put) b = in_free[in_got++ % MAX_BUFS];
+    if (!running || gen != gen_asked) {
+      sys_lock_leave(&dec_lock);
+      return FEED_FAILED;
+    }
+    if (in_got != in_put) {
+      if (first && head_superseded_locked()) {
+        q_out++;
+        sys_lock_leave(&dec_lock);
+        diag_superseded_dec_queue(1);
+        return FEED_SUPERSEDED;
+      }
+      *buf = in_free[in_got++ % MAX_BUFS];
+      sys_lock_leave(&dec_lock);
+      return FEED_READY;
+    }
     sys_lock_leave(&dec_lock);
-    if (!active || b) return b;
     WaitForSingleObject(ev_room, 50);
   }
-  return 0;
+  return FEED_FAILED;
 }
 
 static void request_generation_locked(void)
@@ -463,8 +483,9 @@ static int feed_omx(int gen, const u8 *cfg, u32 cfg_len, const u8 *frame, u32 le
   u64 us = (u64)ts * 1000u;
 #endif
   while (at < total) {
-    omx_buf *buf = take_input_buf(gen);
-    if (!buf) return 0;
+    omx_buf *buf;
+    int result = take_input_buf(gen, !at, &buf);
+    if (result != FEED_READY) return result;
     u32 n = 0;
     while (n < buf->room && at < total) {
       const u8 *src;
@@ -527,13 +548,13 @@ static int feed_omx(int gen, const u8 *cfg, u32 cfg_len, const u8 *frame, u32 le
 #endif
       in_free[in_put++ % MAX_BUFS] = buf;
       sys_lock_leave(&dec_lock);
-      return 0;
+      return FEED_FAILED;
     }
   }
 #if IPLAYVIEW_DIAG
   diag_on_decode_feed(arrive_t, feed_t);
 #endif
-  return 1;
+  return FEED_READY;
 }
 
 static DWORD decoder_thread(void *unused)
@@ -623,11 +644,11 @@ static DWORD decoder_thread(void *unused)
         int fed = feed_omx(seen_gen, missing, missing_len, item->buf, item->len, missing_len ? insert_at : 0, item->ts);
 #endif
         if (seen_gen != gen_asked) break;
-        if (fed) {
+        if (fed == FEED_READY) {
           accepted_unsorted = omx_unsorted;
           pending = 0;
           bad = 0;
-        } else {
+        } else if (fed == FEED_FAILED) {
           diag_fail_dec_feed();
           if (item->has_config) pending = 1;
           bad++;
@@ -638,6 +659,7 @@ static DWORD decoder_thread(void *unused)
           bad = 0;
           pending = 1;
         }
+        if (fed == FEED_SUPERSEDED) continue;
       }
       sys_lock_enter(&dec_lock);
       if (seen_gen == gen_asked) {
@@ -876,7 +898,7 @@ static DWORD capture_thread(void *unused)
         }
         if (!count && direct_gpu_busy) {
           if (!polled) need_poll = 1;
-          else if (wait > 16) wait = 16;
+          else wait = direct_gpu_busy == (~0u >> (MAX_BUFS - direct_count)) ? 4 : 16;
         }
         copying = count != 0;
       }
