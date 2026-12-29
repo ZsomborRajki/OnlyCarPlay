@@ -455,11 +455,13 @@ static DWORD carplay_worker(void *unused)
       end_session(CARPLAY_LIVE_IDLE);
       continue;
     }
+    int stalled_decode = ring_frames_in() - given > 20 && now - decoded_at > 3000;
     int retry_stream = ring_was_lost() ||
                        (decoded_at != since && !dipo_st.stream && dipo_st.owner == OWNER_PHONE) ||
                        (decoded_at == since && now - since > 12000) ||
-                       (ring_frames_in() - given > 20 && now - decoded_at > 3000);
+                       stalled_decode;
     if (retry_stream) {
+      if (stalled_decode) decoder_force_sorted();
       if (!dipo_release_display()) {
         live_open = 0;
         end_session(CARPLAY_LIVE_RESTORE_FAILED);

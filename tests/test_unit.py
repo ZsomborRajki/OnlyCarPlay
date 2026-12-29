@@ -48,6 +48,7 @@ STORIES = [
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
+    "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -260,6 +261,7 @@ class Decoder:
     starts = {"decoder": 0, "pictures": 0}
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
+    reorder, reorder_sets = 1, []
 
     @classmethod
     def fail_once(cls, resource):
@@ -661,6 +663,7 @@ def on_call(_uc, at, _size, _):
         dec.state = 1
         dec.inputs = []
         dec.free_out = []
+        dec.reorder = 1
         dec.buffers = {0: [], 1: []}
         dec.ports = {0: [0x60, 0, 0, 0, 4, 2, 0x80000] + [0] * 17, 1: [0x60, 0, 1, 1, 6, 4, 1 << 20] + [0] * 17}
         for off, f in ((0x14, "omx.command"), (0x18, "omx.get"), (0x1C, "omx.set"), (0x38, "omx.allocate"), (0x3C, "omx.free"), (0x40, "omx.empty"), (0x44, "omx.fill")):
@@ -680,6 +683,15 @@ def on_call(_uc, at, _size, _):
                 p[:] = struct.unpack("<24I", uc.mem_read(a, 96))
                 if p[2]:
                     p[6] = p[14] * p[15] * 3 // 2
+        elif what == 0x7F004000:
+            assert u32(a) == 0x10 and u32(a + 8) == 1
+            if STORY == "reorder_unsupported":
+                r = 0x8000101A
+            elif n == "omx.get":
+                w32(a + 12, dec.reorder)
+            else:
+                dec.reorder = u32(a + 12)
+                dec.reorder_sets.append(dec.reorder)
     elif n == "omx.allocate":
         b = alloc(0x4C)
         w32(b, 0x4C, 0, alloc(arg(4)), arg(4))
@@ -697,7 +709,10 @@ def on_call(_uc, at, _size, _):
         for x in (u32(b + 8), b):
             spare.setdefault(sizes.pop(x), []).append(x)
     elif n == "omx.fill":
-        dec.free_out.append(arg(1))
+        if STORY == "reorder_open_fail" and dec.reorder == 0:
+            r = 1
+        else:
+            dec.free_out.append(arg(1))
     elif n == "omx.empty":
         b = arg(1)
         assert dec.state == 3
@@ -1148,7 +1163,7 @@ def decode(d_):
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
         pending.append((u32(d_.cb + 4), (d_.comp, 0, b)))
-        if d_.deaf:
+        if d_.deaf or (STORY == "reorder_stall_fallback" and d_.reorder == 0):
             continue
         out, p = d_.free_out.pop(0), d_.ports[1]
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
@@ -3462,6 +3477,43 @@ def popupunread():
           until(lambda: drawn["n"] > before_drawn and props["live"] == 2, 700) and
           Car.says == [3] and Car.lost == 0 and Decoder.freed == 0,
           (drawn["n"] - before_drawn, props, Car.says, Car.lost, Decoder.freed))
+
+
+def reorder_off():
+    connected()
+    live()
+    advance(500)
+    check("Renesas OMX reordering is disabled on the output port",
+          Decoder.reorder == 0 and Decoder.reorder_sets == [0] and drawn["n"] > 10,
+          (Decoder.reorder, Decoder.reorder_sets, drawn["n"]))
+
+
+def reorder_open_fail():
+    connected()
+    live()
+    advance(500)
+    check("decoder retries with stock reordering after an unsorted open failure",
+          Decoder.reorder == 1 and Decoder.reorder_sets == [0] and Decoder.freed == 1 and drawn["n"] > 10,
+          (Decoder.reorder, Decoder.reorder_sets, Decoder.freed, drawn["n"]))
+
+
+def reorder_stall_fallback():
+    connected()
+    check("stalled unsorted decoder falls back to stock reordering and recovers",
+          until(lambda: props["live"] == 2 and drawn["n"] > 5, 12000),
+          (props, Decoder.reorder, Decoder.reorder_sets, drawn["n"]))
+    check("fallback latched sorted mode on reopen",
+          Decoder.reorder == 1 and Decoder.reorder_sets == [0] and Decoder.freed >= 1,
+          (Decoder.reorder, Decoder.reorder_sets, Decoder.freed))
+
+
+def reorder_unsupported():
+    connected()
+    live()
+    advance(500)
+    check("unsupported reorder index is ignored cleanly",
+          Decoder.reorder == 1 and not Decoder.reorder_sets and Decoder.freed == 0 and drawn["n"] > 10,
+          (Decoder.reorder, Decoder.reorder_sets, Decoder.freed, drawn["n"]))
 
 
 def refused():

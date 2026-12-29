@@ -8,6 +8,7 @@ enum {
   OMX_IDX_VIDEO_INIT = 0x01000004,
   OMX_IDX_PORT_DEF = 0x02000001,
   OMX_IDX_VIDEO_FMT = 0x06000001,
+  OMX_IDX_REORDER = 0x7F004000,
   OMX_IDX_STORE_UNIT = 0x7F005000,
   OMX_FLAG_EOF = 0x10,
   OMX_COLOR_NV12 = 0x15,
@@ -89,7 +90,8 @@ static struct {
   int (*set_log)(u32);
 } omx_lib;
 
-static int core_up, state_pending;
+static int core_up, state_pending, omx_unsorted;
+static volatile int decoder_sorted;
 static omx_comp *comp;
 static volatile u32 cur_state;
 static volatile int omx_errors;
@@ -168,6 +170,7 @@ static int close_core(void)
 
 static int close_omx(void)
 {
+  omx_unsorted = 0;
   if (!comp) return close_core();
   sys_lock_enter(&dec_lock);
   capture_on = 0;
@@ -244,6 +247,14 @@ static int open_omx(int w, int h)
   if (!comp->get_param(comp, OMX_IDX_STORE_UNIT, store_unit)) {
     store_unit[3] = 0;
     comp->set_param(comp, OMX_IDX_STORE_UNIT, store_unit);
+  }
+  omx_unsorted = 0;
+  if (!__atomic_load_n(&decoder_sorted, __ATOMIC_ACQUIRE)) {
+    u32 reorder[4] = { 0x10, 0, base_port + 1, 0 };
+    if (!comp->get_param(comp, OMX_IDX_REORDER, reorder)) {
+      reorder[3] = 0;
+      if (!comp->set_param(comp, OMX_IDX_REORDER, reorder)) omx_unsorted = 1;
+    }
   }
   for (u32 i = 0; i < 2; i++) {
     port_def[i][0] = 0x60;
@@ -357,6 +368,11 @@ static DWORD decoder_thread(void *unused)
         active_spec = want_spec;
         sys_lock_leave(&dec_lock);
         opened = open_omx(active_spec.w, active_spec.h) ? 1 : -1;
+        if (opened < 0 && omx_unsorted) {
+          if (!close_omx()) goto fail;
+          decoder_force_sorted();
+          opened = open_omx(active_spec.w, active_spec.h) ? 1 : -1;
+        }
         if (opened < 0) {
           decoder_failed = 1;
           if (!close_omx()) goto fail;
@@ -625,6 +641,11 @@ int decoder_prepare(void)
   }
   decoder_failed = 0;
   return 1;
+}
+
+void decoder_force_sorted(void)
+{
+  __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
 }
 
 void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
