@@ -65,7 +65,17 @@ After setting up the local build environment below, run `build/tools/bin/python 
 
 Each timed frame runs 240 row pairs in ARM Unicorn. The staged cases reuse three 64-byte-aligned source buffers and one output pair, just as the default mirror does. A 748-pixel image starts at column 54, leaving a two-byte offset after staging. The other cases walk synthetic pitched planes directly to vary alignment. Timings exclude staging copies and display flips. Host milliseconds and instruction counts cannot predict IHU 3.2 latency.
 
-For a matched on-device comparison, build once normally and once with `IPLAYVIEW_NV12_PIPELINED=1 build/tools/bin/python build.py`. Only the latter selects the experimental loop in `tests/`. With [playback diagnostics](https://github.com/ZsomborRajki/iPlayView/issues/70) available, enable them for both builds, keep the same phone, content and mirror settings, and alternate runs while parked. Compare median and p95 mirror conversion time alongside center playback pacing and frame drops. Keep the default loop until device measurements show a repeatable gain without a playback regression.
+For a matched on-device comparison, use distinct USB software versions (here AN and AO). Each build replaces the USB output, so save each VBF outside `build/iplayview` before rebuilding.
+
+```sh
+mkdir -p build/nv12-comparison &&
+IPLAYVIEW_NV12_PIPELINED=0 build/tools/bin/python build.py usb AN &&
+cp build/iplayview/usb/*.vbf build/nv12-comparison/baseline-AN.vbf &&
+IPLAYVIEW_NV12_PIPELINED=1 build/tools/bin/python build.py usb AO &&
+cp build/iplayview/usb/*.vbf build/nv12-comparison/pipelined-AO.vbf
+```
+
+Only AO selects the experimental loop in `tests/`. When [playback diagnostics](https://github.com/ZsomborRajki/iPlayView/issues/70) are available, enable them for both builds and alternate runs while parked with the same phone, content and mirror settings. Compare median and p95 `mirror_convert` alongside center playback pacing and frame drops. This diagnostic measures total mirror conversion time including staging copies. Keep the default loop until device measurements show a repeatable gain without a playback regression.
 
 ## Build and test locally
 

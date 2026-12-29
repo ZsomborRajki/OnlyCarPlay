@@ -123,7 +123,7 @@ def profile_pair(out, src, dst):
             counts["vector arithmetic/permutes/constants"] += 1
 
     def memory(uc, access, addr, size, value, _):
-        counts["read bytes" if access == UC_MEM_READ else "written bytes"] += size
+        counts["input bytes read" if access == UC_MEM_READ else "output bytes written"] += size
 
     kernel.uc.hook_add(UC_HOOK_CODE, instruction)
     kernel.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, memory, begin=DATA, end=DATA + 0x3FFFFF)
@@ -193,8 +193,8 @@ class Nv12Tests(unittest.TestCase):
         for out in self.builds:
             for src, dst in ((0, 0), (2, 0), (2, 4)):
                 counts = profile_pair(out, src, dst)
-                self.assertEqual(counts["read bytes"], WIDTH * 3)
-                self.assertEqual(counts["written bytes"], WIDTH * 8)
+                self.assertEqual(counts["input bytes read"], WIDTH * 3)
+                self.assertEqual(counts["output bytes written"], WIDTH * 8)
 
 
 def exhaustive(builds):
@@ -217,6 +217,7 @@ def exhaustive(builds):
 
 def benchmark(builds):
     print("Kernel work per 640x480 frame (one staged row pair multiplied by 240)")
+    print("Byte counts exclude stack and constant accesses.")
     for out in builds:
         counts = profile_pair(out, 2, 0)
         print(out.name, ", ".join(f"{n * HEIGHT // 2:,} {key}" for key, n in counts.items()))
