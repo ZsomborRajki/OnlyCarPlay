@@ -1,4 +1,3 @@
-"""Replay the rejected #71 prototype in Unicorn only. Never deploy it to hardware."""
 import io
 import json
 import os
@@ -21,7 +20,6 @@ def replay(directory, gpu):
     output = "".join(subprocess.check_output(
         [sys.executable, "tests/test_unit.py", story], cwd=directory, env=env, text=True
     ) for story in ("speed", "speed8"))
-    # Validate cadence, alternating buffers and the 8-inch bypass with today's checks.
     measurements(output)
     for line in output.splitlines():
         if line.startswith("count full view "):
