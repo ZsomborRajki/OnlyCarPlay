@@ -35,6 +35,7 @@ STORIES = [
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
+    "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -263,6 +264,7 @@ class Decoder:
     starts = {"decoder": 0, "pictures": 0}
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
+    refill = None
 
     @classmethod
     def fail_once(cls, resource):
@@ -669,6 +671,7 @@ def on_call(_uc, at, _size, _):
         dec.cb = arg(3)
         dec.state = 1
         dec.inputs = []
+        dec.configured = False
         dec.free_out = []
         dec.buffers = {0: [], 1: []}
         dec.ports = {0: [0x60, 0, 0, 0, 4, 2, 0x80000] + [0] * 17, 1: [0x60, 0, 1, 1, 6, 4, 1 << 20] + [0] * 17}
@@ -706,7 +709,13 @@ def on_call(_uc, at, _size, _):
         for x in (u32(b + 8), b):
             spare.setdefault(sizes.pop(x), []).append(x)
     elif n == "omx.fill":
-        dec.free_out.append(arg(1))
+        b = arg(1)
+        assert dec.state == 3 and b in dec.buffers[1] and b not in dec.free_out
+        assert not any(lock and lock[0] is current for lock in locks.values())
+        if dec.refill:
+            r = dec.refill(b)
+        if not r:
+            dec.free_out.append(b)
     elif n == "omx.empty":
         b = arg(1)
         assert dec.state == 3
@@ -1205,6 +1214,11 @@ def decode(d_):
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
         pending.append((u32(d_.cb + 4), (d_.comp, 0, b)))
+        if STORY.startswith("refill") and not d_.configured:
+            types = [u[0] & 31 for u in d.split(b"\0\0\0\1") if u]
+            if types[:3] != [7, 8, 5]:
+                continue
+            d_.configured = True
         if d_.deaf:
             continue
         out, p = d_.free_out.pop(0), d_.ports[1]
@@ -2303,6 +2317,206 @@ def slowcopy():
 
 
 longcopy = stuckcopy = slowcopy
+
+
+def refillids():
+    connected()
+    live()
+    sps, pps = settings(*Car.size)
+
+    def parameter(pic, seq):
+        fields = ue(pic) + ue(seq) + "".join(f"{v:08b}" for v in pps[1:])[2:]
+        fields += "0" * (-len(fields) % 8)
+        return b"\x28" + int(fields, 2).to_bytes(len(fields) // 8, "big")
+
+    def send(*units, wait=150):
+        assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(wait)
+
+    def reject_once(b):
+        Decoder.refill = None
+        return 0x80001005
+
+    key0 = b"\x25\xb8" + b"\x55" * 200
+    key1 = b"\x25\xb4" + b"\x55" * 200
+    pps1 = parameter(1, 0)
+    send(sps, pps1)
+    Decoder.refill = reject_once
+    advance(150)
+    draws = drawn["n"]
+    send(key0)
+    advance(3500)
+    check("a bare IDR for an older PPS keeps the configured component drawing",
+          not Decoder.freed and len(Decoder.free_out) == 5 and drawn["n"] > draws + 150 and Car.says == [3])
+    for reason, units in (
+        ("unknown PPS", (sps, pps1, key0)),
+        ("unknown SPS", (sps, parameter(1, 1), key1)),
+        ("truncated slice", (sps, pps1, b"\x25\x01")),
+        ("conflicting slice", (sps, pps1, key1, key0)),
+    ):
+        before = len(Decoder.given)
+        send(*units)
+        check(f"healthy outputs stay active on inline IDR rejection for {reason}",
+              b"".join(b"\0\0\0\1" + u for u in units) in Decoder.given[before:]
+              and not Decoder.freed and len(Decoder.free_out) == 5)
+    send(sps, wait=0)
+    send(pps1, key0)
+    check("a split pair must match the slice PPS", not Decoder.freed and len(Decoder.free_out) == 5)
+    send(sps, wait=0)
+    send(pps1, key1)
+    check("a matching nonzero PPS restores all outputs from split records",
+          Decoder.freed == 1 and len(Decoder.free_out) == 6 and Decoder.configured and Car.says == [3])
+    send(sps, pps1)
+    Decoder.refill = reject_once
+    advance(150)
+    send(key1)
+    check("a bare IDR can reuse a matching nonzero PPS",
+          Decoder.freed == 2 and len(Decoder.free_out) == 6 and Decoder.configured and Car.says == [3])
+
+
+def refillbare():
+    connected()
+    live()
+    config = settings(*Car.size)
+    key = b"\x25\xb8" + b"\x55" * 200
+    start_code = b"\0\0\0\1"
+    prefix = b"".join(start_code + u for u in config)
+    bare = start_code + key
+
+    def send(*units):
+        assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(150)
+
+    def reject_once(b):
+        Decoder.refill = None
+        return 0x80001005
+
+    send(*config)
+    check("standalone SPS and PPS are consumed by a delta picture",
+          any(d.startswith(prefix + start_code + b"\x21") for d in Decoder.given))
+    for n in range(6):
+        Decoder.refill = reject_once
+        advance(150)
+        assert len(Decoder.free_out) == 5
+        draws = drawn["n"]
+        send(key)
+        check(f"bare IDR restores all outputs after hard rejection {n + 1}",
+              Decoder.freed == n + 1 and Decoder.given.count(prefix + bare) == n + 1
+              and sorted(Decoder.free_out) == sorted(Decoder.buffers[1]) and len(Decoder.free_out) == 6
+              and drawn["n"] > draws + 3 and Car.says == [3])
+    for update in ((config[1] + b"\x80",), (config[0], config[1] + b"\x80", b"\x21\x80"),
+                   (config[0], config[1] + b"\x55" * 1024)):
+        send(*config)
+        send(*update)
+        Decoder.refill = reject_once
+        advance(150)
+        draws = drawn["n"]
+        before = len(Decoder.given)
+        send(key)
+        pps = next(u for u in update if u[0] & 31 == 8)
+        updated = start_code + config[0] + start_code + pps + bare
+        check("a partial, inline or oversized update prevents reuse of the previous pair",
+              any(d in (bare, updated) for d in Decoder.given[before:]) and Decoder.given.count(prefix + bare) == 6
+              and drawn["n"] > draws + 3 and Car.says == [3])
+
+
+def refill():
+    connected()
+    live()
+    comp, draws = Decoder.comp, drawn["n"]
+    calls, rejected, replacement = [], [], []
+
+    def send(*units):
+        assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+
+    key = b"\x25\xb8" + b"\x55" * 200
+    config = settings(*Car.size)
+
+    def inject(b):
+        if comp != Decoder.comp:
+            if STORY == "refillpermanent" and current is rejected[0]:
+                replacement.append(b)
+                return 0x80001011
+            return 0
+        calls.append(b)
+        if STORY == "refill" and (len(calls) > 151 or len(calls) % 30 != 1):
+            return 0
+        if STORY in ("refillhard", "refillsplit") and rejected:
+            return 0
+        rejected.append(current)
+        return 0x80001005 if STORY in ("refillhard", "refillsplit", "refillexhaust") else 0x80001011
+
+    Decoder.refill = inject
+    if STORY == "refill":
+        advance(300)
+        check("one rejected refill returns to the same pool", len(rejected) == 1 and len(calls) > 1
+              and calls[0] == calls[1] and len(Decoder.free_out) == 6 and not Decoder.freed)
+        advance(4000)
+        check("six spaced rejections leave every output available and drawing", len(rejected) == 6
+              and len(calls) > 151 and all(calls[i] == calls[i + 1] for i in range(0, 151, 30))
+              and sorted(Decoder.free_out) == sorted(Decoder.buffers[1]) and len(Decoder.free_out) == 6
+              and drawn["n"] > draws + 180 and not Decoder.freed and Car.says == [3])
+    elif STORY in ("refillhard", "refillsplit"):
+        advance(3500)
+        check("one hard rejection leaves five outputs drawing through the watchdog interval",
+              len(rejected) == 1 and calls.count(calls[0]) == 1 and len(Decoder.free_out) == 5
+              and set(Decoder.free_out) == set(Decoder.buffers[1]) - {calls[0]}
+              and drawn["n"] > draws + 150 and not Decoder.freed and Car.says == [3])
+        if STORY == "refillsplit":
+            send(config[0])
+            send(config[1] + b"\x80")
+            send(key)
+        else:
+            send(*config, key)
+        draws = drawn["n"]
+        advance(500)
+        check("a configured IDR restores the full pool and fresh pictures without cycling the display",
+              Decoder.freed == 1 and len(Decoder.free_out) == 6 and Decoder.configured
+              and sorted(Decoder.free_out) == sorted(Decoder.buffers[1])
+              and drawn["n"] > draws + 5 and Car.says == [3],
+              (Decoder.freed, len(Decoder.free_out), Decoder.configured, drawn["n"] - draws, Car.says))
+    elif STORY == "refillexhaust":
+        check("six hard failures reclaim all outputs without retrying or reopening on deltas",
+              until(lambda: props["live"] == -4, 1500) and len(calls) == len(set(calls)) == 6
+              and Decoder.freed == 1 and not Decoder.buffers[1], props)
+    elif STORY == "refillpermanent":
+        for _ in range(500):
+            advance(.1)
+            if len(calls) >= 4:
+                break
+        check("a transient rejection gets exactly three retries on the same buffer",
+              len(calls) == 4 and len(set(calls)) == 1)
+        send(*config, key)
+        advance(50)
+        send(*config, key)
+        check("persistent rejection on the replacement decoder stops playback",
+              until(lambda: props["live"] == -4, 1500) and Decoder.freed == 2 and not Decoder.buffers[1]
+              and len(replacement) == 24 and len(set(replacement)) == 6
+              and all(replacement.count(b) == 4 for b in replacement), props)
+    else:
+        for _ in range(500):
+            advance(.1)
+            if rejected:
+                break
+        assert rejected
+        rejected[0].wake = now + 200
+        if STORY == "refillstop":
+            press(2, 0)
+        else:
+            units = settings(748, 480) + [b"\x25" + bytes(200)]
+            Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        advance(100)
+        check("a pending retry keeps its output alive", not Decoder.freed and calls[0] in Decoder.buffers[1])
+        advance(800)
+        check("teardown cancels the stale refill", Decoder.freed == 1 and len(calls) == 1)
+        if STORY == "refillresize":
+            check("the replacement pool serves the resized stream", len(Decoder.free_out) == 6
+                  and now_is("live", "pictureHeight") == (2, 480), props)
+        else:
+            check("stop reclaims the rejected output", not Decoder.buffers[1] and props["live"] == 0)
+
+
+refillhard = refillsplit = refillexhaust = refillpermanent = refillstop = refillresize = refill
 
 
 def decoderretry():

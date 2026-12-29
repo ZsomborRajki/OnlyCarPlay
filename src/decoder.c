@@ -1,4 +1,5 @@
 #include "app.h"
+#include "h264.h"
 
 enum {
   OMX_LOADED = 1,
@@ -54,6 +55,7 @@ enum {
   PORT_WORDS = 24,
   MAX_BUFS = 32,
   OUT_QUEUE = 64,
+  REFILL_RETRIES = 3,
   BENCH_TRIES = 60
 };
 
@@ -77,7 +79,8 @@ static u32 frame_cap[4];
 static u32 frame_ts[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
-static int gl_fresh, capture_on, copying;
+static int gl_fresh, capture_on, copying, recovering;
+static u32 rejected_outputs;
 static u32 cover_ts, cover_gen;
 
 static struct {
@@ -267,6 +270,7 @@ static int open_omx(int w, int h)
   if (!wait_omx_state(OMX_IDLE)) return 0;
   if (set_omx_state(OMX_RUN) || !wait_omx_state(OMX_RUN)) return 0;
   sys_lock_enter(&dec_lock);
+  rejected_outputs = 0;
   capture_on = 1;
   sys_lock_leave(&dec_lock);
   for (u32 i = 0; i < port_def[1][4]; i++) {
@@ -326,6 +330,8 @@ static DWORD decoder_thread(void *unused)
 {
   static u8 cfg[1024];
   u32 cfg_len = 0, cfg_saved = 0;
+  int saved_mask = 0;
+  const int full_cfg = DECODER_CFG_SPS | DECODER_CFG_PPS;
   int seen_gen = 0, opened = 0, bad = 0;
   (void)unused;
   sys_touch_stack(16);
@@ -335,6 +341,7 @@ static DWORD decoder_thread(void *unused)
       seen_gen = gen_asked;
       if (!close_omx()) goto fail;
       cfg_len = cfg_saved = 0;
+      saved_mask = 0;
       opened = 0;
       bad = 0;
       sys_lock_enter(&dec_lock);
@@ -342,16 +349,40 @@ static DWORD decoder_thread(void *unused)
         slot_newest = -1;
         q_out = q_in;
       }
+      recovering = 0;
       gen_done = seen_gen;
       sys_lock_leave(&dec_lock);
     }
     while (running && seen_gen == gen_asked) {
       u32 idx, avail;
       sys_lock_enter(&dec_lock);
+      int degraded = opened > 0 && rejected_outputs;
+      int exhausted = degraded && rejected_outputs == port_def[1][4];
+      int can_recover = degraded && !recovering;
       avail = q_in - q_out;
       idx = q_out % QUEUE_SLOTS;
       sys_lock_leave(&dec_lock);
+      if (exhausted) {
+        if (!close_omx()) goto fail;
+        sys_lock_enter(&dec_lock);
+        if (seen_gen == gen_asked) decoder_failed = 1;
+        sys_lock_leave(&dec_lock);
+        opened = -1;
+        continue;
+      }
       if (!avail) break;
+      int inline_mask = queue[idx].cfg_mask;
+      if (can_recover && queue[idx].kind == 2 &&
+          (inline_mask == full_cfg || (!inline_mask && saved_mask == full_cfg) ||
+           (inline_mask == DECODER_CFG_PPS && cfg_len && saved_mask == DECODER_CFG_SPS)) &&
+          h264_can_restart(cfg, inline_mask == full_cfg ? 0 : cfg_saved, queue[idx].buf, queue[idx].len)) {
+        if (!close_omx()) goto fail;
+        if (seen_gen != gen_asked) break;
+        if (!inline_mask) cfg_len = cfg_saved;
+        recovering = 1;
+        opened = 0;
+        bad = 0;
+      }
       if (!opened) {
         sys_lock_enter(&dec_lock);
         active_spec = want_spec;
@@ -363,17 +394,21 @@ static DWORD decoder_thread(void *unused)
         }
       }
       if (queue[idx].kind == 1) {
-        if (!cfg_len || (queue[idx].cfg_mask & DECODER_CFG_SPS)) {
-          if (queue[idx].len <= sizeof cfg) {
-            memcpy(cfg, queue[idx].buf, queue[idx].len);
-            cfg_len = cfg_saved = queue[idx].len;
-          }
-        } else if (cfg_len + queue[idx].len <= sizeof cfg) {
-          memcpy(cfg + cfg_len, queue[idx].buf, queue[idx].len);
-          cfg_len = cfg_saved = cfg_len + queue[idx].len;
+        u32 offset = (inline_mask & DECODER_CFG_SPS) ? 0 : cfg_len;
+        if (queue[idx].len <= sizeof cfg - offset) {
+          memcpy(cfg + offset, queue[idx].buf, queue[idx].len);
+          cfg_len = cfg_saved = offset + queue[idx].len;
+          saved_mask = (offset ? saved_mask : 0) | inline_mask;
+        } else {
+          cfg_len = cfg_saved = 0;
+          saved_mask = 0;
         }
       } else if (opened > 0) {
-        if (queue[idx].kind == 2) cfg_len = 0;
+        if (queue[idx].kind == 2 && inline_mask == full_cfg) cfg_len = 0;
+        if (inline_mask) {
+          cfg_saved = 0;
+          saved_mask = 0;
+        }
         if (feed_omx(cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts)) {
           cfg_len = 0;
           bad = 0;
@@ -554,6 +589,11 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
   if (decoder_on_frame) decoder_on_frame();
 }
 
+static int capture_active_locked(void)
+{
+  return capture_on && running && gen_done == gen_asked;
+}
+
 static DWORD capture_thread(void *unused)
 {
   (void)unused;
@@ -564,7 +604,7 @@ static DWORD capture_thread(void *unused)
       omx_buf *b = 0;
       int skip = 0;
       sys_lock_enter(&dec_lock);
-      if (capture_on && running && out_got != out_put) {
+      if (capture_active_locked() && out_got != out_put) {
         b = out_ready[out_got++ % OUT_QUEUE];
         if (b) {
           copying = 1;
@@ -591,14 +631,25 @@ static DWORD capture_thread(void *unused)
       b->filled = 0;
       b->offset = 0;
       b->flags = 0;
-      int active;
+      int err = 0;
+      for (int i = 0; ; i++) {
+        sys_lock_enter(&dec_lock);
+        int active = capture_active_locked();
+        sys_lock_leave(&dec_lock);
+        if (!active) break;
+        err = comp->fill_buf(comp, b);
+        if (err != OMX_ERR_RETRY || i == REFILL_RETRIES) break;
+        Sleep(1);
+      }
       sys_lock_enter(&dec_lock);
-      active = capture_on && running;
-      sys_lock_leave(&dec_lock);
-      if (active && comp) comp->fill_buf(comp, b);
-      sys_lock_enter(&dec_lock);
+      if (err && capture_active_locked()) {
+        rejected_outputs++;
+      } else if (!err) {
+        recovering = 0;
+      }
       copying = 0;
       sys_lock_leave(&dec_lock);
+      if (err) SetEvent(ev_work);
     }
   }
   return 0;
@@ -741,7 +792,7 @@ void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u3
       queue[idx0].cfg_mask = (u8)cfg_mask;
       queue[idx1].len = idr_len;
       queue[idx1].ts = ts;
-      queue[idx1].kind = 0;
+      queue[idx1].kind = 2;
       queue[idx1].cfg_mask = (u8)idr_cfg_mask;
       q_in += 2u;
       pushed = 1;
@@ -749,7 +800,7 @@ void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u3
   } else if (running && cap0 >= idr_len) {
     queue[idx0].len = idr_len;
     queue[idx0].ts = ts;
-    queue[idx0].kind = idr_cfg_mask == (DECODER_CFG_SPS | DECODER_CFG_PPS) ? 2 : 0;
+    queue[idx0].kind = 2;
     queue[idx0].cfg_mask = (u8)idr_cfg_mask;
     q_in++;
     pushed = 1;
