@@ -637,7 +637,7 @@ static DWORD cluster_thread(void *unused)
       deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
       if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
     } else {
-      wait_cluster(20);
+      wait_cluster(worker_event && dev_state == DEV_ACTIVE ? CADENCE_MS : 20);
       deadline = GetTickCount();
     }
   }

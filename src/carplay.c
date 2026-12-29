@@ -677,7 +677,7 @@ unavailable:
     }
     carplay_busy = 1;
     resume_picture = carplay_live == CARPLAY_LIVE_ACTIVE;
-    if (active) carplay_live = CARPLAY_LIVE_PAUSED;
+    if (active) leave_active(CARPLAY_LIVE_PAUSED);
     recheck = 1;
     goto poll_again;
   }
