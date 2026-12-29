@@ -165,6 +165,7 @@ static int direct_cache_count;
 static u32 direct_cache_gen;
 static volatile u32 direct_sync_mask;
 static volatile int direct_release_req;
+static volatile int direct_status;
 static int direct_release_failed;
 static HANDLE ev_direct_released;
 
@@ -224,11 +225,11 @@ static int load_egl(void)
   if (!egl_api.get_display || !get_proc) return 0;
   egl_api.create_image = get_proc("eglCreateImageKHR");
   egl_api.destroy_image = get_proc("eglDestroyImageKHR");
+  if (!egl_api.create_image || !egl_api.destroy_image) return 0;
   egl_api.create_sync = get_proc("eglCreateSyncKHR");
   egl_api.destroy_sync = get_proc("eglDestroySyncKHR");
   egl_api.client_wait_sync = get_proc("eglClientWaitSyncKHR");
-  return egl_api.create_image && egl_api.destroy_image &&
-         egl_api.create_sync && egl_api.destroy_sync && egl_api.client_wait_sync;
+  return (egl_api.create_sync && egl_api.destroy_sync && egl_api.client_wait_sync) ? 2 : 1;
 }
 
 int gl_view_init(void)
@@ -249,10 +250,28 @@ int gl_view_init(void)
   GL_OPT_FUNCS(LOAD_OPT)
 #undef LOAD_OPT
   gl_finish = sys_sym(dll, "glFinish");
-  direct_policy = init_direct_policy(have_opt && gl_finish && load_egl());
+  int egl_ok = have_opt && gl_finish ? load_egl() : 0;
+  direct_policy = init_direct_policy(egl_ok == 2);
+  int status = GL_DIRECT_PENDING;
+  if (!have_opt || !gl_finish || egl_ok == 0) status = GL_DIRECT_NO_EGL;
+  else if (egl_ok == 1) status = GL_DIRECT_NO_FENCE;
+  else if (direct_policy == DIRECT_POLICY_NO) status = GL_DIRECT_FALLBACK;
+  __atomic_store_n(&direct_status, status, __ATOMIC_RELEASE);
   if (direct_policy != DIRECT_POLICY_NO) ev_direct_released = CreateEventW(0, 1, 0, 0);
   decoder_set_direct_enabled(direct_policy != DIRECT_POLICY_NO);
   return 1;
+}
+
+int gl_view_direct_status(void)
+{
+  return __atomic_load_n(&direct_status, __ATOMIC_ACQUIRE);
+}
+
+void gl_view_note_no_bufs(void)
+{
+  if (__atomic_load_n(&direct_status, __ATOMIC_ACQUIRE) == GL_DIRECT_PENDING) {
+    __atomic_store_n(&direct_status, GL_DIRECT_NO_BUFS, __ATOMIC_RELEASE);
+  }
 }
 
 void gl_view_set_visible(int visible)
@@ -594,6 +613,7 @@ static direct_slot *ensure_cached_slot(const decoder_image *image)
     }
     if (!release_direct_cache_gl()) return 0;
     direct_policy = DIRECT_POLICY_NO;
+    __atomic_store_n(&direct_status, GL_DIRECT_FALLBACK, __ATOMIC_RELEASE);
     decoder_set_direct_enabled(0);
   } else if (handle) {
     slot->display = dpy;
@@ -739,7 +759,9 @@ static int probe_image(const decoder_image *image, int cw, int ch)
   if (direct_policy == DIRECT_POLICY_NO) return DECODER_DIRECT_OFF;
   if (res == -1) {
     if (direct_cache_count && !release_direct_cache_gl()) return -1;
-    return ++direct_looks < 600 ? DECODER_DIRECT_PROBE : DECODER_DIRECT_OFF;
+    if (++direct_looks < 600) return DECODER_DIRECT_PROBE;
+    __atomic_store_n(&direct_status, GL_DIRECT_FALLBACK, __ATOMIC_RELEASE);
+    return DECODER_DIRECT_OFF;
   }
   if (res >= 0) {
     direct_order = res;
@@ -750,6 +772,9 @@ static int probe_image(const decoder_image *image, int cw, int ch)
   if (res == -2) {
     set_mark(L"direct.bad", 1);
     set_mark(L"direct.try2", 0);
+    __atomic_store_n(&direct_status, GL_DIRECT_FALLBACK, __ATOMIC_RELEASE);
+  } else if (res == -3) {
+    __atomic_store_n(&direct_status, GL_DIRECT_NO_FENCE, __ATOMIC_RELEASE);
   }
   if (res == -2 || res == -3) {
     direct_policy = DIRECT_POLICY_NO;
@@ -849,7 +874,7 @@ static void draw_locked(void)
   }
   int align_changed = 0;
   if (gl_ready > 0) {
-    int mode = image.mode, draw_error = 0, gpu_slot = -1;
+    int mode = image.mode, draw_error = 0, sync_failed = 0, gpu_slot = -1;
     int use_direct = mode == DECODER_DIRECT_ALL;
     direct_slot *slot = 0;
     if (use_direct) {
@@ -946,6 +971,7 @@ static void draw_locked(void)
           __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image.idx, __ATOMIC_RELEASE);
           gpu_slot = image.idx;
         } else {
+          sync_failed = 1;
           draw_error = 1;
         }
       }
@@ -979,6 +1005,7 @@ release:
           mode = DECODER_DIRECT_OFF;
           gpu_slot = -2;
           direct_policy = DIRECT_POLICY_NO;
+          __atomic_store_n(&direct_status, sync_failed ? GL_DIRECT_NO_FENCE : GL_DIRECT_FALLBACK, __ATOMIC_RELEASE);
           decoder_set_direct_enabled(0);
         }
       } else if (mode == DECODER_DIRECT_OFF && direct_cache_count) {
@@ -990,11 +1017,16 @@ release:
         }
       }
       if (mode == DECODER_DIRECT_OFF) set_try_mark(0);
-      if (use_direct && mode == DECODER_DIRECT_ALL && fresh && direct_policy != DIRECT_POLICY_GOOD && ++direct_frames >= 100) {
-        direct_policy = DIRECT_POLICY_GOOD;
-        set_mark(L"direct.good", 1);
-        set_mark(L"direct.try2", 0);
-        set_try_mark(0);
+      if (use_direct && mode == DECODER_DIRECT_ALL) {
+        if (__atomic_load_n(&direct_status, __ATOMIC_ACQUIRE) != GL_DIRECT_ACTIVE) {
+          __atomic_store_n(&direct_status, GL_DIRECT_ACTIVE, __ATOMIC_RELEASE);
+        }
+        if (fresh && direct_policy != DIRECT_POLICY_GOOD && ++direct_frames >= 100) {
+          direct_policy = DIRECT_POLICY_GOOD;
+          set_mark(L"direct.good", 1);
+          set_mark(L"direct.try2", 0);
+          set_try_mark(0);
+        }
       }
       decoder_release_gl(mode, gpu_slot);
       if (gl_ready < 0 && !gl_view_state) return;

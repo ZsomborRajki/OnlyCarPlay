@@ -117,12 +117,23 @@ mirror_generation decoder_release_mirror(void);
 int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
 int decoder_end_mirror_flip(void);
 
+enum {
+  GL_DIRECT_PENDING = 0,
+  GL_DIRECT_ACTIVE = 1,
+  GL_DIRECT_NO_EGL = 2,
+  GL_DIRECT_NO_FENCE = 3,
+  GL_DIRECT_NO_BUFS = 4,
+  GL_DIRECT_FALLBACK = 5
+};
+
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_set_visible(int visible);
 void gl_view_invalidate(void);
 void gl_view_draw(void);
 void gl_view_poll_direct(void);
+int gl_view_direct_status(void);
+void gl_view_note_no_bufs(void);
 int gl_view_needs_release(void);
 int gl_view_release_direct(void);
 void gl_view_shutdown(void);

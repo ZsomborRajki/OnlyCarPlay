@@ -6829,7 +6829,8 @@ def direct_no_egl():
     live()
     advance(1600)
     check("missing EGL capabilities leave the output port at stock capacity",
-          Decoder.ports[1][4] == 6 and props["live"] == 2 and drawn["n"] > 65 and not Direct.reads)
+          Decoder.ports[1][4] == 6 and props["live"] == 2 and drawn["n"] > 65 and not Direct.reads
+          and props.get("videoMode") == 2, props)
     host_quit()
     advance(5000)
     check_clean_exit()
@@ -7011,7 +7012,8 @@ def direct_import_failure():
     advance(1000)
     check("a later failed import tears down cached images and resumes packed frames",
           Direct.sub_after_direct > 50 and Direct.direct_draws == settled
-          and not Direct.images and not Direct.textures and not Direct.pending_gpu and props["live"] == 2,
+          and not Direct.images and not Direct.textures and not Direct.pending_gpu
+          and props["live"] == 2 and props.get("videoMode") == 5,
           (Direct.sub_after_direct, Direct.direct_draws, settled, Direct.images, Direct.textures, props))
 
 
@@ -7106,7 +7108,7 @@ def direct_no_fence():
     advance(1600)
     check("missing EGL_KHR_fence_sync keeps stock OMX capacity and packed playback without per-frame glFinish",
           Decoder.ports[1][4] == 6 and not Direct.reads and not Direct.direct_draws
-          and Direct.finishes == 0 and drawn["n"] > 65 and props["live"] == 2,
+          and Direct.finishes == 0 and drawn["n"] > 65 and props["live"] == 2 and props.get("videoMode") == 3,
           (Decoder.ports[1][4], Direct.reads, Direct.direct_draws, Direct.finishes, drawn["n"], props))
     host_quit()
     advance(5000)
@@ -7121,7 +7123,8 @@ def direct_probe_sync_failure():
     check("failing eglCreateSyncKHR during probe releases probe cache with one teardown glFinish and resumes packed video",
           Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
-          and drawn["n"] > 65 and props["live"] == 2 and "direct.bad" not in files_now and "direct.try" not in files_now,
+          and drawn["n"] > 65 and props["live"] == 2 and props.get("videoMode") == 3
+          and "direct.bad" not in files_now and "direct.try" not in files_now,
           (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, drawn["n"], props, files_now))
     host_quit()
     advance(5000)
@@ -7138,7 +7141,7 @@ def direct_sync_failure():
     check("mid-session eglCreateSyncKHR failure drains once and falls back to packed video without per-frame glFinish",
           Direct.direct_draws == before + 1 and Direct.finishes == 1 and Direct.sub_after_direct > 50
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
-          and props["live"] == 2,
+          and props["live"] == 2 and props.get("videoMode") == 3,
           (Direct.direct_draws, before, Direct.finishes, Direct.sub_after_direct, Direct.images, Direct.textures, Direct.syncs, props))
     host_quit()
     advance(5000)
@@ -7212,8 +7215,9 @@ def direct():
     advance(2500)
     data_files = lambda: set(os.listdir(real(HOME + "data")))
     check("direct zero-copy OMX EGLImage path activates and verifies pixels",
-          Direct.direct_draws > 110 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0,
-          (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct))
+          Direct.direct_draws > 110 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0
+          and props.get("videoMode") == 1,
+          (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct, props))
     check("direct buffers are imported once and retained without per-frame glFinish",
           0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0 and Direct.finishes == 0
           and len(Direct.images) == len(Direct.textures) == Direct.imports,
@@ -7267,8 +7271,9 @@ def direct_bad_pixels():
     files_now = set(os.listdir(real(HOME + "data")))
     check("FBO self-test rejects corrupted EGLImage output and falls back to glTexSubImage2D",
           Direct.direct_draws == 0 and not Direct.images and drawn["n"] > 80 and
+          props.get("videoMode") == 5 and
           "direct.bad" in files_now and "direct.try" not in files_now,
-          (Direct.direct_draws, Direct.images, drawn["n"], files_now))
+          (Direct.direct_draws, Direct.images, drawn["n"], props, files_now))
 
 
 def direct_few_bufs():
@@ -7276,8 +7281,8 @@ def direct_few_bufs():
     live()
     advance(2000)
     check("OMX rejecting extra output buffers falls back cleanly to glTexSubImage2D",
-          Decoder.ports[1][4] == 6 and Direct.direct_draws == 0 and drawn["n"] > 80,
-          (Decoder.ports[1][4], Direct.direct_draws, drawn["n"]))
+          Decoder.ports[1][4] == 6 and Direct.direct_draws == 0 and drawn["n"] > 80 and props.get("videoMode") == 4,
+          (Decoder.ports[1][4], Direct.direct_draws, drawn["n"], props))
 
 
 def direct_open_fail():
@@ -7285,8 +7290,9 @@ def direct_open_fail():
     live()
     advance(2000)
     check("OMX failing open with extra buffers retries cleanly with stock buffer count",
-          Decoder.ports[1][4] == 6 and Decoder.freed == 1 and Direct.direct_draws == 0 and drawn["n"] > 80,
-          (Decoder.ports[1][4], Decoder.freed, Direct.direct_draws, drawn["n"]))
+          Decoder.ports[1][4] == 6 and Decoder.freed == 1 and Direct.direct_draws == 0 and drawn["n"] > 80
+          and props.get("videoMode") == 4,
+          (Decoder.ports[1][4], Decoder.freed, Direct.direct_draws, drawn["n"], props))
 
 
 def direct_crash_once():
@@ -7296,9 +7302,9 @@ def direct_crash_once():
     advance(1500)
     files_now = set(os.listdir(real(HOME + "data")))
     check("prior direct crash skips direct mode once and writes direct.try2",
-          Direct.direct_draws == 0 and Decoder.ports[1][4] == 6 and
+          Direct.direct_draws == 0 and Decoder.ports[1][4] == 6 and props.get("videoMode") == 5 and
           "direct.try2" in files_now and "direct.try" not in files_now and "direct.bad" not in files_now,
-          (Direct.direct_draws, Decoder.ports[1][4], files_now))
+          (Direct.direct_draws, Decoder.ports[1][4], props, files_now))
 
 
 def direct_crash_twice():

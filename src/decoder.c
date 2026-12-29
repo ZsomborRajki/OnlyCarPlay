@@ -269,6 +269,7 @@ static void check_direct_ready(void)
   direct_rows = ok ? (int)rows : 0;
   direct_gen++;
   sys_lock_leave(&dec_lock);
+  if (!ok && __atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE)) gl_view_note_no_bufs();
 }
 
 static int close_omx(void)
@@ -570,6 +571,7 @@ static DWORD decoder_thread(void *unused)
         if (opened < 0 && omx_extra_bufs) {
           if (!close_omx()) goto fail;
           if (!running || seen_gen != gen_asked) break;
+          gl_view_note_no_bufs();
           decoder_set_direct_enabled(0);
           opened = open_omx(active_spec.w, active_spec.h, seen_gen) ? 1 : -1;
         }
