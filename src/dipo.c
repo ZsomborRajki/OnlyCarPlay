@@ -619,8 +619,8 @@ static int release_display(int had_view, int had_own)
   if (!had_view || dipo_st.status != dipo_prev_status || !dipo_status_available(dipo_st.status)) {
     return dipo_status_available(dipo_st.status) ? wait_display_released(1500) : dipo_display_released();
   }
+  if (dipo_st.owner < OWNER_PHONE) return same_start() && dipo_display_released();
   if (!can_stop() || dipo_u32(DIPO_STATUS) != dipo_prev_status || !dipo_write(DIPO_ASK, &zero_byte, 1)) return 0;
-  if (dipo_st.owner < OWNER_PHONE) return dipo_display_released();
   int staged = 0;
   u32 cur_st = 0;
   if (!notify_screen(SAID_OTHER, dipo_prev_status, can_stop, &staged) || !dipo_wait_status(SAID_OTHER)) {
@@ -648,9 +648,9 @@ int dipo_release_display(enum dipo_release_mode mode)
   int released = (!pending_start.screen || (pending_start.confirmed && !unanswered_start) ||
                   await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500)) &&
                  release_display(had_view, had_own);
-  if (released && timed_out && mode == DIPO_RETRY) {
+  if (timed_out) {
     unanswered_start = 1;
-    return 1;
+    if (released && mode == DIPO_RETRY) return 1;
   }
   pending_start.screen = 0;
   return released && !timed_out && (!unanswered_start || mode == DIPO_RETRY);

@@ -21,6 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
+    "pendingreset", "pendingresetunplug", "steadyreleased", "steadychanged", "steadystream",
     "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
@@ -2142,6 +2143,54 @@ def pendingexhausted():
     host_quit()
     advance(1600)
     check("exit cannot report success with an unresolved grant", exit_state.get("rc") == 1, exit_state)
+
+
+def pendingreset():
+    Car.grant_delay = 4500
+    connected()
+    check("Home interrupts an acknowledged start", until(lambda: Car.asked_phone, 2000) and not Car.stream)
+    place(3)
+    advance(2000)
+    check("bounded cleanup exposes Restart before the grant",
+          now_is("live", "canRestart", "stopping") == (-6, 1, 0) and Car.says == [3, 6] and not Car.stream, props)
+    press(6, 1)
+    advance(400)
+    check("Restart clears the warning while still in tile", now_is("live", "requested", "layoutState") == (0, 0, 3), props)
+    unplug = STORY == "pendingresetunplug"
+    if unplug:
+        Car.unplug()
+        check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
+    host_quit()
+    advance(400)
+    check("only a confirmed disconnect clears the unanswered start on exit",
+          exit_state.get("rc") == (0 if unplug else 1) and not Car.stream, exit_state)
+    advance(2200)
+    check("the delayed grant still runs for a connected phone", Car.stream == (not unplug) and Car.says == [3, 6])
+
+
+pendingresetunplug = pendingreset
+
+
+def steadyreleased():
+    connected()
+    Car.put(0xC2ADC, 3)
+    check("the app started playback on status 3", until(lambda: props["live"] == 2, 6000) and Car.stream)
+    advance(300)
+    Car.car_takes(0)
+    if STORY == "steadychanged":
+        Car.put(0xD0390, 3)
+    elif STORY == "steadystream":
+        Car.mem[0xD03ED] = 1
+    before = len(Car.written)
+    press(2, 0)
+    advance(900)
+    check("the released display stays untouched", Car.says == [3] and Car.get(0xC2ADC) == 3
+          and not any(a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:]))
+    expected = (0, 2, 0) if STORY == "steadyreleased" else (-6, -1, 0)
+    check("a stopped stream and an unchanged session confirm release", now_is("live", "car", "stopping") == expected, props)
+
+
+steadychanged = steadystream = steadyreleased
 
 
 def steadyprevious():
