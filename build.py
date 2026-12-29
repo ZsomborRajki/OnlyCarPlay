@@ -49,7 +49,7 @@ def build_binary():
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
-    for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_PITCHED_NV12"):
+    for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_PITCHED_NV12", "IPLAYVIEW_CONNECT_MARKER"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
     if DIRECT_VIDEO:
@@ -94,6 +94,7 @@ def package():
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
     (OUT / "direct-video").write_text(str(int(DIRECT_VIDEO)))
+    (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     licenses = PKG / "licenses"
     licenses.mkdir()
     shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")
