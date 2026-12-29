@@ -4,35 +4,37 @@
 static_assert(sizeof(QByteArrayData) == 16, "");
 
 static const struct {
-  QByteArrayData data[10];
-  char chars[73];
+  QByteArrayData data[11];
+  char chars[87];
 } shell_strings = {
   {
-    { -1, 5, 0, 10 * 16 - 0 * 16 + 0 },
-    { -1, 6, 0, 10 * 16 - 1 * 16 + 6 },
-    { -1, 0, 0, 10 * 16 - 2 * 16 + 13 },
-    { -1, 5, 0, 10 * 16 - 3 * 16 + 14 },
-    { -1, 9, 0, 10 * 16 - 4 * 16 + 20 },
-    { -1, 6, 0, 10 * 16 - 5 * 16 + 30 },
-    { -1, 9, 0, 10 * 16 - 6 * 16 + 37 },
-    { -1, 6, 0, 10 * 16 - 7 * 16 + 47 },
-    { -1, 10, 0, 10 * 16 - 8 * 16 + 54 },
-    { -1, 7, 0, 10 * 16 - 9 * 16 + 65 },
+    { -1, 5, 0, 11 * 16 - 0 * 16 + 0 },
+    { -1, 6, 0, 11 * 16 - 1 * 16 + 6 },
+    { -1, 0, 0, 11 * 16 - 2 * 16 + 13 },
+    { -1, 5, 0, 11 * 16 - 3 * 16 + 14 },
+    { -1, 9, 0, 11 * 16 - 4 * 16 + 20 },
+    { -1, 6, 0, 11 * 16 - 5 * 16 + 30 },
+    { -1, 9, 0, 11 * 16 - 6 * 16 + 37 },
+    { -1, 6, 0, 11 * 16 - 7 * 16 + 47 },
+    { -1, 10, 0, 11 * 16 - 8 * 16 + 54 },
+    { -1, 7, 0, 11 * 16 - 9 * 16 + 65 },
+    { -1, 13, 0, 11 * 16 - 10 * 16 + 73 },
   },
-  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame"
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated"
 };
 
 static const unsigned shell_meta_data[] = {
-  7, 0, 0, 0, 8, 14, 0, 0, 0, 0, 0, 0, 0, 1,
-  8, 0, 54, 2, 0x06,
-  1, 0, 55, 2, 0x0a,
-  3, 0, 56, 2, 0x0a,
-  4, 0, 57, 2, 0x0a,
-  5, 0, 58, 2, 0x0a,
-  6, 0, 59, 2, 0x0a,
-  7, 0, 60, 2, 0x0a,
-  9, 0, 61, 2, 0x0a,
-  43, 43, 43, 43, 43, 43, 43, 43,
+  7, 0, 0, 0, 9, 14, 0, 0, 0, 0, 0, 0, 0, 1,
+  8, 0, 59, 2, 0x06,
+  1, 0, 60, 2, 0x0a,
+  3, 0, 61, 2, 0x0a,
+  4, 0, 62, 2, 0x0a,
+  5, 0, 63, 2, 0x0a,
+  6, 0, 64, 2, 0x0a,
+  7, 0, 65, 2, 0x0a,
+  9, 0, 66, 2, 0x0a,
+  10, 0, 67, 2, 0x0a,
+  43, 43, 43, 43, 43, 43, 43, 43, 43,
   0
 };
 
@@ -86,7 +88,7 @@ public:
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
       asked_back(false), auto_launch(true), auto_full_sent(false), auto_full_expired(false), rearm_on_open(false),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
-      frame_pending(0), covered(0), prev_state(0), auto_full_at(0), last()
+      frame_pending(0), overlay_state(0), close_started(0), covered(0), prev_state(0), auto_full_at(0), last()
   {
     for (int i = 0; i < P_COUNT; i++) cached[i] = 0x7FFFFFFF;
   }
@@ -103,8 +105,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 8) shell_metacall(this, c, id, a);
-      id -= 8;
+      if (id < 9) shell_metacall(this, c, id, a);
+      id -= 9;
     }
     return id;
   }
@@ -152,9 +154,15 @@ public:
     armWatch();
   }
 
+  void onDraw()
+  {
+    if (!__atomic_load_n(&overlay_state, __ATOMIC_ACQUIRE)) gl_view_draw();
+  }
+
   void onFrame()
   {
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
+    if (handlePendingClose()) return;
     if (shown_key && window_visible && !carplay_overlay && carplay_is_showing() && seen_frames != decoder_frames) {
       seen_frames = decoder_frames;
       view->quickWindow()->update();
@@ -235,8 +243,8 @@ public:
       auto_launch = false;
       auto_full_sent = false;
       carplay_set_wanted(1);
-    } else if (what == 3 && val == 1 && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
-      carplay_touch_press();
+    } else if (what == 3 && (val == 1 || val >= 65536) && !carplay_overlay && carplay_live == CARPLAY_LIVE_ACTIVE) {
+      carplay_touch_press((u32)val);
     }
   }
 
@@ -282,11 +290,32 @@ private:
     return fullView() && carplay_is_showing() ? carplay_w * 4096 + carplay_h : 0;
   }
 
+  enum { SettingsClosing = 2, CloseTimeoutMs = 100 };
+
+  bool handlePendingClose()
+  {
+    if (cached[P_SETTINGS_OPEN] != SettingsClosing) return false;
+    if (!changing && pictureKey() && GetTickCount() - close_started < CloseTimeoutMs && decoder_frame_pending()) return true;
+    setProp(P_SETTINGS_OPEN, "settingsOpen", 0);
+    __atomic_store_n(&overlay_state, 0, __ATOMIC_RELEASE);
+    view->quickWindow()->update();
+    return true;
+  }
+
   void setOverlay(bool open)
   {
     int want = open && fullView() && !carplay_busy ? 1 : 0;
-    if (carplay_overlay == want) return;
+    if (carplay_overlay == want) {
+      if (!want) handlePendingClose();
+      return;
+    }
     carplay_set_overlay(want);
+    if (!want) cluster_settings_closed();
+    if (!want && !changing && pictureKey() && decoder_frame_pending()) {
+      close_started = GetTickCount();
+      want = SettingsClosing;
+    }
+    __atomic_store_n(&overlay_state, want, __ATOMIC_RELEASE);
     setProp(P_SETTINGS_OPEN, "settingsOpen", want);
     view->quickWindow()->update();
   }
@@ -458,6 +487,7 @@ private:
     }
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
+    else handlePendingClose();
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
     setProp(P_STOPPING, "stopping", carplay_stopping());
     setProp(P_REQUESTED, "requested", carplay_requested());
@@ -482,7 +512,9 @@ private:
   unsigned frames, blank_ticks;
   int described;
   unsigned beats, seen_frames;
-  int shown_key, frame_pending, covered;
+  int shown_key, frame_pending, overlay_state;
+  u32 close_started;
+  int covered;
   unsigned prev_state;
   u32 auto_full_at;
   SystemUI_LayoutInfo last;
@@ -499,8 +531,9 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 3) s->onSwapped();
   else if (id == 4) s->onFull();
   else if (id == 5) s->onCommand(a);
-  else if (id == 6) gl_view_draw();
+  else if (id == 6) s->onDraw();
   else if (id == 7) s->onFrame();
+  else if (id == 8) gl_view_invalidate();
 }
 
 static Shell *active_shell;
@@ -541,7 +574,9 @@ Shell *shell_create(QQuickView *view)
   active_shell = s;
   if (connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection)) decoder_on_frame = dispatch_frame;
   bool ok = connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
-  ok &= gl_view_init() && connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
+  ok &= gl_view_init() &&
+        connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&
+        connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
   if (sysui) {
     ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
     ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
