@@ -60,7 +60,7 @@ STORIES = [
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
-    "frameburst", "framebounds", "frameresize",
+    "frameburst", "framebounds", "frameresize", "frame_delay", "frame_delay8",
     "submitstop", "submitresize", "submitstuck",
     "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
@@ -75,7 +75,7 @@ STORIES = [
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
     "cluster", "cluster8", "clusterrepair", "clusterheld",
-    "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
+    "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
@@ -350,7 +350,8 @@ owned_mutexes = {}
 owner_handoffs = []
 process_scans = []
 work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
-track_frames = STORY in ("speed", "speed8", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
+trace_timing = STORY in ("speed", "speed8", "frame_delay", "frame_delay8")
+track_frames = trace_timing or STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
 frame_trace = FrameTrace()
 frame_trace.unit = 0x84C1
@@ -522,7 +523,7 @@ class Direct:
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
-    kind = 1 if STORY in ("cluster8", "speed8", "diag_cluster8") else 2
+    kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8", "diag_cluster8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     dtd_opens, dtd_open_failures = 0, 0
@@ -785,7 +786,7 @@ def on_call(_uc, at, _size, _):
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
         if name == "DTD1:":
-            assert STORY not in ("cluster8", "speed8"), "DTD1: must never be opened on an 8-inch cluster"
+            assert STORY not in ("cluster8", "speed8", "frame_delay8"), "DTD1: must never be opened on an 8-inch cluster"
             Cluster.dtd_opens += 1
             if Cluster.dtd_open_failures:
                 Cluster.dtd_open_failures -= 1
@@ -1279,7 +1280,7 @@ def on_call(_uc, at, _size, _):
         r = 0x80001005
     elif n == "omx.empty":
         dec.inputs_accepted += 1
-        if STORY == "guardspslimit":
+        if STORY in ("guardspslimit", "frame_delay", "frame_delay8"):
             dec.submitted_at.append(now)
         b = arg(1)
         assert dec.state == 3 and b in dec.buffers[0] and all(x != b for _, x in dec.inputs)
@@ -1594,7 +1595,7 @@ def on_call(_uc, at, _size, _):
                     seq = struct.unpack_from("<I", uc.mem_read(addr, 8), 4)[0]
                 else:
                     seq = frame_trace.sampled()
-                if STORY in ("speed", "speed8"):
+                if trace_timing:
                     renders.append((seq, now))
                 elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
@@ -2093,7 +2094,7 @@ def decode(d_):
         if track_frames:
             seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
             uc.mem_write(out_va + 4, struct.pack("<I", seq))
-            if STORY in ("speed", "speed8"):
+            if trace_timing:
                 outputs.append((seq, now))
         filled, offset = p[14] * p[15] * 3 // 2, 0
         if STORY == "framepitch":
@@ -5266,6 +5267,57 @@ def frameburst():
 
 
 framebounds = frameresize = frameburst
+
+
+def backlog_boundary():
+    connected()
+    live()
+    write = Car.write
+    Car.write = lambda *_: 20
+    advance(100)
+
+    def send(*units):
+        assert not write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        return b"".join(b"\0\0\0\1" + u for u in units)
+
+    idr = b"\x25\xb8" + b"k" * 100
+    delta = b"\x21\x80" + b"p" * 100
+    for config in (False, True):
+        Decoder.ready = NEVER
+        for _ in Decoder.buffers[0]:
+            send(delta)
+        advance(50)
+        assert len(Decoder.inputs) == len(Decoder.buffers[0])
+        head = send(*settings(748, 856), delta) if config else send(delta)
+        advance(50)
+        key = send(idr)
+        advance(50)
+        Decoder.ready = now
+        start = len(Decoder.given) + len(Decoder.inputs)
+        advance(150)
+        check("a waiting delta preserves configuration" if config else "a waiting delta gives way to a bare IDR",
+              Decoder.given[start:] == ([head, key] if config else [key]))
+
+    pieces = []
+
+    def record_piece(b):
+        pieces.append(u32(b + 0x40))
+        return 0
+
+    Decoder.submit = record_piece
+    for b in Decoder.buffers[0]:
+        w32(b + 12, 128)
+    Decoder.ready = NEVER
+    start = len(Decoder.given)
+    split = send(delta + b"p" * 500)
+    advance(50)
+    assert pieces == [0] * 4
+    key = send(idr)
+    advance(50)
+    Decoder.ready = now
+    advance(200)
+    check("a partially submitted delta completes before the next IDR",
+          b"".join(Decoder.given[start:]) == split + key and pieces == [0] * 4 + [16, 16])
 
 
 def backlog():
@@ -8752,6 +8804,77 @@ def allocation_recovery():
     check("the larger slot is retained and both mirror surfaces released",
           Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 24
           and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
+
+
+def frame_delay():
+    connected()
+    live()
+    advance(1000)
+    write = Car.write
+    Car.write = lambda *_: 20
+
+    def send(seq):
+        key = seq % 30 == 0
+        units = settings(748, 856) if key else []
+        units.append((b"\x25\xb8" if key else b"\x21\x80") + struct.pack(">H", len(Car.sent)) + b"\xa5" * 800)
+        assert not write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        Car.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
+        Car.sent_at.append(now)
+
+    def percentiles(samples):
+        values = sorted(samples)
+        return [round(values[(len(values) * p - 1) // 100], 2) for p in (50, 95)]
+
+    limits = {
+        "steady": (5, 5, 21, 0),
+        "burst": (5, 5, 72, 90),
+        "fences": (115, 170, 40, 8),
+        "backlog": (450, 700, 81, 94),
+    }
+    for mode, (median, p95, gap, skipped) in limits.items():
+        outputs.clear()
+        renders.clear()
+        Decoder.submitted_at.clear()
+        first = len(Car.sent)
+        initial = len(Cluster.flips)
+        Decoder.delay = 80 if mode == "backlog" else 0
+        Direct.gpu_delay = 150 if mode == "fences" else 80
+        Direct.withhold_swaps = 200 if mode == "fences" else 0
+        width = 4 if mode == "burst" else 1
+        for seq in range(120):
+            soon_done.append((now + (seq // width * width) * 1000 / 60, lambda i=seq: send(i)))
+        advance(2000)
+        Decoder.delay = 0
+        advance(500)
+        ready = dict(outputs)
+        shown = dict(renders)
+        received = Car.sent_at
+        fed = dict(zip(ready, Decoder.submitted_at, strict=True))
+        check(mode + " keeps decoded dependencies and draws in order",
+              len(outputs) == len(ready) and len(renders) == len(shown)
+              and list(ready) == sorted(ready) and list(shown) == sorted(shown)
+              and all(i == prev + 1 or (i - first) % 30 == 0 for prev, i in zip([first - 1] + list(ready), ready))
+              and first + 119 in shown and all(received[i] <= fed[i] <= ready[i] <= shown[i] for i in shown))
+        check(mode + " runs in the requested mirror mode", (len(Cluster.flips) > initial) == (Cluster.kind == 2))
+        if mode == "burst":
+            check("each burst draws its newest picture", list(shown) == list(range(first + 3, first + 120, 4)))
+        times = list(shown.values())
+        stats = dict(ring_feed=percentiles(fed[i] - received[i] for i in shown),
+                     feed_out=percentiles(ready[i] - fed[i] for i in shown),
+                     out_draw=percentiles(shown[i] - ready[i] for i in shown),
+                     age=percentiles(shown[i] - received[i] for i in shown),
+                     gap=percentiles(b - a for a, b in zip(times, times[1:])),
+                     skipped=120 - len(shown), decoded=len(ready))
+        print(mode, json.dumps(stats))
+        check(mode + " stays within frame age, draw interval and skip limits",
+              stats["age"][0] <= median and stats["age"][1] <= p95 and stats["gap"][1] <= gap
+              and stats["skipped"] <= skipped and stats["out_draw"][1] < 1, stats)
+    place(3)
+    check("delayed playback releases all direct buffers", until(lambda: Decoder.freed == 1, 3000)
+          and not Direct.syncs and not Direct.pending_gpu and not Direct.images and not Car.lost)
+
+
+frame_delay8 = frame_delay
 
 
 def speed():
