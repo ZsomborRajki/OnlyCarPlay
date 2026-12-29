@@ -33,6 +33,8 @@ STORIES = [
     "readnewclient", "readlateclient", "readcamerarace", "readcallrace", "readfinishgeometry", "readfinishverify",
     "readcamerasize", "readcameratouch", "readcamerasizeguard", "readcamerasyncguard", "readcameratouchguard",
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
+    "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
+    "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -3194,6 +3196,60 @@ def readnewclient():
 
 
 readlateclient = readnewclient
+
+
+def readinputenable():
+    connected()
+    live()
+    advance(2000)
+    before = len(Car.written)
+    enable = Car.INPUT + 0x38
+    status = 0xC2ADC
+    reads = 0
+    target = {"readthreadsize": 4, "readstatusenable": 5, "readinputplace": 6, "readthreadplace": 7}.get(STORY, 8)
+
+    def intercept(address):
+        nonlocal reads
+        if address != status:
+            return
+        reads += 1
+        if reads != target:
+            return
+        Car.on_read = None
+        if STORY == "readstatusenable":
+            Car.blocked_read, Car.failed_reads = status, 1
+        elif STORY == "readownerenable":
+            Car.put(Car.SCREEN + 0x1C, 0)
+        elif STORY in ("readinputenable", "readinputplace"):
+            replacement = Car.INPUT + 0x400
+            Car.mem[replacement:replacement + 0x40] = Car.mem[Car.INPUT:Car.INPUT + 0x40]
+            Car.put(0xD03AC, replacement)
+        else:
+            Car.put(Car.INPUT + 8, Car.THREAD + 0x400)
+
+    Car.put(enable, 0)
+    if STORY == "readthreadsize":
+        Car.put(Car.CLIENT + 0x160, *Car.UNIT)
+    if STORY == "readthreadplace":
+        Car.put(Car.THREAD + 0xF0, 10, 424, 748, 480)
+    if STORY not in ("readenable", "readstatusenable"):
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
+    if STORY not in ("readenable", "readrecoverenable"):
+        Car.on_read = intercept
+    advance(1000)
+    check("touch enable exercise consumed the configured observations", not Car.on_read and not Car.failed_reads)
+    if STORY in ("readenable", "readrecoverenable", "readstatusenable"):
+        check("the same input is enabled exactly once without interrupting playback",
+              Car.get(enable) == 1 and Car.written[before:] == [(enable, 4)] and Car.says == [3]
+              and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856), props)
+    else:
+        check("late identity or owner changes block all writes and display release",
+              Car.get(enable) == 0 and len(Car.written) == before and Car.says == [3]
+              and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), (props, Car.written[before:]))
+
+
+readthreadenable = readstatusenable = readenable = readrecoverenable = readinputenable
+readthreadsize = readthreadplace = readinputplace = readownerenable = readinputenable
 
 
 def readcamerarace():

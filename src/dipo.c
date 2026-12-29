@@ -427,6 +427,16 @@ static int confirm_state(dipo_state *expected)
   return DIPO_UNAVAILABLE;
 }
 
+static int confirm_touch_state(u32 thread)
+{
+  int confirmed = confirm_state(&dipo_st);
+  if (confirmed != 1 || !thread) return confirmed;
+  u32 current, input;
+  if (!dipo_read(dipo_st.input + 8, &current, 4) || current != thread ||
+      !dipo_read(DIPO_INPUT, &input, 4) || input != dipo_st.input) return DIPO_UNAVAILABLE;
+  return 1;
+}
+
 int dipo_check_status(u32 expected, int recheck)
 {
   u32 status;
@@ -493,11 +503,14 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
     if (status != 1) return status ? status : DIPO_SIZE_RETRY;
   }
   if (recheck) {
-    u32 inp[13], rect[4];
-    if (on && (dipo_taken || dipo_owned_input) && read_touch_rects(dipo_st.input, inp, rect) != 1)
-      return DIPO_UNAVAILABLE;
+    u32 thread = 0;
+    if (on && (dipo_taken || dipo_owned_input)) {
+      u32 inp[13], rect[4];
+      if (read_touch_rects(dipo_st.input, inp, rect) != 1) return DIPO_UNAVAILABLE;
+      thread = inp[0];
+    }
     if (dipo_st.status == ~0u) return DIPO_UNAVAILABLE;
-    int confirmed = confirm_state(&dipo_st);
+    int confirmed = confirm_touch_state(thread);
     if (confirmed != 1) return confirmed;
   }
   int visible_full = on;
@@ -577,13 +590,13 @@ int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
   int status = dipo_check_status(dipo_st.status, recheck);
   if (status != 1) return status ? status : -1;
   int got = read_touch_rects(dipo_st.input, inp, cur);
-  if (got != 1) return got;
+  if (got != 1) return recheck ? DIPO_UNAVAILABLE : got;
+  u32 thread = inp[0], en = inp[12];
   if (recheck) {
-    int confirmed = confirm_state(&dipo_st);
+    int confirmed = confirm_touch_state(thread);
     if (confirmed != 1) return confirmed;
   }
   input = dipo_st.input;
-  u32 thread = inp[0], en = inp[12];
   dipo_owned_input = input;
   if (!write_rect_have(&input_rect, input + 0xC, inp + 1, rect) ||
       !write_rect_have(&thread_rect, thread + 0xF0, cur, rect)) return 0;
@@ -591,6 +604,10 @@ int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
   if (!allow_now || carplay_busy) return -1;
   status = dipo_check_status(dipo_st.status, recheck);
   if (status != 1) return status ? status : -1;
+  if (recheck) {
+    int confirmed = confirm_touch_state(thread);
+    if (confirmed != 1) return confirmed;
+  }
   return dipo_write_u32(input + 0x38, 1) && dipo_u32(input + 0x38) == 1;
 }
 
