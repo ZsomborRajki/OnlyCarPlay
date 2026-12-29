@@ -1256,10 +1256,6 @@ int decoder_take_gl(int *w, int *h, decoder_image *image)
     }
     *w = frame_w;
     *h = frame_h;
-#if IPLAYVIEW_GPU_CLUSTER
-    image->seq = decoder_frames;
-    image->mirror_gen = frame_gen[slot_gl];
-#endif
     image->data = out_all[slot_gl]->data;
     image->idx = slot_gl;
     image->count = direct_count;
@@ -1348,28 +1344,3 @@ int decoder_end_mirror_flip(void)
   sys_lock_leave(&mirror_lock);
   return current;
 }
-
-#if IPLAYVIEW_GPU_CLUSTER
-int decoder_mirror_ready(u32 seq, HANDLE wake)
-{
-  int ready = 0;
-  if (!threads_ready) return 0;
-  sys_lock_enter(&dec_lock);
-  if (capture_on && slot_newest >= 0 && mirror_current(frame_gen[slot_newest]) && decoder_frames != seq) {
-    ready = 1;
-  }
-  mirror_waiter = ready ? 0 : wake;
-  sys_lock_leave(&dec_lock);
-  return ready;
-}
-
-int decoder_mirror_current(mirror_generation generation)
-{
-  int ok = 0;
-  if (!threads_ready) return 0;
-  sys_lock_enter(&dec_lock);
-  ok = capture_on && mirror_current(generation);
-  sys_lock_leave(&dec_lock);
-  return ok;
-}
-#endif

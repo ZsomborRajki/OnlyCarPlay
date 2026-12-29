@@ -83,10 +83,6 @@ static int surfaces_in_use;
 static volatile int dev_state, worker_started, worker_done;
 static int held, buf_idx, uncovered, try_marked, own_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
-#if IPLAYVIEW_GPU_CLUSTER
-static int gpu_attached, gpu_fallback, gpu_unsafe;
-static u32 gpu_req_at, gpu_poke_at;
-#endif
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
 static void path_own(wchar_t *w) { wsprintfW(w, L"%splane.own", g_data_dir); }
@@ -272,14 +268,6 @@ static void repair_leftover(void)
   DeleteFileW(fix_w);
 }
 
-#if IPLAYVIEW_GPU_CLUSTER
-static void detach_gpu(void)
-{
-  if (gpu_attached && !gl_view_cluster_detach()) gpu_unsafe = 1;
-  gpu_attached = 0;
-}
-#endif
-
 static void release_surface(void)
 {
   wchar_t w[320];
@@ -301,14 +289,7 @@ static void release_surface(void)
       }
       if (!reg_write_pair(car_phys[0], car_phys[1])) return;
     }
-#if IPLAYVIEW_GPU_CLUSTER
-    u32 rest_start = GetTickCount();
-    detach_gpu();
-    u32 rested = GetTickCount() - rest_start;
-    if (rested < 3 * MIN_FLIP_MS) Sleep(3 * MIN_FLIP_MS - rested);
-#else
     Sleep(3 * MIN_FLIP_MS);
-#endif
     owning = 0;
   }
   if (own_marked) {
@@ -316,10 +297,6 @@ static void release_surface(void)
     DeleteFileW(w);
     own_marked = 0;
   }
-#if IPLAYVIEW_GPU_CLUSTER
-  detach_gpu();
-  if (gpu_unsafe) return;
-#endif
   for (int i = 1; i >= 0; i--) {
     if (ugm_opened[i]) gfx.ugm_close(ugm_obj[i].body);
     if (ugm_ctor_done[i]) gfx.ugm_dtor(ugm_obj[i].body);
@@ -438,14 +415,6 @@ static int open_cluster(void)
   frame_count = reclaim_count = 0;
   buf_idx = 0;
   last_flip_at = GetTickCount() - MIN_FLIP_MS;
-#if IPLAYVIEW_GPU_CLUSTER
-  gpu_attached = 0;
-  gpu_req_at = 0;
-  gpu_poke_at = 0;
-  if (!gpu_fallback && !(((u32)(size_t)buf_virt[0] | (u32)(size_t)buf_virt[1]) & 15u)) {
-    gpu_attached = gl_view_cluster_attach(buf_virt[0], buf_virt[1], DISP_W, DISP_H, worker_event);
-  }
-#endif
   return OPEN_OK;
 }
 
@@ -484,12 +453,6 @@ static void close_cluster(void)
   if (dev_state <= 0) return;
   release_surface();
   set_try_marker(0);
-#if IPLAYVIEW_GPU_CLUSTER
-  if (gpu_unsafe) {
-    dev_state = DEV_PERMANENT_FAIL;
-    return;
-  }
-#endif
   dev_state = owning ? DEV_PERMANENT_FAIL : DEV_IDLE;
 }
 
@@ -605,52 +568,6 @@ static DWORD cluster_thread(void *unused)
       wait_cluster(deadline - start);
       continue;
     }
-#if IPLAYVIEW_GPU_CLUSTER
-    if (dev_state > 0 && gpu_attached && !gpu_fallback) {
-      cluster_gpu_job job;
-      int st = gl_view_cluster_take(&job);
-      if (st == CLUSTER_GPU_READY) {
-        seq = job.seq;
-        if (stopping) close_cluster();
-        else if (job.buf_idx == buf_idx && job.w >= DISP_W && job.h >= DISP_H) {
-          submit_frame(job.gen, job.w, job.h);
-        }
-        u32 end = GetTickCount();
-        deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
-        if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
-        continue;
-      }
-      if (st == CLUSTER_GPU_PENDING) {
-        gl_view_poll_direct();
-        u32 now = GetTickCount();
-        if (now - gpu_req_at < 1000u) {
-          if (now - gpu_poke_at >= 20u) {
-            gpu_poke_at = now;
-            gl_view_cluster_poke();
-          }
-          wait_cluster(10);
-          continue;
-        }
-      } else if (st == CLUSTER_GPU_IDLE) {
-        if (!decoder_mirror_ready(seq, worker_event)) {
-          wait_cluster(20);
-          deadline = GetTickCount();
-          continue;
-        }
-        if (gl_view_cluster_request(buf_idx, seq, BOTTOM_TRIM)) {
-          gpu_req_at = gpu_poke_at = GetTickCount();
-          wait_cluster(10);
-          continue;
-        }
-      }
-      gpu_fallback = 1;
-      detach_gpu();
-      if (st == CLUSTER_GPU_FATAL || gpu_unsafe) {
-        fail_cluster();
-        continue;
-      }
-    }
-#endif
     const u8 *uv = 0;
     int w = 0, h = 0, pitch = 0;
     u32 next_seq = seq;

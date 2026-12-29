@@ -92,10 +92,6 @@ enum {
 
 int decoder_prepare(void);
 typedef struct {
-#if IPLAYVIEW_GPU_CLUSTER
-  u32 seq;
-  mirror_generation mirror_gen;
-#endif
   const u8 *data;
   int idx, count, stride, rows;
   u32 gen;
@@ -127,10 +123,6 @@ int decoder_take_gl(int *w, int *h, decoder_image *image);
 mirror_generation decoder_release_mirror(void);
 int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
 int decoder_end_mirror_flip(void);
-#if IPLAYVIEW_GPU_CLUSTER
-int decoder_mirror_ready(u32 seq, HANDLE wake);
-int decoder_mirror_current(mirror_generation generation);
-#endif
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
@@ -142,31 +134,6 @@ int gl_view_needs_release(void);
 int gl_view_release_direct(void);
 void gl_view_shutdown(void);
 extern volatile int gl_view_state;
-
-#if IPLAYVIEW_GPU_CLUSTER
-enum {
-  CLUSTER_GPU_IDLE = 0,
-  CLUSTER_GPU_PENDING = 1,
-  CLUSTER_GPU_READY = 2,
-  CLUSTER_GPU_FALLBACK = 3,
-  CLUSTER_GPU_FATAL = 4
-};
-
-typedef struct {
-  int buf_idx;
-  int w, h;
-  u32 seq;
-  mirror_generation gen;
-} cluster_gpu_job;
-
-int gl_view_cluster_attach(u8 *buf0, u8 *buf1, int w, int h, HANDLE wake);
-int gl_view_cluster_detach(void);
-int gl_view_cluster_request(int buf_idx, u32 after_seq, int trim);
-int gl_view_cluster_take(cluster_gpu_job *job);
-void gl_view_cluster_poke(void);
-int gl_view_needs_cluster(void);
-int gl_view_needs_cluster_release(void);
-#endif
 
 void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *uv, int count);
 

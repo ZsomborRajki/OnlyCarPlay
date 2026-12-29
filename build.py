@@ -37,13 +37,8 @@ SOURCES = (
 
 
 def build_binary():
-    gpu_cluster = os.environ.get("IPLAYVIEW_GPU_CLUSTER") == "1"
-    if gpu_cluster and os.environ.get("IPLAYVIEW_DIAG") == "1":
-        sys.exit("Build IPLAYVIEW_GPU_CLUSTER and IPLAYVIEW_DIAG separately.")
     tc = toolchain.Ihu(str(SDK), str(OUT))
     tc.cflags += ["-ffunction-sections", "-fdata-sections"]
-    if gpu_cluster:
-        tc.cflags.append("-DIPLAYVIEW_GPU_CLUSTER=1")
     tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
     tc.cxx_imports("qt", SRC / "qt.imports")
     flags = tc.cflags + [
@@ -97,7 +92,6 @@ def package():
     (PKG / "qml").mkdir(parents=True)
     qml = (APP / "qml" / "main.qml").read_bytes()
     (PKG / "qml" / "main.qml").write_bytes(qml.replace(b"@APP_VERSION@", CONF["VersionName"].encode("ascii")))
-    (OUT / "gpu-cluster").write_text("1" if os.environ.get("IPLAYVIEW_GPU_CLUSTER") == "1" else "0")
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
