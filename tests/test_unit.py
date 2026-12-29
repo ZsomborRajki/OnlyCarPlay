@@ -22,6 +22,7 @@ STORIES = [
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
+    "inactivewait",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -397,6 +398,8 @@ def on_call(_uc, at, _size, _):
                 events[e] = False
                 return 0
             return 258
+        if STORY == "inactivewait" and current is Car.poll_worker:
+            Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
         return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: events.get(e), end)
     elif n in ("GetLocalTime", "GetSystemTime"):
@@ -623,6 +626,9 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
+        if STORY == "inactivewait" and a == 0xD038C:
+            Car.poll_worker = current
+            Car.poll_reads.append(now)
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
@@ -856,6 +862,8 @@ def settings(w, h):
 
 
 class Car:
+    poll_reads = []
+    poll_worker, worker_waits = None, []
     blocked_write = None
     blocked_read, failed_reads = None, 0
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
@@ -2736,6 +2744,45 @@ def readverify():
     advance(3500)
     check("a missed read after writing the thread rectangle still refuses playback",
           not Car.failed_reads and now_is("car", "requested", "pictureHeight") == (-1, 0, 0), props)
+
+
+def inactivewait():
+    def measure(state):
+        Car.poll_reads.clear()
+        Car.worker_waits.clear()
+        advance(1000)
+        polls, waits = Car.poll_reads, Car.worker_waits
+        check(state + " keeps the 40 ms status cadence with one wait per poll",
+              len(polls) == len(waits) == 25 and all(ms == 40 for _, ms, _ in waits),
+              (len(polls), len(waits), waits[:3]))
+        advance(Car.poll_worker.wake - now + 13)
+        wake_at = now
+        events[waits[-1][2]] = True
+        advance(1)
+        check(state + " wakes early and waits only until the original deadline",
+              waits[-1][:2] == (wake_at, 27), waits[-1])
+
+    start()
+    place(4)
+    advance(600)
+    measure("waiting for a phone")
+    press(2, 0)
+    advance(1)
+    check("cancel wakes the waiting worker immediately", picture_size() == Car.UNIT)
+    press(2, 1)
+    advance(200)
+    Car.connect()
+    live()
+    Car.menu(0)
+    advance(500)
+    check("camera pauses and stops the stream", props["live"] == 3 and not Car.stream, props)
+    measure("camera pause")
+    Car.menu(6)
+    check("camera return restores video", until(lambda: props["live"] == 2, 5000), props)
+    Car.unplug()
+    advance(100)
+    Car.connect()
+    check("rapid reconnect restores video", until(lambda: props["live"] == 2 and Car.stream, 6000), props)
 
 
 def cameratouch():
