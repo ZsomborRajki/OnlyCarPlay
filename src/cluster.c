@@ -516,7 +516,7 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   return 1;
 }
 
-static void wake_cluster(void)
+void cluster_wake(void)
 {
   if (worker_event) SetEvent(worker_event);
 }
@@ -559,6 +559,7 @@ static DWORD cluster_thread(void *unused)
       if (stopping || !enabled || !carplay_is_showing()) continue;
       if (open_cluster()) {
         dev_state = 1;
+        deadline = GetTickCount();
       } else {
         set_try_marker(0);
         if (enabled && !stopping) {
@@ -573,8 +574,8 @@ static DWORD cluster_thread(void *unused)
       if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
       decoder_release_mirror();
       u32 end = GetTickCount();
-      deadline = (end - start >= CADENCE_MS ? end : start) + CADENCE_MS;
-      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline = last_flip_at + MIN_FLIP_MS;
+      deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
+      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
     } else {
       wait_cluster(20);
       deadline = GetTickCount();
@@ -619,7 +620,7 @@ void cluster_set_enabled(int on)
   if (stopping) return;
   if (!on) {
     enabled = 0;
-    wake_cluster();
+    cluster_wake();
     if (dev_state < 0 && !owning) dev_state = 0;
     save_config();
     return;
@@ -635,7 +636,7 @@ void cluster_set_enabled(int on)
   ensure_worker();
   if (dev_state >= 0) {
     enabled = 1;
-    wake_cluster();
+    cluster_wake();
     save_config();
   }
 }
@@ -653,7 +654,7 @@ void cluster_set_mode(int mode)
   if ((unsigned)mode < 4) {
     crop_mode = mode;
     cfg_rev++;
-    wake_cluster();
+    cluster_wake();
     save_config();
   }
 }
@@ -669,7 +670,7 @@ void cluster_set_trim(int trim)
   if (trim > 140) trim = 140;
   crop_trim = trim & ~1;
   cfg_rev++;
-  wake_cluster();
+  cluster_wake();
   save_config();
 }
 
@@ -684,7 +685,7 @@ int cluster_shutdown(void)
   stopping = 1;
   __sync_synchronize();
   if (!worker_started) return 1;
-  wake_cluster();
+  cluster_wake();
   for (u32 t = GetTickCount(); !worker_done && GetTickCount() - t < 4000; ) Sleep(20);
   if (!worker_done) {
     cluster_emergency_restore();
