@@ -313,7 +313,7 @@ static void release_surface(void)
   uncovered = 0;
 }
 
-static int unsupported_cluster(void)
+static int supported_cluster(void)
 {
   static u32 setting[64];
   HANDLE dll = sys_load_dll("AppSettingLib.dll");
@@ -331,7 +331,7 @@ static int unsupported_cluster(void)
   dtor(setting);
   if (stopping || !enabled) return 0;
   set_try_marker(1);
-  return k && k != 2;
+  return k == 2;
 }
 
 static int open_cluster(void)
@@ -340,7 +340,7 @@ static int open_cluster(void)
   wchar_t w[320];
   if (!load_graphics()) return 0;
   set_try_marker(1);
-  if (unsupported_cluster()) {
+  if (!supported_cluster()) {
     release_surface();
     return 0;
   }
