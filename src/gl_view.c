@@ -1,6 +1,7 @@
 #include "app.h"
 
 enum {
+  GL_CONTEXT_LOST = 0x0507,
   GL_TRIANGLE_STRIP = 5,
   GL_UNSIGNED_BYTE = 0x1401,
   GL_FLOAT = 0x1406,
@@ -47,6 +48,7 @@ enum {
 };
 
 #define GL_FUNCS(X) \
+  X(unsigned, GetError, (void)) \
   X(unsigned, CreateShader, (unsigned)) \
   X(void, ShaderSource, (unsigned, int, const char *const *, const int *)) \
   X(void, CompileShader, (unsigned)) \
@@ -59,6 +61,7 @@ enum {
   X(void, UseProgram, (unsigned)) \
   X(int, GetUniformLocation, (unsigned, const char *)) \
   X(void, Uniform1i, (int, int)) \
+  X(void, DeleteTextures, (int, const unsigned *)) \
   X(void, GenTextures, (int, unsigned *)) \
   X(void, BindTexture, (unsigned, unsigned)) \
   X(void, ActiveTexture, (unsigned)) \
@@ -225,6 +228,20 @@ static int setup_pipeline(void)
   return 1;
 }
 
+static int drain_errors(void)
+{
+  for (int i = 0; i < 8; i++) {
+    unsigned error = glGetError();
+    if (!error) return i;
+    if (error == GL_CONTEXT_LOST) {
+      gl_view_state = 0;
+      gl_ready = -1;
+      return -1;
+    }
+  }
+  return 8;
+}
+
 void gl_view_draw(void)
 {
   static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
@@ -236,6 +253,10 @@ void gl_view_draw(void)
   if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing() || carplay_overlay) return;
   const u8 *luma = decoder_take_gl(&uv, &fw, &fh, &fresh);
   if (!luma || fw != w || fh != h) return;
+
+  int s = fresh ? tex_slot ^ 1 : tex_slot;
+  int resized = fw != tex_w[s] || fh != tex_h[s];
+  if (resized && drain_errors() < 0) return;
 
   int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0, prev_tex1, prev_attrib, prev_align = 4;
   int src_rgb = 0, dst_rgb = 0, src_a = 0, dst_a = 0;
@@ -268,9 +289,6 @@ void gl_view_draw(void)
   int align_changed = 0;
   if (gl_ready > 0) {
     glUseProgram(gl_prog);
-    if (fresh) tex_slot ^= 1;
-    int s = tex_slot;
-    int resized = fw != tex_w[s] || fh != tex_h[s];
     if (resized || fresh) {
       glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
       if (prev_align != 4) {
@@ -278,14 +296,27 @@ void gl_view_draw(void)
         align_changed = 1;
       }
     }
-    glActiveTexture(GL_TEXTURE0 + 1);
-    glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
-    if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-    else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
-    if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, fw, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
-    else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+    if (resized && drain_errors() < 0) return;
+    for (int attempt = 0; ; attempt++) {
+      glActiveTexture(GL_TEXTURE0 + 1);
+      glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2 + 1]);
+      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, fw / 2, fh / 2, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw / 2, fh / 2, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, uv);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, gl_tex[s * 2]);
+      if (resized) glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, fw, fh, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      else if (fresh) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_LUMINANCE, GL_UNSIGNED_BYTE, luma);
+      int errors = resized ? drain_errors() : 0;
+      if (!errors) break;
+      if (errors < 0) return;
+      gl_view_state = 0;
+      if (attempt) {
+        gl_ready = gl_view_state = -1;
+        glDeleteTextures(4, gl_tex);
+        goto restore;
+      }
+    }
+    tex_slot = s;
     if (resized) {
       tex_w[s] = fw;
       tex_h[s] = fh;
@@ -308,6 +339,7 @@ void gl_view_draw(void)
     gl_view_state = 1;
   }
 
+restore:
   if (!prev_attrib) glDisableVertexAttribArray(0);
   if (save_blend && gl_pill_prog) glBlendFuncSeparate((unsigned)src_rgb, (unsigned)dst_rgb, (unsigned)src_a, (unsigned)dst_a);
   for (int i = 0; i < 5; i++) {
