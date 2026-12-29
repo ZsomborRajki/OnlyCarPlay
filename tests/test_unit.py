@@ -50,6 +50,7 @@ STORIES = [
     "popupcopy", "popupunread",
     "glhome", "glcamera",
     "gltextures",
+    "glvertices",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -305,7 +306,7 @@ def omx_state(d, new):
         pending.append(change)
 
 
-gl_calls = [] if STORY in ("glhome", "glcamera", "vbofail", "gltextures") else None
+gl_calls = [] if STORY in ("glhome", "glcamera", "vbofail", "gltextures", "glvertices") else None
 
 
 def on_call(_uc, at, _size, _):
@@ -764,12 +765,26 @@ def on_call(_uc, at, _size, _):
         tiles.append(wstr(u32(arg(1))))
     elif n.startswith("??0"):
         r = arg(0)
+    elif n == "glGetProgramiv" and drawn.get("no_pill"):
+        w32(arg(2), int(gl_calls.count("glCreateProgram") == 1))
     elif n in ("glGetShaderiv", "glGetProgramiv"):
         w32(arg(2), int(STORY != "noshader"))
+    elif n == "glGetIntegerv" and arg(0) == 0x8894:
+        w32(arg(1), drawn.get("abuf", 7))
     elif n == "glGetIntegerv":
         w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (7,)))
-    elif n == "glGetVertexAttribiv":
-        w32(arg(2), 0)
+    elif n in ("glGetVertexAttribiv", "glGetVertexAttribPointerv"):
+        assert arg(0) == 0
+        buf, size, kind, norm, stride, ptr = drawn.get("attrib", (0, 4, 0x1406, 0, 0, 0))
+        if n == "glGetVertexAttribPointerv":
+            assert arg(1) == 0x8645
+            w32(arg(2), ptr)
+        else:
+            w32(arg(2), {0x8622: drawn.get("enabled", 0), 0x8623: size, 0x8624: stride,
+                         0x8625: kind, 0x886A: norm, 0x889F: buf}[arg(1)])
+    elif n in ("glEnableVertexAttribArray", "glDisableVertexAttribArray"):
+        assert arg(0) == 0
+        drawn["enabled"] = n == "glEnableVertexAttribArray"
     elif n == "glCreateShader" or n == "glCreateProgram":
         r = 5
     elif n == "glGenTextures":
@@ -778,7 +793,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glGenBuffers":
         w32(arg(1), 21)
     elif n == "glBufferData":
-        drawn.setdefault("vbo_sizes", {})[drawn.get("abuf", 0)] = 0 if STORY == "vbofail" else arg(1)
+        drawn.setdefault("vbo_sizes", {})[drawn.get("abuf", 0)] = 0 if STORY == "vbofail" or drawn.get("fail_vbo") else arg(1)
     elif n == "glGetBufferParameteriv":
         if arg(1) == 0x8764:
             w32(arg(2), drawn.get("vbo_sizes", {}).get(drawn.get("abuf", 0), 0))
@@ -787,7 +802,8 @@ def on_call(_uc, at, _size, _):
     elif n == "glBindBuffer":
         drawn["abuf"] = arg(1)
     elif n == "glVertexAttribPointer":
-        drawn["vptr"] = (drawn.get("abuf", 0), arg(5))
+        assert arg(0) == 0
+        drawn["attrib"] = (drawn["abuf"], arg(1), arg(2), arg(3), arg(4), arg(5))
     elif n == "glGetError":
         r = drawn.pop("host_error", 0) or drawn.pop("error", 0)
     elif n == "glActiveTexture" and STORY == "gltextures":
@@ -815,8 +831,11 @@ def on_call(_uc, at, _size, _):
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
+    elif n == "glDrawArrays" and STORY == "glvertices" and arg(0) == 4:
+        drawn["qt_draw"] = drawn["attrib"] if drawn["enabled"] else None
     elif n == "glDrawArrays":
-        abuf, ptr = drawn.get("vptr", (0, 0))
+        abuf, size, kind, norm, stride, ptr = drawn["attrib"]
+        assert drawn["enabled"] and (size, kind, norm, stride) == (2, 0x1406, 0, 0)
         if abuf:
             assert drawn.get("vbo_sizes", {}).get(abuf, 0) >= 32, "drew from empty VBO %d" % abuf
         else:
@@ -3259,6 +3278,34 @@ def gltextures():
           gl_calls.count("glTexImage2D") == 4 and "glDrawArrays" not in gl_calls and not Car.fingers, Car.fingers)
     check("graphics failure ends playback and restores sizing", now_is("car", "requested", "live") == (-1, 0, 0)
           and picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream, props)
+
+
+def glvertices():
+    connected()
+    live()
+    client = alloc(64)
+    for fallback in (False, True):
+        for no_pill in (False, True):
+            lose_context()
+            drawn.update(fail_vbo=fallback, no_pill=no_pill)
+            for layout in ((39, 3, 0x1406, 0, 20, 8), (0, 4, 0x1401, 1, 12, client)):
+                for enabled in (True, False):
+                    general = 7 if enabled else 0
+                    drawn.update(abuf=general, attrib=layout, enabled=enabled)
+                    gl_calls.clear()
+                    emit("afterRendering()")
+                    check("both passes share the quad when the pill is available",
+                          gl_calls.count("glDrawArrays") == (1 if no_pill else 2) and
+                          drawn["quad_vptr"][0] == (0 if fallback else 21) and
+                          (no_pill or drawn["pill_vptr"] == drawn["quad_vptr"]))
+                    check("Qt retains its general binding, layout and enable flag",
+                          drawn["abuf"] == general and drawn["attrib"] == layout and drawn["enabled"] == enabled, drawn)
+                    check("save the layout once per render",
+                          gl_calls.count("glGetVertexAttribiv") == 6 and gl_calls.count("glGetVertexAttribPointerv") == 1)
+                    if not enabled:
+                        call(stub("glEnableVertexAttribArray"), 0)
+                    call(stub("glDrawArrays"), 4, 0, 3)
+                    check("Qt can draw again without resetting the pointer", drawn["qt_draw"] == layout)
 
 
 def vbofail():
