@@ -44,6 +44,7 @@ extern int dipo_taken, dipo_release_pending, dipo_own_status, dipo_resized;
 
 void dipo_init(void);
 int dipo_attach(void);
+int dipo_is_alive(void);
 void dipo_close(void);
 int dipo_read(u32 addr, void *dst, u32 n);
 u32 dipo_u32(u32 addr);

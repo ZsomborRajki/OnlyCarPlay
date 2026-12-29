@@ -186,6 +186,20 @@ public:
       setProp("cluster", cluster_status());
       return;
     }
+    if (what == 6 && val == 1) {
+      if (changing || !carplay_can_reset()) return;
+      carplay_reset();
+      auto_launch = true;
+      auto_full_sent = false;
+      setProp("canRestart", 0);
+      if (last.layoutState == 3 && !carplay_busy) {
+        auto_full_sent = true;
+        auto_full_at = GetTickCount();
+        setProp("launching", 1);
+        sysui->requestFullScreenView();
+      }
+      return;
+    }
     if (changing || carplay_link <= 0) return;
     if (what == 4 && val == 1 && (fullView() || last.layoutState == 3)) {
       cluster_set_enabled(1);
@@ -271,7 +285,7 @@ private:
       setProp("launching", 0);
       return;
     }
-    if (!auto_launch || changing) return;
+    if (!auto_launch || changing || carplay_resetting()) return;
     if (carplay_link < 0 || carplay_live < 0) {
       auto_launch = false;
       auto_full_sent = false;
@@ -337,6 +351,7 @@ private:
     setProp("requested", carplay_requested());
     setProp("stopping", carplay_stopping());
     setProp("launching", auto_full_sent ? 1 : 0);
+    setProp("canRestart", carplay_can_reset());
     syncPicture();
     tryAutoLaunch();
   }
@@ -410,6 +425,7 @@ private:
     setProp("cluster", cluster_status());
     setProp("clusterMode", cluster_get_mode());
     setProp("launching", auto_full_sent ? 1 : 0);
+    setProp("canRestart", carplay_can_reset());
   }
 
   void armWatch()

@@ -32,14 +32,14 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 ### Option 2: Install from USB via Homebrew
 
-1. Download `iPlayView_v1.0.1.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
+1. Download `iPlayView_v1.0.2.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
-   build/tools/bin/python build.py usb AF
+   build/tools/bin/python build.py usb AG
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.0.1.vbf`.
-2. Copy `iPlayView_v1.0.1.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+   This creates `build/iplayview/usb/iPlayView_v1.0.2.vbf`.
+2. Copy `iPlayView_v1.0.2.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
-4. Select `iPlayView_v1.0.1.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
+4. Select `iPlayView_v1.0.2.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 

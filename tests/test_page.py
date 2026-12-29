@@ -209,12 +209,27 @@ for status in range(-5, 0):
     tap("action")
     did("retry sends start", (2, 1))
 
-tell(live=-6, car=-1)
+tell(live=-6, car=-1, canRestart=0)
 look("restore-failed-full")
-check("restore failed disables action in full view", "Sensus recovery" in says() and not part("action").isEnabled())
+check("non-restartable restore failed advises switching apps and disables action",
+      "Switch to another app" in says() and "Unplug" not in says() and not part("action").isEnabled())
 place(3)
 look("restore-failed-tile")
-check("restore failed fits cleanly in compact tile", "Sensus recovery" in says() and not part("action").isEnabled())
+check("non-restartable restore failed fits cleanly in compact tile",
+      "Switch to another app" in says() and not part("action").isEnabled())
+tell(canRestart=1)
+look("restore-restart-tile")
+check("restartable restore failed shows Restart button on tile",
+      "Tap Restart" in says() and label() == "Restart" and part("action").isEnabled())
+tap("action")
+did("tapping Restart on tile sends reset command", (6, 1))
+place(4)
+look("restore-restart-full")
+check("restartable restore failed shows Restart button in full view",
+      "Tap Restart" in says() and label() == "Restart" and part("action").isEnabled())
+tap("action")
+did("tapping Restart in full view sends reset command", (6, 1))
+tell(canRestart=0)
 
 tell(live=0, car=-2)
 place(4)

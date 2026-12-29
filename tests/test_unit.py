@@ -35,6 +35,7 @@ STORIES = [
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
+    "slowrelease", "restart_tile",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -778,6 +779,7 @@ class Car:
     mem, lives, written, says, asked_menu, asked_phone, fingers, sent, lost = bytearray(HIGH), True, [], [], [], [], [], [], 0
     signalled, woken, locked, waits, todo, busy, slow = False, False, False, False, [], 0, 0
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
+    release_delay = 0
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
@@ -901,6 +903,10 @@ class Car:
             c.mem[0xD03BC] = 0
 
     def car_takes(owner):
+        if Car.release_delay and owner == 0:
+            delay, Car.release_delay = Car.release_delay, 0
+            soon_done.append((now + delay, lambda: (Car.put(Car.SCREEN + 0x1C, 0), Car.stop())))
+            return
         Car.put(Car.SCREEN + 0x1C, owner)
         Car.stop()
 
@@ -2626,6 +2632,48 @@ def closed():
     press(2, 1)
     advance(3000)
     check("no way in", props["car"] == -1 and not Car.written and not requests, props)
+
+
+def slowrelease():
+    connected()
+    live()
+    Car.release_delay = 450
+    place(3)
+    advance(1500)
+    check("delayed iPhone AirPlay stop on Home succeeds cleanly without restore failure",
+          now_is("live", "car", "requested", "stopping") == (0, 2, 0, 0) and
+          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream, props)
+    place(4)
+    check("reopening after delayed Home release starts CarPlay immediately",
+          until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+
+
+def restart_tile():
+    connected()
+    live()
+    Car.blocked_write = Car.TOLD + 0x18
+    place(3)
+    advance(1800)
+    check("restore failure with healthy decoder enables Restart on tile",
+          now_is("car", "live", "canRestart") == (-1, -6, 1), props)
+    Car.blocked_write = None
+    requests.clear()
+    press(6, 1)
+    advance(600)
+    check("tapping Restart resets CarPlay and auto-requests full screen",
+          len(requests) == 1 and props["car"] == 2 and props["live"] == 0, (requests, props))
+    place(4)
+    check("CarPlay resumes automatically after Restart",
+          until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+    Decoder.transition_delay = 4000
+    place(3)
+    advance(5000)
+    check("stuck OMX decoder does not allow soft Restart",
+          now_is("car", "live", "canRestart") == (-1, -6, 0), props)
+    press(6, 1)
+    advance(600)
+    check("Restart command is refused when decoder shutdown failed",
+          now_is("car", "live") == (-1, -6), props)
 
 
 def refused():

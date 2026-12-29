@@ -109,6 +109,15 @@ void dipo_close(void)
   if (h) CloseHandle(h);
 }
 
+int dipo_is_alive(void)
+{
+  int alive;
+  sys_lock_enter(&dipo_lock);
+  alive = dipo_proc != 0;
+  sys_lock_leave(&dipo_lock);
+  return alive;
+}
+
 int dipo_wait_mutex(HANDLE h, DWORD ms)
 {
   DWORD r = WaitForSingleObject(h, ms);
@@ -485,6 +494,14 @@ int dipo_display_released(void)
 
 static int always_allow(void) { return 1; }
 
+static int wait_display_released(u32 ms)
+{
+  for (u32 t = GetTickCount(); ; Sleep(10)) {
+    if (dipo_display_released()) return 1;
+    if (GetTickCount() - t >= ms) return 0;
+  }
+}
+
 int dipo_release_display(void)
 {
   int had_view = dipo_taken, had_own = dipo_own_status;
@@ -494,7 +511,9 @@ int dipo_release_display(void)
       !dipo_read(DIPO_STATUS, &dipo_st.status, 4) ||
       !dipo_read(dipo_st.screen + 0x1C, &dipo_st.owner, 4)) return 0;
   if (dipo_st.status == SAID_CARPLAY) return (!dipo_pending_echo && !had_own) || dipo_display_released();
-  if (!had_view || dipo_st.status != dipo_prev_status || !dipo_status_available(dipo_st.status)) return dipo_display_released();
+  if (!had_view || dipo_st.status != dipo_prev_status || !dipo_status_available(dipo_st.status)) {
+    return dipo_status_available(dipo_st.status) ? wait_display_released(1500) : dipo_display_released();
+  }
   if (!dipo_write(DIPO_ASK, &zero_byte, 1)) return 0;
   if (dipo_st.owner < OWNER_PHONE || dipo_u32(DIPO_STATUS) != dipo_prev_status) return dipo_display_released();
   if (!dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) return 0;
@@ -505,9 +524,9 @@ int dipo_release_display(void)
       dipo_write_u32(DIPO_STATUS, dipo_prev_status);
       return 0;
     }
-    return dipo_display_released();
+    return dipo_status_available(cur_st) ? wait_display_released(1500) : dipo_display_released();
   }
   if (!dipo_read(DIPO_STATUS, &cur_st, 4)) return 0;
   if (cur_st == SAID_OTHER && (!dipo_write_u32(DIPO_STATUS, dipo_prev_status) || dipo_u32(DIPO_STATUS) != dipo_prev_status)) return 0;
-  return dipo_display_released();
+  return wait_display_released(1500);
 }

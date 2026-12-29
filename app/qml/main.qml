@@ -21,6 +21,7 @@ Item {
     property int cluster: 1
     property int clusterMode: 0
     property int launching: 0
+    property int canRestart: 0
 
     signal fullScreenAsked()
     signal command(int what, int value)
@@ -31,14 +32,16 @@ Item {
     property bool waiting: full && requested === 1
 
     function activate() {
-        if (waiting) command(2, 0)
+        if (live === -6 && canRestart) command(6, 1)
+        else if (waiting) command(2, 0)
         else if (compact) fullScreenAsked()
         else if (full) command(2, 1)
     }
 
     property string message: {
         if (stopping) return "Returning control to Sensus..."
-        if (live === -6) return "Could not confirm Sensus recovery. Unplug your iPhone and press Home."
+        if (live === -6) return canRestart ? "Could not confirm Sensus recovery. Tap Restart to try again."
+                                           : "Could not confirm Sensus recovery. Switch to another app, then reopen iPlayView."
         if (!compact && !full) return "This display layout is unsupported."
         if (car === -2) return "This version of Sensus CarPlay is unsupported."
         if (car === -1) return "Sensus CarPlay is unavailable."
@@ -191,7 +194,10 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: view.compact ? 20 : 36
                 radius: 16
-                enabled: view.car > 0 && ((view.compact && !view.requested && !view.launching) || view.full) && !view.stopping && view.live !== -6
+                enabled: !view.stopping && (
+                    (view.live === -6 && view.canRestart !== 0 && (view.compact || view.full)) ||
+                    (view.car > 0 && view.live !== -6 && ((view.compact && !view.requested && !view.launching) || view.full))
+                )
                 color: !enabled ? "#263239"
                        : view.waiting ? (press.pressed ? "#3e4e58" : "#27353e")
                        : press.pressed ? "#cfdce2" : "#edf3f6"
@@ -200,6 +206,7 @@ Item {
                     objectName: "label"
                     anchors.centerIn: parent
                     text: (view.stopping || (view.compact && view.requested)) ? "Stopping..."
+                          : (view.live === -6 && view.canRestart !== 0) ? "Restart"
                           : view.waiting ? "Cancel"
                           : view.launching && view.compact ? "Opening..."
                           : view.car === 0 ? "Checking..."

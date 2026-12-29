@@ -66,6 +66,9 @@ void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
 void carplay_touch_press(void);
+int carplay_can_reset(void);
+int carplay_resetting(void);
+void carplay_reset(void);
 int carplay_shutdown(void);
 
 enum {

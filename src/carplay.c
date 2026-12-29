@@ -16,7 +16,7 @@ enum {
   CAM_GRANT_MS = 5000
 };
 
-static volatile int wanted, in_full, active, ending, draining;
+static volatile int wanted, in_full, active, ending, draining, reset_pending;
 static volatile int cam_state, layout_pending;
 static volatile u32 live_since;
 static int refused;
@@ -84,8 +84,9 @@ static void end_session(int reason)
   drain_started = GetTickCount();
   carplay_live = CARPLAY_LIVE_IDLE;
   decoder_stop();
+  int restored = dipo_restore_touch_rects();
   int released = dipo_release_display();
-  if (!dipo_restore_touch_rects() || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
+  if (!restored || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
   else carplay_live = reason;
   carplay_w = 0;
   ring_reset_stream();
@@ -190,8 +191,18 @@ static DWORD carplay_worker(void *unused)
   int ready = 0, live_open = 0, lent = 0, displaced = 0;
   (void)unused;
   sys_touch_stack(8);
-  for (;; Sleep(draining ? 10 : (ready && (active || wanted)) ? 4 : 100)) {
+  for (;; Sleep((draining || reset_pending) ? 10 : (ready && (active || wanted)) ? 4 : 100)) {
     u32 now = GetTickCount();
+    if (reset_pending) {
+      reset_pending = 0;
+      if (carplay_can_reset() && dipo_poll(0)) {
+        refused = 0;
+        dipo_pending_echo = 0;
+        carplay_live = CARPLAY_LIVE_IDLE;
+        carplay_size = 0;
+        dipo_poll(0);
+      }
+    }
     if (active && gl_view_state < 0) {
       refused = 1;
       carplay_link = CARPLAY_LINK_CLOSED;
@@ -439,6 +450,22 @@ void carplay_set_layout(int full_view, int tile_or_hidden)
     if (!tile_or_hidden || !interrupted) wanted = 0;
   }
   in_full = full_view;
+}
+
+int carplay_can_reset(void)
+{
+  return carplay_live == CARPLAY_LIVE_RESTORE_FAILED && !active && !draining && !ending &&
+         decoder_stopped() == 1 && dipo_is_alive();
+}
+
+int carplay_resetting(void)
+{
+  return reset_pending != 0;
+}
+
+void carplay_reset(void)
+{
+  if (carplay_can_reset()) reset_pending = 1;
 }
 
 int carplay_shutdown(void)
