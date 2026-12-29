@@ -81,8 +81,10 @@ extern "C" int ihu_main(void)
   if (!shell_attach_qml(shell)) return 1;
   carplay_start();
   int rc = QGuiApplication::exec();
-  int cluster_restored = cluster_shutdown();
+  u32 start = GetTickCount();
+  int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();
-  if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
+  int saved = cluster_await_save(start);
+  if (!rc && (!cluster_restored || !carplay_restored || !saved)) rc = 1;
   return rc;
 }

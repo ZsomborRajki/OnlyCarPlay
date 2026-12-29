@@ -338,10 +338,7 @@ Item {
                         MouseArea {
                             id: pArea
                             anchors.fill: parent
-                            onClicked: {
-                                view.command(5, 0)
-                                view.command(7, modelData)
-                            }
+                            onClicked: view.command(9, modelData)
                         }
                     }
                 }

@@ -79,6 +79,12 @@ STORIES = [
     "slowrelease", "restart_tile", "settings_modal",
     "settingsframes",
     "settingsminimum", "settingscapacity", "settingslast", "settingsclose",
+    "settingssaves",
+    "settingsslow",
+    "settingsfail",
+    "settingsretryclose", "settingsretrycloseflush", "settingswrite", "settingsshort", "settingsrecover",
+    "settingsinterrupted", "settingsinterruptednext", "settingsinterruptedbak", "settingslegacy",
+    "settingsrecoverempty", "settingspartialbackup", "settingsstuck",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
@@ -281,7 +287,17 @@ props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.cfg|plane\.(?:try|own|fix)))?", re.I)
+MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.(?:cfg|next|bak)|plane\.(?:try|own|fix)))?", re.I)
+
+
+PREFERENCE_FILES = ("cluster.cfg", "cluster.next", "cluster.bak")
+
+
+def saved_config():
+    directory = Path(real(HOME + "data"))
+    snapshots = [directory / name for name in PREFERENCE_FILES if (directory / name).exists()]
+    assert len(snapshots) == 1, snapshots
+    return snapshots[0].read_bytes()
 
 
 class Cluster:
@@ -297,6 +313,8 @@ class Cluster:
     pause_flip = False
     paused = False
     delays, flips = [], []
+    opens, open_failures, write_limit, activity = 0, 0, None, []
+    configs, flushes, flush_delay, flush_failures = [], 0, 0, 0
     worker, wait_late = None, 0
 
 
@@ -510,6 +528,13 @@ def on_call(_uc, at, _size, _):
         else:
             p = changes(name) if w else real(name)
             try:
+                if name.endswith(PREFERENCE_FILES):
+                    Cluster.activity.append(n)
+                if w and name.endswith(PREFERENCE_FILES):
+                    Cluster.opens += 1
+                    if Cluster.open_failures:
+                        Cluster.open_failures -= 1
+                        raise OSError()
                 if STORY == "nomarker" and name.endswith("full-try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
@@ -575,7 +600,16 @@ def on_call(_uc, at, _size, _):
         w32(arg(3), len(d))
         r = 1
     elif n == "WriteFile":
-        files[arg(0)].write(bytes(uc.mem_read(arg(1), arg(2))))
+        data = bytes(uc.mem_read(arg(1), arg(2)))
+        if files[arg(0)].name.endswith(PREFERENCE_FILES):
+            Cluster.activity.append(n)
+            Cluster.configs.append(data)
+            if Cluster.write_limit is not None:
+                files[arg(0)].write(data[:Cluster.write_limit])
+                w32(arg(3), Cluster.write_limit)
+                uc.reg_write(R[0], int(Cluster.write_limit > 0))
+                return
+        files[arg(0)].write(data)
         w32(arg(3), arg(2))
         r = 1
     elif n == "SetFilePointer":
@@ -589,6 +623,14 @@ def on_call(_uc, at, _size, _):
     elif n == "FlushFileBuffers":
         files[arg(0)].flush()
         r = 1
+        if files[arg(0)].name.endswith(PREFERENCE_FILES):
+            Cluster.activity.append(n)
+            Cluster.flushes += 1
+            if Cluster.flush_failures:
+                Cluster.flush_failures -= 1
+                r = 0
+            if Cluster.flush_delay:
+                return pause("preference flush", now + Cluster.flush_delay, then=lambda: r)
     elif n in ("CloseHandle", "CloseToolhelp32Snapshot", "FindClose"):
         f = files.pop(arg(0), None)
         r = 1
@@ -596,6 +638,8 @@ def on_call(_uc, at, _size, _):
             f.close()
     elif n in ("DeleteFileW", "MoveFileW", "CreateDirectoryW"):
         p = changes(wstr(arg(0)))
+        if p.endswith(PREFERENCE_FILES):
+            Cluster.activity.append(n)
         try:
             os.remove(p) if n[0] == "D" else os.mkdir(p) if n[0] == "C" else os.rename(p, changes(wstr(arg(1))))
             r = 1
@@ -3936,7 +3980,7 @@ def cluster():
         advance(220)
         check("driver display framing mode %d renders cleanly and persists" % mode,
               props.get("clusterMode") == mode and props.get("cluster") == 2 and
-              open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, mode, 32]), props)
+              saved_config() == bytes([1, mode, 32]), props)
     Car.menu(0)
     advance(600)
     check("camera restores Sensus driver display addresses and frees buffers",
@@ -3950,7 +3994,7 @@ def cluster():
     check("opting out restores Sensus driver display immediately while CarPlay keeps playing",
           props.get("cluster") == 0 and props.get("live") == 2 and
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([0, 0, 32]), props)
+          saved_config() == bytes([0, 0, 32]), props)
     place(3)
     advance(1000)
     press(5, 2)
@@ -3959,7 +4003,7 @@ def cluster():
     advance(200)
     check("cluster toggle, framing, and trim also work on compact tile",
           props.get("cluster") == 1 and props.get("clusterMode") == 2 and props.get("clusterTrim") == 44 and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 2, 44]), props)
+          saved_config() == bytes([1, 2, 44]), props)
 
 
 def cluster8():
@@ -5506,7 +5550,7 @@ def settings_modal():
           props.get("settingsOpen") == 1 and drawn["n"] == before_draws and not Car.fingers and
           len(Cluster.writes) > before_cluster + 3 and props.get("cluster") == 2 and
           props.get("clusterMode") == 1 and props.get("clusterTrim") == 44 and
-          open(real(HOME + "data\\cluster.cfg"), "rb").read() == bytes([1, 1, 44]),
+          saved_config() == bytes([1, 1, 44]),
           (props, drawn["n"] - before_draws, len(Cluster.writes) - before_cluster, Car.fingers))
     Decoder.deaf = True
     advance(250)
@@ -5530,6 +5574,229 @@ def settings_modal():
     Car.menu(0)
     advance(400)
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
+
+
+def settingssaves():
+    put(HOME + "data\\cluster.cfg", bytes([1, 0, 32]))
+    connected()
+    live()
+    press(8, 1)
+    press(5, 2)
+    Decoder.deaf = True
+    advance(300)
+    before = len(Cluster.flips)
+    Cluster.activity.clear()
+    press(9, 44)
+    check("preset changes both values before storage runs",
+          now_is("clusterMode", "clusterTrim") == (0, 44) and Cluster.flushes == 1, props)
+    advance(250)
+    check("preset refreshes a parked frame once and saves one complete snapshot",
+          len(Cluster.flips) == before + 1 and Cluster.configs == [bytes([1, 2, 32]), bytes([1, 0, 44])]
+          and Cluster.opens == Cluster.flushes == 2
+          and Cluster.activity == ["CreateFileW", "WriteFile", "FlushFileBuffers", "DeleteFileW"],
+          (Cluster.flips, Cluster.configs, Cluster.activity))
+    Cluster.activity.clear()
+    press(9, 44)
+    press(5, 0)
+    press(7, 45)
+    advance(250)
+    check("equivalent settings skip refresh and storage",
+          len(Cluster.flips) == before + 1 and Cluster.opens == Cluster.flushes == len(Cluster.configs) == 2,
+          (Cluster.flips, Cluster.configs))
+    check("repeating a preset performs no file operations", not Cluster.activity, Cluster.activity)
+    Decoder.deaf = False
+    for trim in range(48, 72, 4):
+        press(7, trim)
+        advance(10)
+    press(8, 0)
+    advance(300)
+    check("rapid trim changes survive closing Settings with a single flush",
+          Cluster.opens == Cluster.flushes == len(Cluster.configs) == 3 and saved_config() == bytes([1, 0, 68]), Cluster.configs)
+    Cluster.flush_failures = 1
+    press(9, 32)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("exit retries a failed flush without saving shutdown's disabled state",
+          Cluster.opens == Cluster.flushes == len(Cluster.configs) == 5 and saved_config() == bytes([1, 0, 32]), Cluster.configs)
+
+
+def settingsslow():
+    connected()
+    live()
+    check("mirror active", until(lambda: props["cluster"] == 2, 1500), props)
+    press(8, 1)
+    Cluster.flush_delay = 2500
+    press(9, 44)
+    advance(200)
+    check("preference flush in progress", Cluster.flushes == 1, Cluster.configs)
+    press(7, 60)
+    Car.menu(0)
+    advance(400)
+    check("camera restores the display during a slow preference flush",
+          now_is("settingsOpen", "covered") == (0, 1) and not Cluster.reserved
+          and not os.path.exists(real(HOME + "data\\plane.own")), props)
+    Car.menu(6)
+    advance(500)
+    place(3)
+    advance(1000)
+    check("Home takes effect during the same flush",
+          now_is("live", "requested") == (0, 0) and Cluster.flushes == 1, props)
+    Cluster.flush_delay = 0
+    host_quit()
+    advance(5000)
+    check("exit drains the latest choice after the outstanding flush",
+          exit_state.get("rc") == 0 and Cluster.configs == [bytes([1, 0, 44]), bytes([1, 0, 60])],
+          (exit_state, Cluster.configs))
+
+
+def settingsfail():
+    connected()
+    live()
+    Cluster.flush_failures = 100
+    press(9, 44)
+    advance(900)
+    check("storage retries are bounded", Cluster.flushes == 3, Cluster.configs)
+    host_quit()
+    advance(5000)
+    check("a persistent flush failure is reported after restoring both displays",
+          Cluster.flushes == 6 and exit_state.get("rc") == 1 and exit_state["cluster"] == Cluster.CARS
+          and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
+
+
+def settingsretryclose():
+    connected()
+    live()
+    press(8, 1)
+    if STORY == "settingsretryclose":
+        Cluster.open_failures = 3
+    else:
+        Cluster.flush_failures = 3
+    press(9, 44)
+    advance(900)
+    check("the first retry budget is exhausted before close",
+          Cluster.opens == 3 and not Cluster.open_failures and not Cluster.flush_failures, Cluster.opens)
+    press(8, 0)
+    advance(600)
+    check("closing Settings retries the unsaved choice while still running",
+          Cluster.opens == 4 and Cluster.flushes == (1 if STORY == "settingsretryclose" else 4)
+          and saved_config() == bytes([1, 0, 44]), Cluster.opens)
+    Cluster.activity.clear()
+    press(8, 1)
+    press(9, 44)
+    press(8, 0)
+    advance(600)
+    check("closing unchanged Settings performs no further storage work",
+          Cluster.opens == 4 and not Cluster.activity, Cluster.activity)
+
+
+settingsretrycloseflush = settingsretryclose
+
+
+def settingswrite():
+    previous = bytes([0, 3, 48])
+    put(HOME + "data\\cluster.cfg", previous)
+    put(HOME + "data\\plane.try", b"held")
+    connected()
+    live()
+    Cluster.write_limit = 0 if STORY == "settingswrite" else 2
+    press(9, 44)
+    advance(900)
+    host_quit()
+    advance(5000)
+    cfg = Path(real(HOME + "data\\cluster.cfg"))
+    check("a failed or short write cannot destroy the last confirmed settings",
+          exit_state.get("rc") == 1 and Cluster.opens == len(Cluster.configs) == Cluster.flushes == 6
+          and cfg.with_suffix(".next").stat().st_size == Cluster.write_limit and cfg.read_bytes() == previous,
+          (exit_state, Cluster.configs))
+    check("preference failures leave display recovery files untouched",
+          not Cluster.opened_dtd and {p.name: p.read_bytes() for p in cfg.parent.glob("plane.*")} == {"plane.try": b"held"})
+
+
+settingsshort = settingswrite
+
+
+def settingsrecover():
+    put(HOME + "data\\cluster.cfg", b"" if STORY == "settingsrecoverempty" else bytes([1, 0]))
+    put(HOME + "data\\cluster.bak", bytes([0, 3, 48]))
+    connected()
+    live()
+    check("an empty or legacy-sized partial write cannot override the backup",
+          now_is("cluster", "clusterMode", "clusterTrim") == (0, 3, 48) and not Cluster.opened_dtd, props)
+    press(7, 64)
+    advance(600)
+    cfg = Path(real(HOME + "data\\cluster.cfg"))
+    check("a successful save retires the backup without overwriting it",
+          saved_config() == cfg.read_bytes() == bytes([0, 3, 64]) and not cfg.with_suffix(".bak").exists()
+          and Cluster.opens == len(Cluster.configs) == Cluster.flushes == 1)
+
+
+settingsrecoverempty = settingsrecover
+
+
+def settingsinterrupted():
+    slot = {"settingsinterrupted": 0, "settingsinterruptednext": 1, "settingsinterruptedbak": 2}[STORY]
+    old = HOME + "data\\" + PREFERENCE_FILES[slot]
+    pending = HOME + "data\\" + PREFERENCE_FILES[(slot + 1) % 3]
+    put(old, bytes([0, 3, 48]))
+    put(pending, bytes([1, 0, 32]))
+    connected()
+    live()
+    check("an interrupted full-length write does not supersede confirmed settings",
+          now_is("cluster", "clusterMode", "clusterTrim") == (0, 3, 48) and not Cluster.opened_dtd, props)
+    press(8, 1)
+    Cluster.flush_failures = 3
+    press(7, 64)
+    advance(900)
+    check("the confirmed slot survives failed flushes while the new bytes are visible",
+          Cluster.opens == len(Cluster.configs) == Cluster.flushes == 3
+          and Path(real(old)).read_bytes() == bytes([0, 3, 48])
+          and Path(real(pending)).read_bytes() == bytes([0, 3, 64]))
+    press(8, 0)
+    advance(500)
+    check("retry commits the new slot with one additional write and retires the old slot",
+          Cluster.opens == len(Cluster.configs) == Cluster.flushes == 4
+          and saved_config() == Path(real(pending)).read_bytes() == bytes([0, 3, 64]))
+
+
+settingsinterruptednext = settingsinterrupted
+settingsinterruptedbak = settingsinterrupted
+
+
+def settingslegacy():
+    put(HOME + "data\\cluster.cfg", bytes([0, 3]))
+    put(HOME + "data\\cluster.next", bytes([1, 0]))
+    connected()
+    live()
+    check("only the original config can be a two-byte legacy preference",
+          now_is("cluster", "clusterMode", "clusterTrim") == (0, 0, 32) and not Cluster.opened_dtd, props)
+
+
+def settingspartialbackup():
+    put(HOME + "data\\cluster.bak", bytes([1, 0]))
+    clusterpersist()
+
+
+def settingsstuck():
+    put(HOME + "data\\cluster.cfg", bytes([1, 0, 32]))
+    connected()
+    live()
+    Cluster.flush_delay = 30000
+    press(9, 44)
+    advance(200)
+    host_quit()
+    advance(1000)
+    check("both displays are restored while the preference writer is still blocked",
+          not exit_state and Car.get(Car.SCREEN + 0x1C) == 0 and picture_size() == Car.UNIT
+          and told() == Car.UNIT[:4] and not Cluster.reserved
+          and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS, (picture_size(), exit_state))
+    advance(5000)
+    check("the confirmed slot is still intact at the shutdown deadline",
+          Path(real(HOME + "data\\cluster.cfg")).read_bytes() == bytes([1, 0, 32]))
+    check("a stuck preferences flush cannot block restoration or hold shutdown indefinitely",
+          Cluster.flushes == 1 and exit_state.get("rc") == 1 and exit_state["elapsed"] <= 4040
+          and exit_state["cluster"] == Cluster.CARS
+          and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
 
 
 def settingsframes():

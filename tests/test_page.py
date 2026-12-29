@@ -200,7 +200,7 @@ look("settings")
 check("settings modal hides CarPlay touch area and pill",
       part("settings").isVisible() and not part("touch").property("enabled") and not part("settingsButton").isVisible())
 tap("preset44")
-did("tapping Full +44 preset selects Full mode and 44 px trim", (5, 0), (7, 44))
+did("tapping Full +44 preset selects Full mode and 44 px trim", (9, 44))
 tell(clusterMode=0, clusterTrim=44)
 tap("trimPlus")
 did("trim +4 px increases trim", (7, 48))
