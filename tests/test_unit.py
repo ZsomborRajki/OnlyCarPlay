@@ -3723,7 +3723,7 @@ def touchhistory():
     Car.fingers.clear()
     Car.touches.clear()
 
-    for told, drain in ((False, False), (True, False), (False, True)):
+    def held_settings_contact():
         press(8, 1)
         Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
         Car.put(header + 4, start + 20)
@@ -3731,6 +3731,44 @@ def touchhistory():
         advance(800)
         press(8, 0)
         advance(30)
+
+    for reconnect in (False, True):
+        held_settings_contact()
+        if reconnect:
+            check("another tap drains the queue before unplug", tap() and Car.fingers == [1])
+            session, device = Car.get(0xD0390), Car.get(0xD03AC)
+            Car.unplug()
+            advance(1200)
+            check("unplug ends the old phone connection", props["car"] == 1 and props["live"] != 2, props)
+            Car.connect()
+            live()
+            advance(300)
+            check("the new connection reuses both session value and input",
+                  (Car.get(0xD0390), Car.get(0xD03AC)) == (session, device))
+        else:
+            Car.blocked_read, Car.failed_reads = 0xD0390, 1
+            Car.touch(1, (300, 400), (300, 400))
+            advance(1)
+            press(3, (291 << 16) | 344)
+            advance(2)
+            check("the exact tap is waiting for its dispatch retry", not Car.failed_reads and not Car.fingers)
+            Car.touch(6, (300, 400))
+            advance(500)
+            check("retry forwards only the independent tap", Car.fingers == [1] and
+                  Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+        Car.touch(6, (300, 400), (300, 400))
+        advance(3)
+        press(3, (291 << 16) | 344)
+        advance(500)
+        check(f"fresh tap after {'reconnect' if reconnect else 'release during retry'}",
+              Car.fingers == [6] and Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for told, drain in ((False, False), (True, False), (False, True)):
+        held_settings_contact()
         if drain:
             check("another finger can drain the history while Settings contact remains down",
                   tap() and Car.fingers == [1] and Car.get(header + 4) == start, Car.fingers)
