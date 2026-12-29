@@ -35,6 +35,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
+    "clustercamerastart",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist", "backlog",
     "slowrelease", "restart_tile", "settings_modal",
 ]
@@ -225,6 +226,7 @@ exiting, exit_state = 0, {}
 activations = []
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
+cluster_kind_reads = []
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.cfg|plane\.(?:try|own|fix)))?", re.I)
 
@@ -569,6 +571,7 @@ def on_call(_uc, at, _size, _):
     elif n == "?Close@NUGMAccess@@QAAHXZ":
         r = 1
     elif n == "?GetCombinedInstrument@APS_SharedMemoryCarConfigGetter@@QAAEXZ":
+        cluster_kind_reads.append(now)
         r = Cluster.kind
     elif n in ("??0NPrimarySurface@@QAA@XZ", "??0NUGMAccess@@QAA@XZ", "??0APS_SystemSetting@@QAA@XZ"):
         r = arg(0)
@@ -2485,6 +2488,23 @@ def clusterheld():
     advance(1500)
     check("Home cleanly closes driver display mirror",
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved)
+
+
+def clustercamerastart():
+    Cluster.kind = 0
+    connected()
+    live()
+    check("waiting on cluster detection before the first flip",
+          until(lambda: bool(cluster_kind_reads), 1000) and not Cluster.writes)
+    Car.menu(0)
+    check("CarPlay pauses for the camera", until(lambda: now_is("live", "covered") == (3, 1), 1000), props)
+    Cluster.kind = 2
+    advance(600)
+    check("the pending mirror frame is discarded and its resources are released",
+          not Cluster.writes and not Cluster.reserved and
+          not os.path.exists(real(HOME + "data\\plane.own")), Cluster.writes)
+    Car.menu(6)
+    check("mirroring starts after the camera clears", until(lambda: props["cluster"] == 2, 5000), props)
 
 
 def clusterpersist():
