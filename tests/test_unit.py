@@ -46,7 +46,7 @@ STORIES = [
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_short",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
-    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
+    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
@@ -3355,6 +3355,49 @@ def backlog_splitcfg_multi_idr():
           fed_b and not fed_a and props["pictureHeight"] == 480 and
           drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
           (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_configured_idrs():
+    connected()
+    live()
+    advance(120)
+    write = Car.write
+    Car.write = lambda *_: 20
+    start = b"\0\0\0\1"
+    sps, pps = settings(748, 856)
+    aud, sei = b"\x09\xf0", b"\x06\x80"
+
+    def send(*units):
+        assert not write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+
+    for variant, headers in enumerate(((sps, pps), (sps,), (pps,))):
+        Decoder.delay = 5000
+        Decoder.ready = now + 5000
+        for i in range(30):
+            old = b"\x25\xb8" + bytes([i + 1]) * 600
+            send(sps, pps, old)
+        advance(80)
+        updated = pps + b"\x80" if variant == 1 else pps
+        if variant:
+            for i in range(8):
+                send(b"\x21" + bytes([i + 1]) * 600)
+            advance(60)
+            send(sps, updated, sei, b"\x21\x80" + b"\xfa" * 600)
+        target = b"\x25\xb8" + bytes([254 - variant]) * 600
+        send(aud, *headers, sei, target)
+        advance(60)
+        before = len(Decoder.given)
+        released = now
+        Decoder.delay = 25
+        Decoder.ready = now
+        expected = b"".join(start + n for n in (aud, sps, updated, sei, target))
+        arrived = until(lambda: expected in Decoder.given[before:], 1500)
+        check("configured backlog reaches the newest IDR with only the missing parameter sets",
+              arrived and now - released < 300 and len(Decoder.given) - before <= 12 and
+              all(b"\xfa" * 600 not in d for d in Decoder.given[before:]),
+              (variant, now - released, len(Decoder.given) - before, Decoder.given[-1][:60]))
+        Decoder.delay = 0
+        advance(100)
 
 
 def backlog_inline_cfg_trim():

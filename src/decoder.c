@@ -703,7 +703,7 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   SetEvent(ev_work);
 }
 
-static u8 *stage_slot_buf(u8 *buf, u32 *cap, const u8 *data, u32 len)
+static u8 *reserve_slot_buf(u8 *buf, u32 *cap, u32 len)
 {
   if (*cap < len) {
     u32 want = (len + 65536u) & ~65535u;
@@ -711,24 +711,47 @@ static u8 *stage_slot_buf(u8 *buf, u32 *cap, const u8 *data, u32 len)
     buf = LocalAlloc(LMEM_FIXED, want);
     *cap = buf ? want : 0;
   }
-  if (*cap >= len) sys_copy(buf, data, len);
   return buf;
+}
+
+static u32 trimmed_headers(u32 from, u32 end, const u8 *data, u32 len, u8 *headers, u32 *insert_at)
+{
+  static h264_config trimmed;
+  trimmed.count = trimmed.len = 0;
+  for (u32 pos = from; pos != end; pos++) {
+    dec_item *item = &queue[pos % QUEUE_SLOTS];
+    if (item->has_config) h264_update_config(&trimmed, item->buf, item->len, 0, insert_at, 0);
+  }
+  if (!trimmed.count) return 0;
+  return h264_update_config(&trimmed, data, len, headers, insert_at, 0);
 }
 
 void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config)
 {
+  static u8 headers[H264_CONFIG_CAP];
   u8 *buf;
-  u32 idx, cap;
+  u32 idx, cap, first, end;
   sys_lock_enter(&dec_lock);
-  if (running && is_idr && q_in - q_out >= 3) {
+  end = q_in;
+  if (running && is_idr && q_in - q_out > 1) {
     u32 keep = q_out + 1;
-    for (u32 pos = keep; pos != q_in; pos++) {
-      dec_item *src = &queue[pos % QUEUE_SLOTS];
-      if (!src->has_config) continue;
-      dec_item *dst = &queue[keep++ % QUEUE_SLOTS];
-      dec_item tmp = *dst;
-      *dst = *src;
-      *src = tmp;
+    if (!has_config) {
+      dec_item *only = 0;
+      for (u32 pos = keep; pos != q_in; pos++) {
+        dec_item *item = &queue[pos % QUEUE_SLOTS];
+        if (!item->has_config) continue;
+        if (only) {
+          only = 0;
+          break;
+        }
+        only = item;
+      }
+      if (only) {
+        dec_item *dst = &queue[keep++ % QUEUE_SLOTS];
+        dec_item tmp = *dst;
+        *dst = *only;
+        *only = tmp;
+      }
     }
     q_in = keep;
   }
@@ -736,12 +759,26 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config)
     sys_lock_leave(&dec_lock);
     return;
   }
-  idx = q_in % QUEUE_SLOTS;
+  first = q_in;
+  idx = first % QUEUE_SLOTS;
   buf = queue[idx].buf;
   cap = queue[idx].cap;
   sys_lock_leave(&dec_lock);
 
-  buf = stage_slot_buf(buf, &cap, data, len);
+  u32 insert_at = 0;
+  u32 extra = first == end ? 0 : trimmed_headers(first, end, data, len, headers, &insert_at);
+  buf = reserve_slot_buf(buf, &cap, len + extra);
+  if (buf) {
+    if (extra) {
+      if (insert_at) sys_copy(buf, data, insert_at);
+      sys_copy(buf + insert_at, headers, extra);
+      sys_copy(buf + insert_at + extra, data + insert_at, len - insert_at);
+      len += extra;
+      has_config = 1;
+    } else {
+      sys_copy(buf, data, len);
+    }
+  }
 
   int pushed = 0;
   sys_lock_enter(&dec_lock);
