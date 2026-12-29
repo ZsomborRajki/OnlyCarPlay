@@ -488,11 +488,15 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
     car_phys[1] = b;
   }
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
+  if (!decoder_begin_mirror_flip()) {
+    close_cluster();
+    return 0;
+  }
   writing_regs = 1;
   __sync_synchronize();
-  if (stopping || !enabled || !carplay_is_showing() ||
-      w != carplay_w || h != carplay_h || !decoder_mirror_current()) {
+  if (stopping || !enabled || !carplay_is_showing() || w != carplay_w || h != carplay_h) {
     writing_regs = 0;
+    decoder_end_mirror_flip();
     close_cluster();
     return 0;
   }
@@ -500,6 +504,7 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   int ok = reg_write_pair(buf_phys[buf_idx], buf_phys[buf_idx]);
   __sync_synchronize();
   writing_regs = 0;
+  decoder_end_mirror_flip();
   if (!ok) return fail_cluster();
   last_flip_at = GetTickCount();
   buf_idx ^= 1;

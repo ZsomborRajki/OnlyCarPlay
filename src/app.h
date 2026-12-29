@@ -90,7 +90,7 @@ enum {
 };
 
 int decoder_prepare(void);
-void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
+int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
 void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
 int decoder_room(void);
@@ -100,7 +100,8 @@ void decoder_stop(void);
 int decoder_stopped(void);
 const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
 const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
-int decoder_mirror_current(void);
+int decoder_begin_mirror_flip(void);
+void decoder_end_mirror_flip(void);
 void decoder_release_mirror(void);
 
 int gl_view_init(void);

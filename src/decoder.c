@@ -78,6 +78,7 @@ static u32 frame_ts[4];
 static int frame_gen[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
+static int mirror_flipping, stop_pending;
 static int gl_fresh, capture_on, copying;
 static u32 cover_ts, cover_gen;
 
@@ -629,10 +630,20 @@ int decoder_prepare(void)
   return 1;
 }
 
-void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
+int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
 {
-  if (!threads_ready || shutdown_failed || decoder_failed) return;
+  if (!threads_ready || shutdown_failed || decoder_failed) return 0;
   sys_lock_enter(&dec_lock);
+  for (int i = 0; mirror_flipping && i < 50; i++) {
+    sys_lock_leave(&dec_lock);
+    Sleep(2);
+    sys_lock_enter(&dec_lock);
+  }
+  if (mirror_flipping || stop_pending || shutdown_failed || decoder_failed) {
+    decoder_failed = 1;
+    sys_lock_leave(&dec_lock);
+    return 0;
+  }
   want_spec.w = w;
   want_spec.h = h;
   want_spec.x = crop_x;
@@ -644,6 +655,7 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   gen_asked++;
   sys_lock_leave(&dec_lock);
   SetEvent(ev_work);
+  return 1;
 }
 
 static u8 *stage_slot_buf(u8 *buf, u32 *cap, const u8 *data, u32 len)
@@ -816,13 +828,24 @@ void decoder_set_cover_ts(u32 ts)
   if (ts) __atomic_add_fetch(&cover_gen, 1, __ATOMIC_RELEASE);
 }
 
+static void stop_locked(void)
+{
+  stop_pending = 0;
+  running = 0;
+  gen_asked++;
+}
+
 void decoder_stop(void)
 {
   __atomic_store_n(&cover_ts, 0, __ATOMIC_RELEASE);
   if (!threads_ready) return;
   sys_lock_enter(&dec_lock);
-  running = 0;
-  gen_asked++;
+  if (mirror_flipping) {
+    stop_pending = 1;
+    sys_lock_leave(&dec_lock);
+    return;
+  }
+  stop_locked();
   sys_lock_leave(&dec_lock);
   SetEvent(ev_work);
 }
@@ -871,9 +894,23 @@ const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
   return y;
 }
 
-int decoder_mirror_current(void)
+int decoder_begin_mirror_flip(void)
 {
-  return slot_mirror >= 0 && running && frame_gen[slot_mirror] == gen_asked;
+  sys_lock_enter(&dec_lock);
+  int ok = slot_mirror >= 0 && running && frame_gen[slot_mirror] == gen_asked;
+  if (ok) mirror_flipping = 1;
+  sys_lock_leave(&dec_lock);
+  return ok;
+}
+
+void decoder_end_mirror_flip(void)
+{
+  sys_lock_enter(&dec_lock);
+  mirror_flipping = 0;
+  int stop = stop_pending;
+  if (stop) stop_locked();
+  sys_lock_leave(&dec_lock);
+  if (stop) SetEvent(ev_work);
 }
 
 void decoder_release_mirror(void)
