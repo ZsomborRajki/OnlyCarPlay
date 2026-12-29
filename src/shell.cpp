@@ -300,6 +300,7 @@ private:
     int want = open && fullView() && !carplay_busy ? 1 : 0;
     if (carplay_overlay == want) return;
     carplay_set_overlay(want);
+    if (!want) cluster_settings_closed();
     setProp(P_SETTINGS_OPEN, "settingsOpen", want);
     view->quickWindow()->update();
   }

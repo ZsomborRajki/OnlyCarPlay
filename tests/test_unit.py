@@ -50,7 +50,8 @@ STORIES = [
     "settingssaves",
     "settingsslow",
     "settingsfail",
-    "settingsstuck",
+    "settingsclose", "settingscloseflush", "settingswrite", "settingsshort", "settingsrecover",
+    "settingsrecoverempty", "settingspartialbackup", "settingsstuck",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
@@ -246,7 +247,7 @@ props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.cfg|plane\.(?:try|own|fix)))?", re.I)
+MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|cluster\.cfg|cluster\.bak|plane\.(?:try|own|fix)))?", re.I)
 
 
 class Cluster:
@@ -259,6 +260,7 @@ class Cluster:
     pause_flip = False
     paused = False
     delays, flips = [], []
+    opens, open_failures, write_limit, backups = 0, 0, None, []
     configs, flushes, flush_delay, flush_failures = [], 0, 0, 0
     worker, wait_late = None, 0
 
@@ -436,6 +438,11 @@ def on_call(_uc, at, _size, _):
         else:
             p = changes(name) if w else real(name)
             try:
+                if w and name.endswith("cluster.cfg"):
+                    Cluster.opens += 1
+                    if Cluster.open_failures:
+                        Cluster.open_failures -= 1
+                        raise OSError()
                 if STORY == "nomarker" and name.endswith("full-try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
@@ -487,6 +494,13 @@ def on_call(_uc, at, _size, _):
         data = bytes(uc.mem_read(arg(1), arg(2)))
         if files[arg(0)].name.endswith("cluster.cfg"):
             Cluster.configs.append(data)
+            if Cluster.write_limit is not None:
+                files[arg(0)].write(data[:Cluster.write_limit])
+                w32(arg(3), Cluster.write_limit)
+                uc.reg_write(R[0], int(Cluster.write_limit > 0))
+                return
+        elif files[arg(0)].name.endswith("cluster.bak"):
+            Cluster.backups.append(data)
         files[arg(0)].write(data)
         w32(arg(3), arg(2))
         r = 1
@@ -3332,6 +3346,80 @@ def settingsfail():
           and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
 
 
+def settingsclose():
+    connected()
+    live()
+    press(8, 1)
+    if STORY == "settingsclose":
+        Cluster.open_failures = 3
+    else:
+        Cluster.flush_failures = 3
+    press(9, 44)
+    advance(900)
+    check("the first retry budget is exhausted before close",
+          Cluster.opens == 3 and not Cluster.open_failures and not Cluster.flush_failures, Cluster.opens)
+    press(8, 0)
+    advance(600)
+    cfg = Path(real(HOME + "data\\cluster.cfg"))
+    check("closing Settings retries the unsaved choice while still running",
+          Cluster.opens == 4 and Cluster.flushes == (1 if STORY == "settingsclose" else 4)
+          and cfg.read_bytes() == bytes([1, 0, 44]), Cluster.opens)
+    press(8, 1)
+    press(9, 44)
+    press(8, 0)
+    advance(600)
+    check("closing unchanged Settings performs no further storage work",
+          Cluster.opens == 4 and len(Cluster.backups) == 1, (Cluster.opens, Cluster.backups))
+
+
+settingscloseflush = settingsclose
+
+
+def settingswrite():
+    previous = bytes([0, 3, 48])
+    put(HOME + "data\\cluster.cfg", previous)
+    put(HOME + "data\\plane.try", b"held")
+    connected()
+    live()
+    Cluster.write_limit = 0 if STORY == "settingswrite" else 2
+    press(9, 44)
+    advance(900)
+    host_quit()
+    advance(5000)
+    cfg = Path(real(HOME + "data\\cluster.cfg"))
+    check("a failed or short write cannot destroy the last confirmed settings",
+          exit_state.get("rc") == 1 and len(Cluster.configs) == 6 and cfg.stat().st_size == Cluster.write_limit
+          and Cluster.backups == [previous] and cfg.with_suffix(".bak").read_bytes() == previous,
+          (exit_state, Cluster.configs, Cluster.backups))
+    check("preference failures leave display recovery files untouched",
+          not Cluster.opened_dtd and {p.name: p.read_bytes() for p in cfg.parent.glob("plane.*")} == {"plane.try": b"held"})
+
+
+settingsshort = settingswrite
+
+
+def settingsrecover():
+    put(HOME + "data\\cluster.cfg", b"" if STORY == "settingsrecoverempty" else bytes([1, 0]))
+    put(HOME + "data\\cluster.bak", bytes([0, 3, 48]))
+    connected()
+    live()
+    check("an empty or legacy-sized partial write cannot override the backup",
+          now_is("cluster", "clusterMode", "clusterTrim") == (0, 3, 48) and not Cluster.opened_dtd, props)
+    press(7, 64)
+    advance(600)
+    cfg = Path(real(HOME + "data\\cluster.cfg"))
+    check("a successful save retires the backup without overwriting it",
+          cfg.read_bytes() == bytes([0, 3, 64]) and not Cluster.backups and not cfg.with_suffix(".bak").exists())
+
+
+settingsrecoverempty = settingsrecover
+
+
+def settingspartialbackup():
+    put(HOME + "data\\cluster.bak", bytes([1, 0]))
+    clusterpersist()
+
+
 def settingsstuck():
     connected()
     live()
@@ -3339,9 +3427,15 @@ def settingsstuck():
     press(9, 44)
     advance(200)
     host_quit()
-    advance(6000)
+    advance(1000)
+    check("both displays are restored while the preference writer is still blocked",
+          not exit_state and Car.get(Car.SCREEN + 0x1C) == 0 and picture_size() == Car.UNIT
+          and told() == Car.UNIT[:4] and not Cluster.reserved
+          and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS, (picture_size(), exit_state))
+    advance(5000)
     check("a stuck preferences flush cannot block restoration or hold shutdown indefinitely",
-          Cluster.flushes == 1 and exit_state.get("rc") == 1 and exit_state["cluster"] == Cluster.CARS
+          Cluster.flushes == 1 and exit_state.get("rc") == 1 and exit_state["elapsed"] <= 4040
+          and exit_state["cluster"] == Cluster.CARS
           and not exit_state["cluster_reserved"] and exit_state["size"] == Car.UNIT, exit_state)
 
 

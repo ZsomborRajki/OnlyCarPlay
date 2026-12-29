@@ -65,6 +65,8 @@ static u32 buf_phys[2], car_phys[2];
 static volatile int owning, writing_regs, stopping;
 static volatile int enabled = 1;
 static u32 preferences = (1u << 16) | 32;
+static u32 saved_preferences;
+static int backup_ready;
 static HANDLE save_event;
 static int save_started, save_pending, save_stop, save_result;
 static volatile u32 cfg_rev;
@@ -75,6 +77,7 @@ static u32 frame_count, reclaim_count, last_flip_at;
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
 static void path_own(wchar_t *w) { wsprintfW(w, L"%splane.own", g_data_dir); }
 static void path_cfg(wchar_t *w) { wsprintfW(w, L"%scluster.cfg", g_data_dir); }
+static void path_backup(wchar_t *w) { wsprintfW(w, L"%scluster.bak", g_data_dir); }
 
 static void set_try_marker(int on)
 {
@@ -91,13 +94,20 @@ static u32 config_snapshot(void)
   return __atomic_load_n(&preferences, __ATOMIC_ACQUIRE);
 }
 
+static int write_config(const wchar_t *path, u32 value)
+{
+  u8 cfg[3] = { (u8)(value >> 16), (u8)(value >> 8), (u8)value };
+  return sys_write_file(path, cfg, sizeof cfg);
+}
+
 static DWORD save_thread(void *unused)
 {
-  wchar_t w[320];
-  u32 saved = ~0u;
+  wchar_t w[320], backup[320];
+  u32 saved = __atomic_load_n(&saved_preferences, __ATOMIC_ACQUIRE);
   (void)unused;
   sys_touch_stack(3);
   path_cfg(w);
+  path_backup(backup);
   for (;;) {
     WaitForSingleObject(save_event, INFINITE);
     int final = __atomic_load_n(&save_stop, __ATOMIC_ACQUIRE);
@@ -106,12 +116,15 @@ static DWORD save_thread(void *unused)
       if (attempt) Sleep(100);
       u32 value = config_snapshot();
       if (value == saved) break;
-      u8 cfg[3] = { (u8)(value >> 16), (u8)(value >> 8), (u8)value };
-      if (sys_write_file(w, cfg, sizeof cfg)) {
-        saved = value;
-        break;
+      if (!backup_ready) {
+        if (!write_config(backup, saved)) continue;
+        backup_ready = 1;
       }
-      saved = ~0u;
+      if (!write_config(w, value) || !DeleteFileW(backup)) continue;
+      backup_ready = 0;
+      saved = value;
+      __atomic_store_n(&saved_preferences, saved, __ATOMIC_RELEASE);
+      break;
     }
     if (final) {
       __atomic_store_n(&save_result, saved == config_snapshot() ? 1 : -1, __ATOMIC_RELEASE);
@@ -128,6 +141,12 @@ static void wake_writer(void)
   if (save_started) SetEvent(save_event);
 }
 
+void cluster_settings_closed(void)
+{
+  if (save_pending && config_snapshot() != __atomic_load_n(&saved_preferences, __ATOMIC_ACQUIRE))
+    wake_writer();
+}
+
 static void update_config(int mode, int trim)
 {
   u32 next = ((u32)enabled << 16) | ((u32)mode << 8) | (u32)trim;
@@ -137,23 +156,32 @@ static void update_config(int mode, int trim)
   wake_writer();
 }
 
+static int read_config(const wchar_t *path, int legacy)
+{
+  DWORD n = 0;
+  if (!ihu_file_exists(path)) return 0;
+  u8 *raw = ihu_read_file(path, &n);
+  if (!raw) return 0;
+  int valid = (n == 3 || (legacy && n == 2)) && raw[0] <= 1 && raw[1] < 4 &&
+              (n == 2 || raw[2] <= 140);
+  if (valid) {
+    enabled = raw[0];
+    preferences = ((u32)enabled << 16) | (n == 2 ? 32 : ((u32)raw[1] << 8) | (raw[2] & ~1u));
+  }
+  ihu_free(raw);
+  return valid;
+}
+
 static void load_config(void)
 {
   wchar_t w[320];
-  DWORD n = 0;
-  path_cfg(w);
-  if (!ihu_file_exists(w)) return;
-  u8 *raw = ihu_read_file(w, &n);
-  if (raw) {
-    if (n == 3 && raw[0] <= 1 && raw[1] < 4 && raw[2] <= 140) {
-      enabled = raw[0];
-      preferences = ((u32)enabled << 16) | ((u32)raw[1] << 8) | (raw[2] & ~1u);
-    } else if (n == 2 && raw[0] <= 1 && raw[1] < 4) {
-      enabled = raw[0];
-      preferences = ((u32)enabled << 16) | 32;
-    }
-    ihu_free(raw);
+  path_backup(w);
+  backup_ready = read_config(w, 0);
+  if (!backup_ready) {
+    path_cfg(w);
+    read_config(w, 1);
   }
+  saved_preferences = preferences;
 }
 
 static int reg_read(u32 reg, u32 *val)
@@ -715,7 +743,7 @@ int cluster_get_trim(void)
   return (u8)config_snapshot();
 }
 
-int cluster_shutdown(void)
+int cluster_shutdown(u32 start)
 {
   enabled = 0;
   stopping = 1;
@@ -725,13 +753,17 @@ int cluster_shutdown(void)
     __atomic_store_n(&save_stop, 1, __ATOMIC_RELEASE);
     wake_writer();
   }
-  u32 start = GetTickCount();
-  while (GetTickCount() - start < 4000 &&
-         ((worker_started && !worker_done) ||
-          (save_started && !__atomic_load_n(&save_result, __ATOMIC_ACQUIRE)))) Sleep(20);
+  while (worker_started && !worker_done && GetTickCount() - start < 4000) Sleep(20);
   if (worker_started && !worker_done) {
     cluster_emergency_restore();
     return 0;
   }
-  return !owning && (!save_pending || __atomic_load_n(&save_result, __ATOMIC_ACQUIRE) == 1);
+  return !owning;
+}
+
+int cluster_await_save(u32 start)
+{
+  while (save_started && !__atomic_load_n(&save_result, __ATOMIC_ACQUIRE) &&
+         GetTickCount() - start < 4000) Sleep(20);
+  return !save_pending || __atomic_load_n(&save_result, __ATOMIC_ACQUIRE) == 1;
 }

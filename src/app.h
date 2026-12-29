@@ -119,7 +119,9 @@ int cluster_status(void);
 void cluster_set_crop(int mode, int trim);
 int cluster_get_mode(void);
 int cluster_get_trim(void);
-int cluster_shutdown(void);
+void cluster_settings_closed(void);
+int cluster_shutdown(u32 start);
+int cluster_await_save(u32 start);
 
 #ifdef __cplusplus
 }
