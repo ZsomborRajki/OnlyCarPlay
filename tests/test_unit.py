@@ -102,6 +102,7 @@ STORIES = [
     "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
     "loss_drain", "loss_drain_failed", "rival_camera", "rival_popup", "rival_cluster", "rival_cluster_retry", "rival_cluster_stuck",
     "rival_late_grant", "rival_idle_camera", "rival_idle_restart", "rival_used_restart",
+    "rival_poll_read", "rival_restore_read", "rival_stop_read", "rival_changed_pid", "rival_changed_input",
     "first_poll_loss", "rival_lookup", "rival_gone", "rival_activation", "rival_claim", "rival_live", "rival_restore",
 ]
 
@@ -7625,6 +7626,55 @@ def rival_live():
           until(lambda: props["car"] == 2, 3500) and owned_mutexes["CarPlayCoreOwner"] == 1, props)
     live()
     check("playback and touch recover", tap())
+
+
+def rival_poll_read():
+    connected()
+    live()
+    check("playback spans a fresh process scan", until(lambda: now - process_scans[-1] < 100, 2300), process_scans)
+    restoring = STORY in ("rival_restore_read", "rival_stop_read")
+
+    def miss(address):
+        if restoring and Car.says != [3, 6]:
+            return
+        if address != (Car.TOLD + 0x10 if restoring else Car.CLIENT_PTR):
+            return
+        Car.on_read = None
+        Car.blocked_read, Car.failed_reads = address, 1
+        if STORY == "rival_changed_pid":
+            running.insert(2, "replacement.exe")
+        elif STORY == "rival_changed_input":
+            Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
+
+    before = len(Car.written)
+    Car.on_read = miss
+    running.append("Lysview.exe")
+    if STORY == "rival_stop_read":
+        press(2, 0)
+    if STORY in ("rival_changed_pid", "rival_changed_input"):
+        check("a changed process or input still prevents rollback through stale state",
+              until(lambda: now_is("car", "live", "requested", "stopping") == (-1, -6, 0, 0), 1000) and
+              not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3] and
+              owned_mutexes["CarPlayCoreOwner"] == 1, (props, Car.written[before:]))
+        return
+    check("a verified retry yields promptly after a missed read",
+          until(lambda: props["car"] == -3, 3100 if STORY == "rival_restore_read" else 1100) and
+          not Car.on_read and not Car.failed_reads and now_is("size", "live", "requested") == (0, 0, 0) and
+          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream and
+          owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says, owned_mutexes))
+    writes = len(Car.written)
+    press(2, 1)
+    advance(2300)
+    check("the rival keeps control through another discovery interval",
+          props["car"] == -3 and len(Car.written) == writes and Car.says == [3, 6] and
+          owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says))
+    running.remove("Lysview.exe")
+    check("the same process reconnects without automatically reclaiming the display",
+          until(lambda: props["car"] == 2, 3000) and owned_mutexes["CarPlayCoreOwner"] == 1 and
+          not props["requested"] and Car.says == [3, 6], props)
+
+
+rival_restore_read = rival_stop_read = rival_changed_pid = rival_changed_input = rival_poll_read
 
 
 def loss_drain():

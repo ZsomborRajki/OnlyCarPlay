@@ -122,7 +122,7 @@ static int same_identity(const dipo_state *before)
          before->session == dipo_st.session && before->screen == dipo_st.screen && before->input == dipo_st.input;
 }
 
-static int restore_sizes(void)
+static int restore_sizes(int *rival)
 {
   dipo_state before = dipo_st;
   if (dipo_poll(refused, 0)) {
@@ -130,14 +130,16 @@ static int restore_sizes(void)
     if (result != DIPO_UNAVAILABLE) return result == 0;
     if (!same_identity(&before)) return 0;
   }
-  return dipo_poll(refused, 1) && dipo_apply_sizes(0, 0, 1) == 0;
+  int result = dipo_poll(refused, 1);
+  if (result == DIPO_POLL_RIVAL) *rival = 1;
+  return result != DIPO_POLL_FAILED && dipo_apply_sizes(0, 0, 1) == 0;
 }
 
-static void finish_request(int ready)
+static void finish_request(int ready, int *rival)
 {
   cam_state = CAM_NONE;
   ring_set_all_policy();
-  if (dipo_resized && (!ready || !restore_sizes())) mark_restore_failed();
+  if (dipo_resized && (!ready || !restore_sizes(rival))) mark_restore_failed();
   else carplay_size = 0;
   dipo_resized = 0;
   active = 0;
@@ -301,7 +303,7 @@ static DWORD carplay_worker(void *unused)
       if (carplay_live > 0) carplay_live = CARPLAY_LIVE_IDLE;
       lent = displaced = was_busy = resuming = 0;
       covered_at = 0;
-      finish_request(ready);
+      finish_request(ready, &rival);
     }
     int wait_cluster = (rival || release_after_loss) && !cluster_released();
     if (wait_cluster && !draining) {
@@ -383,7 +385,13 @@ poll_again:
         continue;
       }
       if (!recheck) before_poll = dipo_st;
-      if (!dipo_poll(refused, recheck)) goto unavailable;
+      int result = dipo_poll(refused, recheck);
+      if (result == DIPO_POLL_FAILED) goto unavailable;
+      if (result == DIPO_POLL_RIVAL && !refused) {
+        rival = 1;
+        wanted = 0;
+        continue;
+      }
       polled = 1;
     }
 observed:

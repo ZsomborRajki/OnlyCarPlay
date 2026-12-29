@@ -46,6 +46,12 @@ enum {
 };
 
 enum {
+  DIPO_POLL_FAILED,
+  DIPO_POLL_OK,
+  DIPO_POLL_RIVAL
+};
+
+enum {
   DIPO_SIZE_ERR = -1,
   DIPO_SIZE_RETRY = -2,
   DIPO_UNAVAILABLE = -3,

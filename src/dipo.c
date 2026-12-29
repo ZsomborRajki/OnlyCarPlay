@@ -545,12 +545,10 @@ int dipo_check_status(u32 expected, int recheck)
 int dipo_poll(int refused, int recheck)
 {
   dipo_state next = {0};
-  if (recheck) {
-    int rival;
-    if (find_dipo_pid(&rival) != dipo_pid || rival) return 0;
-  }
-  if (!read_identity(&next, recheck ? &dipo_st : 0) || !read_display(&next, dipo_taken && !recheck)) return 0;
-  if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return 0;
+  int rival = 0;
+  if (recheck && find_dipo_pid(&rival) != dipo_pid) return DIPO_POLL_FAILED;
+  if (!read_identity(&next, recheck ? &dipo_st : 0) || !read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
+  if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
   dipo_st = next;
   update_cover();
   __sync_synchronize();
@@ -558,7 +556,7 @@ int dipo_poll(int refused, int recheck)
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
   carplay_link = refused ? CARPLAY_LINK_CLOSED : (phone ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY);
-  return 1;
+  return rival ? DIPO_POLL_RIVAL : DIPO_POLL_OK;
 }
 
 void dipo_confirm_start(void)
