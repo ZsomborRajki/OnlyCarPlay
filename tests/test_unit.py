@@ -52,6 +52,7 @@ STORIES = [
     "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
     "calltomedia", "calltoother", "calltooff", "calltocamera",
     "callmediaunread", "callmediafallback", "callmenulost", "callcamerafallback",
+    "callownerknown", "callownerinput", "callownerscreen",
     "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordcleanup", "wordinstall",
     "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
     "wordreplaced", "wordchanged", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
@@ -661,7 +662,12 @@ def on_call(_uc, at, _size, _):
         if camera_on_read[0] and a == Car.CLIENT + 0x160:
             camera_on_read[0] = False
             Car.said(0)
-        if STORY == "callmenulost" and a == 0xC2ADC and Car.failed_reads and Car.menu_on_reclaim is None:
+        if STORY == "callownerscreen" and a == Car.SCREEN + 0x58 and Car.get(0xC2ADC) == 2:
+            Car.put(0xD03A8, Car.SCREEN + 0x400)
+            Car.blocked_read, Car.failed_reads = 0xD03AC, 1
+        if STORY == "callownerknown" and a == 0xC2ADC and Car.failed_reads and Car.menu_on_reclaim is None and Car.status_failures < 2:
+            Car.status_failures += 1
+        elif STORY == "callmenulost" and a == 0xC2ADC and Car.failed_reads and Car.menu_on_reclaim is None:
             Car.status_failures += 1
         elif a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
@@ -679,11 +685,17 @@ def on_call(_uc, at, _size, _):
                 Car.said(1 if STORY == "callclaim" else 0)
             if STORY == "claimbounce" and a == 0xC2ADC and size == 4 and u32(arg(2)) == 0:
                 Car.said(3)
+            reclaim_menu = None
             if (Car.menu_on_reclaim is not None and a == Car.SCREEN + 0x1C and size == 4 and
                     u32(arg(2)) == 3 and Car.get(a) in (1, 2) and Car.get(0xC2ADC) == 3):
-                Car.said(Car.menu_on_reclaim)
-                Car.menu_on_reclaim = None
+                reclaim_menu, Car.menu_on_reclaim = Car.menu_on_reclaim, None
+                if STORY not in ("callownerknown", "callownerinput"):
+                    Car.said(reclaim_menu)
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
+            if reclaim_menu is not None and STORY in ("callownerknown", "callownerinput"):
+                Car.said(reclaim_menu)
+                if STORY == "callownerinput":
+                    Car.blocked_read, Car.failed_reads = 0xD03AC, 1
             Car.written.append((a, size))
             w32(arg(4), size)
             r = 1
@@ -3797,6 +3809,35 @@ def callmediaunread():
 
 
 callmediafallback = callmenulost = callcamerafallback = callmediaunread
+
+
+def callownerknown():
+    connected()
+    live()
+    Car.menu(1)
+    advance(300)
+    if STORY == "callownerknown":
+        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x58, 2
+    Car.menu_on_reclaim = 2
+    Car.menu(3)
+    advance(125)
+    check("media takes over during call return", Car.menu_on_reclaim is None and Car.get(0xC2ADC) == 2, props)
+    if STORY == "callownerscreen":
+        check("a replaced screen ends rollback before the input read",
+              Car.get(0xD03A8) != Car.SCREEN and Car.get(Car.SCREEN + 0x1C) == 3 and Car.failed_reads == 1, props)
+        Car.put(0xD03A8, Car.SCREEN)
+        Car.car_takes(0)
+    else:
+        check("stock ownership needs no rollback menu or input reads",
+              Car.get(Car.SCREEN + 0x1C) == 0 and Car.failed_reads == (2 if STORY == "callownerknown" else 1),
+              (Car.failed_reads, props))
+    check("the completed handoff allows playback to resume",
+          until(lambda: props["live"] == 2, 5000) and props["requested"], (Car.failed_reads, props))
+    if STORY == "callownerinput":
+        check("the first later input read really failed", not Car.failed_reads, Car.failed_reads)
+
+
+callownerinput = callownerscreen = callownerknown
 
 
 def sametime():

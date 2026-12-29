@@ -562,7 +562,8 @@ int dipo_restore_touch_rects(void)
 
 int dipo_place_touch_rects(const u32 rect[4], int allow_now)
 {
-  u32 input = dipo_u32(DIPO_INPUT), inp[13];
+  u32 input, inp[13];
+  if (!dipo_read(DIPO_INPUT, &input, 4)) input = dipo_u32(DIPO_INPUT);
   if (!allow_now || carplay_busy || dipo_u32(DIPO_STATUS) != dipo_st.status) return -1;
   if (!input || input != dipo_st.input || !dipo_read(input + 8, inp, sizeof inp)) return 0;
   if ((input_rect.addr || thread_rect.addr) && input != dipo_owned_input) return 0;

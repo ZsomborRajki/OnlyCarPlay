@@ -150,12 +150,16 @@ static int restore_interrupted_owner(u32 owner)
   u32 screen = dipo_st.screen, menu, current, input, active_screen;
   if (!dipo_read(DIPO_SCREEN, &active_screen, 4)) return 0;
   if (active_screen != screen) return 1;
+  if (!dipo_read(screen + 0x1C, &current, 4)) return 0;
+  if (current != OWNER_PHONE) return 1;
   if (!dipo_read(screen + 0x58, &menu, 4) && !dipo_read(screen + 0x58, &menu, 4) &&
       !dipo_read(DIPO_STATUS, &menu, 4)) return 0;
   if (menu == SAID_CALL || menu == SAID_CAMERA) owner = OWNER_CALL;
   else if (menu == SAID_MEDIA || menu == SAID_OTHER || menu == SAID_OFF) owner = OWNER_CAR;
-  if (!dipo_read(DIPO_SCREEN, &active_screen, 4) || !dipo_read(DIPO_INPUT, &input, 4)) return 0;
-  if (active_screen != screen || input != dipo_st.input) return 1;
+  if (!dipo_read(DIPO_SCREEN, &active_screen, 4)) return 0;
+  if (active_screen != screen) return 1;
+  if (!dipo_read(DIPO_INPUT, &input, 4)) return 0;
+  if (input != dipo_st.input) return 1;
   if (!dipo_read(screen + 0x1C, &current, 4)) return 0;
   if (current != OWNER_PHONE) return 1;
   return dipo_write_u32(screen + 0x1C, owner) &&
