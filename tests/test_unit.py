@@ -50,6 +50,7 @@ STORIES = [
     "popupcopy", "popupunread",
     "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
     "loss_drain", "loss_drain_failed", "rival_camera", "rival_popup", "rival_cluster", "rival_cluster_retry", "rival_cluster_stuck",
+    "rival_late_grant", "rival_idle_camera", "rival_idle_restart", "rival_used_restart",
     "first_poll_loss", "rival_lookup", "rival_gone", "rival_activation", "rival_claim", "rival_live", "rival_restore",
 ]
 
@@ -3695,6 +3696,86 @@ def rival_popup():
     check("one resume check blocks ownership writes and new frames",
           len(process_scans) == scans + 1 and drawn["n"] == frames and
           (Car.SCREEN + 0x1C, 4) not in Car.written[before:], (process_scans, Car.written[before:]))
+
+
+def rival_late_grant():
+    connected()
+    live()
+    Car.menu(5)
+    check("popup covers playback", until(lambda: now_is("covered", "live") == (1, 3), 500), props)
+    check("popup spans a periodic check", until(lambda: now - process_scans[-1] < 100, 2200), process_scans)
+    Car.put(Car.SCREEN + 0x1C, 0)
+    Car.menu(3)
+    Car.event(lambda: Car.put(Car.INPUT + 0x38, 0))
+    before = len(Car.written)
+    check("popup clears while input is withheld", until(lambda: not props["covered"], 200), props)
+    scans = len(process_scans)
+    advance(60)
+    check("waiting for input does not poll the process list",
+          len(process_scans) == scans and not Car.get(Car.INPUT + 0x38), process_scans)
+    running.append("Lysview.exe")
+    Car.put(Car.INPUT + 0x38, 1)
+    frames, menus = drawn["n"], len(Car.asked_menu)
+    advance(50)
+    check("a delayed input grant rechecks ownership before resuming",
+          len(process_scans) == scans + 1 and Car.get(Car.SCREEN + 0x1C) == 0, process_scans)
+    advance(300)
+    check("the phone can take ownership without iPlayView reclaiming or drawing",
+          len(Car.asked_menu) == menus + 1 and props["car"] == -3 and drawn["n"] == frames and
+          (Car.SCREEN + 0x1C, 4) not in Car.written[before:], (props, Car.written[before:]))
+
+
+def rival_idle_camera():
+    start(initial_state=2)
+    check("attached before playback", props["car"] == 1 and not Car.written, props)
+    running.append("Lysview.exe")
+    check("idle handoff releases the lease",
+          until(lambda: props["car"] == -3, 3000) and owned_mutexes["CarPlayCoreOwner"] == 0, props)
+    baseline = len(activations)
+    Car.menu(0)
+    advance(300)
+    place(3)
+    advance(400)
+    check("a camera starting after handoff blocks tile activation",
+          props["covered"] and len(activations) == baseline and not Car.written, props)
+    Car.menu(6)
+    check("the idle observer tracks camera dismissal without writes",
+          until(lambda: not props["covered"], 700) and props["car"] == -3 and not Car.written, props)
+
+
+def rival_idle_restart():
+    used = STORY == "rival_used_restart"
+    if used:
+        connected()
+        live()
+    else:
+        start(initial_state=2)
+        Car.menu(0)
+        check("idle observer sees the camera", until(lambda: props.get("covered"), 500), props)
+    running.append("Lysview.exe")
+    check("rival handoff retains the verified observer",
+          until(lambda: props["car"] == -3, 3000) and "DiPO.exe" in files.values(), props)
+    old = next(h for h, name in files.items() if name == "DiPO.exe")
+    writes = len(Car.written)
+    Car.lives = False
+    running.remove("DiPO.exe")
+    advance(300)
+    running.remove("Lysview.exe")
+    running.append("DiPO.exe")
+    Car.ID = 0x100 + running.index("DiPO.exe")
+    Car.lives = True
+    Car.begin()
+    if used:
+        check("a replacement process cannot reuse prior IPC",
+              until(lambda: props["car"] == -1, 3500) and "DiPO.exe" not in files.values() and
+              owned_mutexes["CarPlayCoreOwner"] == 0 and len(Car.written) == writes, props)
+    else:
+        check("an idle observer reconnects to the replacement without writing",
+              until(lambda: props["car"] == 1 and not props["covered"], 3500) and old not in files and
+              "DiPO.exe" in files.values() and owned_mutexes["CarPlayCoreOwner"] == 1 and not Car.written, props)
+
+
+rival_used_restart = rival_idle_restart
 
 
 def rival_cluster():

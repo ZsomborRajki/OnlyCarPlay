@@ -149,20 +149,26 @@ static int can_pump_popup(int live_open, int away)
          dipo_st.input && dipo_st.input == dipo_owned_input;
 }
 
-static int try_resume_after_pause(int *lent, u32 changed, u32 covered_at, u32 *since, u32 *decoded, u32 *decoded_at, u32 *given)
+static int rival_at_transition(u32 now, u32 *searched)
 {
-  if (dipo_taken || !*lent || dipo_st.status != SAID_CARPLAY) return 0;
+  if (*searched == now) return 0;
+  *searched = now;
+  return dipo_rival_running();
+}
+
+static int can_reclaim_display(void)
+{
   u32 owner = 0;
-  if ((dipo_st.owner == OWNER_CAR || (cam_state && dipo_st.owner == OWNER_LENT)) &&
-      dipo_st.screen && dipo_st.input &&
-      dipo_u32(DIPO_SCREEN) == dipo_st.screen &&
-      dipo_read(dipo_st.screen + 0x1C, &owner, 4) && owner == dipo_st.owner &&
-      dipo_u32(DIPO_INPUT) == dipo_st.input && dipo_u32(dipo_st.input + 0x38) == 1 &&
-      is_requested() && dipo_u32(DIPO_STATUS) == SAID_CARPLAY &&
-      dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) {
-    dipo_st.owner = OWNER_PHONE;
-  }
-  if (!dipo_st.owner || !dipo_st.stream || ring_needs_sps() || ring_was_lost()) return 0;
+  return (dipo_st.owner == OWNER_CAR || (cam_state && dipo_st.owner == OWNER_LENT)) &&
+         dipo_st.screen && dipo_st.input &&
+         dipo_u32(DIPO_SCREEN) == dipo_st.screen &&
+         dipo_read(dipo_st.screen + 0x1C, &owner, 4) && owner == dipo_st.owner &&
+         dipo_u32(DIPO_INPUT) == dipo_st.input && dipo_u32(dipo_st.input + 0x38) == 1 &&
+         is_requested() && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
+}
+
+static int resume_after_pause(int *lent, u32 changed, u32 covered_at, u32 *since, u32 *decoded, u32 *decoded_at, u32 *given)
+{
   *decoded = decoder_frames;
   int resumed = decoder_frame_since(covered_at + 1);
   dipo_taken = dipo_release_pending = 1;
@@ -214,7 +220,8 @@ static int sync_touch_and_size(u32 now, u32 *looked)
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
-  int rival = 0, resume_checked = 0;
+  u32 resume_retry = 0;
+  int rival = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -287,7 +294,6 @@ static DWORD carplay_worker(void *unused)
       rival = 0;
       if (!refused) {
         ready = 0;
-        if (!carplay_busy && !ring_is_open() && !dipo_ipc_used()) dipo_close();
         dipo_release_owner();
         carplay_live = CARPLAY_LIVE_IDLE;
         carplay_link = CARPLAY_LINK_RIVAL;
@@ -355,7 +361,7 @@ static DWORD carplay_worker(void *unused)
       if (live_open && covered_at) ring_mark_covered(covered_at);
     }
     if (carplay_busy || away || (lent && layout_pending)) {
-      resume_checked = 0;
+      resume_retry = 0;
       if (live_open) lent = 1;
       dipo_taken = 0;
       changed = now;
@@ -369,7 +375,14 @@ static DWORD carplay_worker(void *unused)
       continue;
     }
     if (!is_requested()) continue;
-    if (carplay_live == CARPLAY_LIVE_PAUSED) carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
+    if (carplay_live == CARPLAY_LIVE_PAUSED) {
+      if (lent && rival_at_transition(now, &searched)) {
+        rival = 1;
+        wanted = 0;
+        continue;
+      }
+      carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
+    }
     if (polled) {
       int sz = dipo_apply_sizes(1, is_requested());
       if (sz == DIPO_SIZE_RETRY) {
@@ -415,21 +428,25 @@ static DWORD carplay_worker(void *unused)
       changed = now;
       carplay_live = CARPLAY_LIVE_ASKING;
     }
-    int resuming = lent && dipo_st.status == SAID_CARPLAY;
-    if (!resuming) resume_checked = 0;
+    int resuming = !dipo_taken && lent && dipo_st.status == SAID_CARPLAY;
+    int reclaim = resuming && (!resume_retry || (int)(now - resume_retry) >= 0) && can_reclaim_display();
+    int stream_ready = resuming && dipo_st.stream && !ring_needs_sps() && !ring_was_lost();
     int due = (dipo_st.status == SAID_MEDIA || dipo_st.status == SAID_OTHER)
                   ? (now - changed > 500)
                   : (dipo_st.status == SAID_CARPLAY && now - changed > 3000);
-    if (!dipo_taken && (due || (resuming && !resume_checked))) {
-      if (searched != now && dipo_rival_running()) {
-        rival = 1;
-        wanted = 0;
-        continue;
-      }
-      searched = now;
-      resume_checked = resuming;
+    if (!dipo_taken && (due || reclaim || (stream_ready && dipo_st.owner)) && rival_at_transition(now, &searched)) {
+      rival = 1;
+      wanted = 0;
+      continue;
     }
-    int resumed = try_resume_after_pause(&lent, changed, covered_at, &since, &decoded, &decoded_at, &given);
+    if (reclaim) {
+      if (can_reclaim_display() && dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) dipo_st.owner = OWNER_PHONE;
+      else resume_retry = now + 250;
+    }
+    int resumed = 0;
+    if (stream_ready && dipo_st.owner) {
+      resumed = resume_after_pause(&lent, changed, covered_at, &since, &decoded, &decoded_at, &given);
+    }
     if (!dipo_taken && due) {
       if (dipo_st.status == SAID_CARPLAY && dipo_st.stream) {
         lent = 0;

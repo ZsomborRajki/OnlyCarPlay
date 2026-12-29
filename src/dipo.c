@@ -257,8 +257,10 @@ int dipo_attach(void)
   if (dipo_is_alive()) {
     if (pid == dipo_pid) return CARPLAY_LINK_READY;
     dipo_close();
-    dipo_release_owner();
-    return CARPLAY_LINK_CLOSED;
+    if (ring_is_open() || dipo_ipc_used()) {
+      dipo_release_owner();
+      return CARPLAY_LINK_CLOSED;
+    }
   }
   dipo_pid = pid;
   HANDLE h = fn_open_proc(0, 0, dipo_pid);
