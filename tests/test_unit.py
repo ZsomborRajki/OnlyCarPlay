@@ -1138,7 +1138,7 @@ class Car:
             c.put(t + 0x100, finger)
         for at in range(c.get(t + 0x108), c.get(t + 0x10C), 20):
             f, when, down, x, y = struct.unpack_from("<5I", c.mem, at)
-            if f == finger and when >= since:
+            if f == finger and ((when - since) & 0xffff) < 0x8000:
                 c.record(down, x - ax, y - ay)
                 if not down:
                     c.put(t + 0x100, 0)
@@ -2864,18 +2864,36 @@ def touchorder():
         advance(600)
         delivered(7)
 
-    Car.touch(9, (319, 400), (319, 400))
-    advance(22)
-    press(3, point)
-    advance(3)
+    for age, delay in ((22, 3), (22, 5), (22, 8), (10, 3), (6, 3)):
+        Car.touch(9, (319, 400), (319, 400))
+        advance(age)
+        press(3, point)
+        advance(delay)
+        Car.touch(7, (300, 400), (300, 400))
+        advance(500)
+        delivered(7)
+
     Car.touch(7, (300, 400), (300, 400))
-    advance(500)
+    advance(22)
+    press(3, (310 << 16) | 344)
+    advance(16)
     delivered(7)
 
+    for other in ((550, 590), (319, 400)):
+        Car.touch(3, (300, 400), (300, 400))
+        advance(11)
+        Car.touch(4, other, other)
+        advance(11)
+        press(3, point)
+        advance(500)
+        delivered(3)
+
     Car.touch(3, (300, 400), (300, 400))
-    advance(11)
+    advance(10)
+    Car.touch(4, (319, 400), (319, 400))
+    advance(10)
     Car.touch(4, (550, 590), (550, 590))
-    advance(11)
+    advance(10)
     press(3, point)
     advance(500)
     delivered(3)
@@ -2936,6 +2954,13 @@ def touchorder():
     now += 65536 - (int(now) & 0xffff) - 2
     Car.touch(3, (300, 400), (300, 400))
     advance(3)
+    press(3, point)
+    advance(40)
+    delivered(3)
+
+    now += 65536 - (int(now) & 0xffff) - 5
+    Car.touch(3, (300, 400), (300, 400))
+    advance(15)
     press(3, point)
     advance(40)
     delivered(3)

@@ -4,7 +4,7 @@ typedef struct {
   u32 finger, time, down, x, y;
 } touch_sample;
 
-enum { PRESS_LEAD_MS = 32, PRESS_WAIT_MS = 400, PRESS_RETRY_MS = 4, PRESS_RADIUS = 24 };
+enum { PRESS_LEAD_MS = 32, PRESS_WAIT_MS = 400, PRESS_RETRY_MS = 4, PRESS_GRACE_MS = 12, PRESS_RADIUS = 24 };
 
 typedef struct {
   u32 at, point, picture;
@@ -71,42 +71,49 @@ static int abs_diff(u32 a, u32 b)
   return d < 0 ? -d : d;
 }
 
-static int matches_press(u32 seq, const touch_sample *sample, u32 picture)
+static int press_distance(u32 point, const touch_sample *sample)
 {
-  const touch_press *press = &presses[seq & 1];
-  u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
-  u32 point = __atomic_load_n(&press->point, __ATOMIC_RELAXED);
-  if (__atomic_load_n(&press->picture, __ATOMIC_RELAXED) != picture) return 0;
-  int delta = (int)(sample->time - at);
-  if (delta < -PRESS_LEAD_MS || delta > PRESS_WAIT_MS) return 0;
-  if (point == 1) return 1;
+  if (point == 1) return 0;
   u32 x = (point >> 16) - 1, y = point & 0xffff;
-  return x < (u32)carplay_w && y < (u32)carplay_h &&
-         abs_diff(sample->x, carplay_x + x) <= PRESS_RADIUS &&
-         abs_diff(sample->y, carplay_y + y) <= PRESS_RADIUS;
+  if (x >= (u32)carplay_w || y >= (u32)carplay_h) return -1;
+  int dx = abs_diff(sample->x, carplay_x + x), dy = abs_diff(sample->y, carplay_y + y);
+  if (dx > PRESS_RADIUS || dy > PRESS_RADIUS) return -1;
+  return dx * dx + dy * dy;
 }
 
 static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u32 picture, u32 seq, int pressed)
 {
-  for (int end = n; end > 0;) {
-    int from = end - 1;
+  const touch_press *press = &presses[seq & 1];
+  u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
+  u32 point = __atomic_load_n(&press->point, __ATOMIC_RELAXED);
+  if (pressed && __atomic_load_n(&press->picture, __ATOMIC_RELAXED) != picture) return -1;
+  int best = -1, distance = 0, grace = 0;
+  for (int end = n, from; end > 0; end = from) {
+    from = end - 1;
     u32 finger = hist[from].finger;
     while (from && hist[from - 1].finger == finger && hist[from - 1].down) from--;
     const touch_sample *first = &hist[from], *last = &hist[end - 1];
     if ((before && (int)(first->time - before) <= 0) || (int)(first->time - picture) < 0 ||
         (int)(now - first->time) > 1500) break;
     if (!pressed) return first->down ? from : -1;
-    if (first->down && (end == n || !last->down) && matches_press(seq, first, picture)) {
-      for (int i = end; i < n; i++) {
-        if (hist[i].finger == finger) return -1;
-      }
-      u32 at = __atomic_load_n(&presses[seq & 1].at, __ATOMIC_RELAXED);
-      if (!last->down && (int)(last->time - at) < 0 && (int)(now - at) < PRESS_RETRY_MS) return -1;
-      return from;
+    int delta = (int)(first->time - at);
+    if (delta < -PRESS_LEAD_MS) break;
+    if (delta > PRESS_WAIT_MS || !first->down) continue;
+    int d = press_distance(point, first);
+    if (d < 0 || (best >= 0 && d >= distance)) continue;
+    int i = end;
+    for (; i < n; i++) {
+      if (hist[i].finger != finger) continue;
+      if (!last->down || hist[i].down) break;
+      last = &hist[i];
     }
-    end = from;
+    if (i < n || (last->down && delta < 0 && end < n)) continue;
+    best = from;
+    distance = d;
+    if (delta >= 0 || (!d && point != 1 && last->down)) return best;
+    grace = (d || point == 1) ? PRESS_GRACE_MS : PRESS_RETRY_MS;
   }
-  return -1;
+  return (int)(now - at) < grace ? -1 : best;
 }
 
 static int can_dispatch(u32 input, u32 thread, u32 session)
