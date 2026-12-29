@@ -197,12 +197,15 @@ static int sps_dimensions_ok(const h264_sps *s)
   return s->width == FULL_W && (s->height == FULL_H || s->height == STOCK_H);
 }
 
-static void apply_sps(const h264_sps *s)
+static int apply_sps(const h264_sps *s)
 {
   if (s->width != active_sps.width || s->height != active_sps.height || !carplay_w) {
-    active_sps = *s;
     if (carplay_live == CARPLAY_LIVE_ACTIVE) carplay_live = CARPLAY_LIVE_ASKING;
-    decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height);
+    if (!decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height)) {
+      need_sps = 1;
+      return 0;
+    }
+    active_sps = *s;
     carplay_x = FULL_X + (FULL_W - s->width) / 2;
     carplay_y = FULL_Y + (FULL_H - s->height) / 2;
     carplay_h = s->height;
@@ -210,6 +213,7 @@ static void apply_sps(const h264_sps *s)
     carplay_w = s->width;
   }
   need_sps = 0;
+  return 1;
 }
 
 typedef struct {
@@ -445,9 +449,9 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   if (!kf.valid || !kf.has_idr) return 0;
   if (kf.sps) {
     if (!h264_parse_sps(&key_sps, kf.sps, kf.sps_len) || !sps_dimensions_ok(&key_sps)) return 0;
-    apply_sps(&key_sps);
+    if (!apply_sps(&key_sps)) return 0;
   } else if (have_cfg_sps) {
-    apply_sps(&cfg_sps);
+    if (!apply_sps(&cfg_sps)) return 0;
   } else if (need_sps) {
     return 0;
   }
@@ -480,7 +484,7 @@ static void dispatch_frame(u32 len, u32 now)
       need_sps = ring_lost = 1;
       return;
     }
-    apply_sps(&s);
+    if (!apply_sps(&s)) return;
   }
   if (f.has_pps) active_has_pps = 1;
   if (need_sps) return;
