@@ -43,7 +43,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit",
+    "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
@@ -461,7 +461,13 @@ def on_call(_uc, at, _size, _):
         elif code == 0x80000008:
             assert u32(arg(2)) == 2
             r1, v1, r2, v2 = u32(arg(2) + 4), u32(arg(2) + 8), u32(arg(2) + 16), u32(arg(2) + 20)
+            if STORY == "clusterblx" and not Cluster.writes:
+                assert now_is("live", "pictureHeight") == (2, 480)
+                assert bytes(uc.mem_read(arg(2), arg(3))) == Cluster.request
+                buf = Cluster.buffers[v1]
+                Cluster.retired = not any(uc.mem_read(buf, sizes[buf]))
             if Cluster.pause_flip and v1 in Cluster.buffers:
+                Cluster.pending = arg(2), bytes(uc.mem_read(arg(2), arg(3))), v1
                 Cluster.paused = True
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             if Cluster.restore_failures and (v1, v2) == Cluster.CARS:
@@ -1244,7 +1250,7 @@ def decode(d_):
         if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and d in Car.sent:
             uc.mem_write(u32(out + 8) + 4, struct.pack("<I", Car.sent.index(d)))
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
-        if STORY in ("clusterfresh", "clusterstatic", "clusterresize"):
+        if STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx"):
             pixels = p[14] * p[15]
             uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
             if STORY == "clusterstatic":
@@ -2945,6 +2951,41 @@ def clusterfresh():
 clusterstatic = clusterresize = clusterfresh
 
 
+def clusterblx():
+    def before_call(_uc, at, size, reg):
+        if Cluster.paused or arg(1) != 0x80000008 or uc.reg_read(reg) & ~1 != by_name.get("DeviceIoControl"):
+            return
+        phys = u32(arg(2) + 8)
+        if phys not in Cluster.buffers:
+            return
+        assert props["pictureHeight"] == 856 and u32(Cluster.buffers[phys])
+        Cluster.request = bytes(uc.mem_read(arg(2), arg(3)))
+        Cluster.paused = True
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        pause("Retry", NEVER, on=lambda: now_is("live", "pictureHeight") == (2, 480))
+
+    image = uc.mem_read(base, struct.unpack_from("<I", exe, opt + 56)[0])
+    for i, (op,) in enumerate(struct.iter_unpack("<H", image)):
+        if op & 0xFF87 == 0x4780:
+            reg = (op >> 3) & 15
+            if reg <= 12:
+                at = base + 2 * i
+                uc.hook_add(UC_HOOK_CODE, before_call, UC_ARM_REG_R0 + reg, begin=at, end=at)
+    Cluster.kind = 0
+    connected()
+    live()
+    check("discovery starts before the first write", until(lambda: cluster_kind_reads, 1000))
+    advance(250)
+    Cluster.kind = 2
+    check("the center resizes during preemption at the write instruction",
+          until(lambda: Cluster.writes, 1000) and Cluster.paused and Decoder.freed == 1, props)
+    check("the late call cannot display the retired frame", Cluster.retired)
+    check("the obsolete plane is immediately restored", Cluster.writes[1:] == [Cluster.CARS], Cluster.writes)
+    check("the mirror resumes on the current generation",
+          until(lambda: len(Cluster.writes) > 2 and Cluster.writes[-1][0] in Cluster.buffers, 1000))
+
+
 def clustercommit():
     Cluster.kind = 0
     connected()
@@ -2985,6 +3026,11 @@ def clustercommit():
             check("the center display resizes independently of a stalled write",
                   now_is("requested", "live", "pictureHeight") == (1, 2, 480)
                   and Decoder.freed == 1 and not Cluster.writes, props)
+    if STORY != "clustercommit":
+        addr, request, phys = Cluster.pending
+        buf = Cluster.buffers[phys]
+        check("the stalled request stays intact while its private surface is cleared",
+              bytes(uc.mem_read(addr, len(request))) == request and not any(uc.mem_read(buf, sizes[buf])))
     if STORY == "clustercommitstuck":
         host_quit()
         check("shutdown reports the stuck driver and releases both decoder generations",

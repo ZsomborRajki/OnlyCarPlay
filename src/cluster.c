@@ -485,7 +485,7 @@ static int submit_frame(int generation, int w, int h)
     car_phys[1] = b;
   }
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
-  if (!decoder_begin_mirror_flip(generation)) {
+  if (!mirror_visible(w, h) || !decoder_begin_mirror_flip(generation, buf_virt[buf_idx], DISP_BYTES)) {
     close_cluster();
     return 0;
   }
