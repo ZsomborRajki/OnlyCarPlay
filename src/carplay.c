@@ -531,5 +531,5 @@ int carplay_shutdown(void)
     ring_wake();
     for (u32 t = GetTickCount(); ending != 2 && GetTickCount() - t < 24000; ) Sleep(20);
   }
-  return ending == 2 && carplay_live != CARPLAY_LIVE_RESTORE_FAILED && decoder_stopped() == 1;
+  return ending == 2 && !dipo_start_unanswered() && carplay_live != CARPLAY_LIVE_RESTORE_FAILED && decoder_stopped() == 1;
 }

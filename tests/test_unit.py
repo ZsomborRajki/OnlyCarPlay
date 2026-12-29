@@ -21,6 +21,7 @@ STORIES = [
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
+    "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingdeadline", "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
     "guardretry", "cameratouch",
@@ -2113,6 +2114,49 @@ def cancelrace():
     live()
 
 
+def pendingoverlap():
+    Car.grant_delay = 12900
+    connected()
+    check("the first request is pending", until(lambda: len(Car.asked_phone) == 1, 2000))
+    Car.grant_delay = 1000
+    check("a second start was acknowledged before the first grant",
+          until(lambda: len(Car.asked_phone) == 2, 14500) and not Car.stream)
+    press(2, 0)
+    advance(700)
+    check("one grant cannot resolve two requests", Car.stream and Car.says == [3, 6, 3], Car.says)
+    advance(1500)
+    check("both callbacks preceded the stop and recovery remains uncertain",
+          not Car.stream and not Car.asked_menu and Car.says == [3, 6, 3, 6] and Car.get(Car.SCREEN + 0x1C) == 0
+          and now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
+
+
+def pendingexhausted():
+    Car.phone_sends = False
+    connected()
+    check("two attempts went unanswered", until(lambda: len(Car.asked_phone) == 2, 20000))
+    Car.grant_delay = 13500
+    check("the last attempt is pending", until(lambda: len(Car.asked_phone) == 3, 14000))
+    Car.phone_sends = True
+    check("the page reports no picture after three attempts",
+          until(lambda: props["live"] == -3, 13300) and Car.says == [3, 6] * 3 and not Car.stream)
+    host_quit()
+    advance(1600)
+    check("exit cannot report success with an unresolved grant", exit_state.get("rc") == 1, exit_state)
+
+
+def steadyprevious():
+    connected()
+    Car.put(0xC2ADC, 3)
+    check("our request began on status 3 and reached playback",
+          until(lambda: props["live"] == 2, 6000) and len(Car.asked_phone) == 1)
+    advance(300)
+    press(2, 0)
+    advance(350)
+    check("Cancel promptly stops our established stream and restores status 3",
+          Car.says == [3, 6] and not Car.stream and Car.get(Car.SCREEN + 0x1C) == 0
+          and Car.get(0xC2ADC) == 3 and now_is("live", "stopping") == (0, 0), (props, Car.says))
+
+
 def pendingdeadline():
     if STORY == "pendingdeadline":
         Car.grant_delay = 12500
@@ -2155,6 +2199,8 @@ def pendingdeadline():
     check("no stop was sent against another claim", Car.says == [3] and Car.stream, Car.says)
     if STORY == "pendingqueue":
         check("the session changed at queue acquisition", Car.get(0xD0390) == 3)
+        check("the abort leaves the menu status untouched",
+              Car.get(0xC2ADC) == 6 and not any(a == 0xC2ADC for a, _ in Car.written[before:]))
     else:
         check("no request or status writes after takeover",
               not any(a in (0xD03B9, 0xC2ADC) for a, _ in Car.written[before:]))

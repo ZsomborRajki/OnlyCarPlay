@@ -50,8 +50,9 @@ static u32 dipo_screens_addr;
 static u32 pending_echo_at;
 static struct {
   u32 screen, input, session;
-  int restored;
+  int restored, confirmed;
 } pending_start;
+static int unanswered_start;
 static HANDLE (*fn_open_proc)(DWORD, BOOL, DWORD);
 static BOOL (*fn_read_mem)(HANDLE, const void *, void *, DWORD, DWORD *);
 static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
@@ -272,7 +273,7 @@ static int connect_ipc(void)
   return 1;
 }
 
-int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
+static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged)
 {
   if (!ipc_q && !connect_ipc()) return 0;
   u32 started = GetTickCount();
@@ -287,6 +288,13 @@ int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
     }
     int ours = ipc_q->state == IPC_FREE && ipc_q->put == put;
     if (ours) {
+      if (staged && expected != SAID_CARPLAY) {
+        if (!dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) {
+          ReleaseMutex(ipc_mutex);
+          return 0;
+        }
+        *staged = 1;
+      }
       ipc_q->got = 0;
       ipc_q->data[0] = 0;
       ipc_q->data[1] = status;
@@ -303,6 +311,8 @@ int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
     st = ipc_q->state;
     if (st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
+      if (pending_start.screen && !pending_start.confirmed) unanswered_start = 1;
+      pending_start.confirmed = 0;
       pending_start.screen = dipo_st.screen;
       pending_start.input = dipo_st.input;
       pending_start.session = dipo_st.session;
@@ -315,6 +325,16 @@ int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
     return st == IPC_DONE;
   }
   return 0;
+}
+
+int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void))
+{
+  return notify_screen(status, expected, allow, 0);
+}
+
+int dipo_start_unanswered(void)
+{
+  return unanswered_start;
 }
 
 static u32 resolve_told_screen(u32 client_told)
@@ -364,6 +384,8 @@ int dipo_poll(int refused)
   __sync_synchronize();
   dipo_st.owner = dipo_st.screen ? dipo_u32(dipo_st.screen + 0x1C) : 0;
   dipo_st.stream = ((const u8 *)globals)[0x61];
+  if (dipo_st.session <= 1) unanswered_start = 0;
+  if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
   carplay_link = refused ? CARPLAY_LINK_CLOSED : (phone ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY);
   return 1;
@@ -372,7 +394,10 @@ int dipo_poll(int refused)
 void dipo_confirm_start(void)
 {
   if (dipo_release_pending && pending_start.screen && dipo_st.stream && dipo_st.screen == pending_start.screen &&
-      dipo_st.input == pending_start.input && dipo_st.session == pending_start.session) pending_start.screen = 0;
+      dipo_st.input == pending_start.input && dipo_st.session == pending_start.session) {
+    pending_start.confirmed = 1;
+    if (!unanswered_start && dipo_prev_status != SAID_CARPLAY) pending_start.screen = 0;
+  }
 }
 
 static int classify_geom(const u32 *v, int n)
@@ -574,7 +599,7 @@ static int await_phone_start(int *had_view, int *timed_out, u32 wait_ms)
       return 1;
     }
     if (status != dipo_prev_status || owner != OWNER_PHONE) *had_view = 0;
-    if (((const u8 *)globals)[0x61]) return 1;
+    if (!unanswered_start && ((const u8 *)globals)[0x61]) return 1;
     if (GetTickCount() - t >= wait_ms) {
       *timed_out = 1;
       return 1;
@@ -596,12 +621,12 @@ static int release_display(int had_view, int had_own)
   }
   if (!can_stop() || dipo_u32(DIPO_STATUS) != dipo_prev_status || !dipo_write(DIPO_ASK, &zero_byte, 1)) return 0;
   if (dipo_st.owner < OWNER_PHONE) return dipo_display_released();
-  if (!can_stop() || dipo_u32(DIPO_STATUS) != dipo_prev_status || !dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) return 0;
+  int staged = 0;
   u32 cur_st = 0;
-  if (!dipo_notify_screen(SAID_OTHER, SAID_CARPLAY, can_stop) || !dipo_wait_status(SAID_OTHER)) {
+  if (!notify_screen(SAID_OTHER, dipo_prev_status, can_stop, &staged) || !dipo_wait_status(SAID_OTHER)) {
     if (!same_start() || !dipo_read(DIPO_STATUS, &cur_st, 4)) return 0;
     if (cur_st == SAID_CARPLAY) {
-      dipo_write_u32(DIPO_STATUS, dipo_prev_status);
+      if (staged) dipo_write_u32(DIPO_STATUS, dipo_prev_status);
       return 0;
     }
     return dipo_status_available(cur_st) ? wait_display_released(1500) : dipo_display_released();
@@ -615,14 +640,18 @@ int dipo_release_display(enum dipo_release_mode mode)
 {
   int had_view = dipo_taken, had_own = dipo_own_status, timed_out = 0;
   if (!had_view && !dipo_release_pending) {
-    int unresolved = pending_start.screen != 0;
+    int unresolved = pending_start.screen != 0 || unanswered_start;
     pending_start.screen = 0;
     return !unresolved || mode == DIPO_EXHAUSTED;
   }
   dipo_taken = dipo_release_pending = dipo_own_status = 0;
-  int released = (!pending_start.screen || await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500)) &&
+  int released = (!pending_start.screen || (pending_start.confirmed && !unanswered_start) ||
+                  await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500)) &&
                  release_display(had_view, had_own);
-  if (released && timed_out && mode == DIPO_RETRY) return 1;
+  if (released && timed_out && mode == DIPO_RETRY) {
+    unanswered_start = 1;
+    return 1;
+  }
   pending_start.screen = 0;
-  return released && !timed_out;
+  return released && !timed_out && (!unanswered_start || mode == DIPO_RETRY);
 }
