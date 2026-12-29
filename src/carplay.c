@@ -695,6 +695,13 @@ void carplay_start(void)
 {
   dipo_init();
   ring_init();
+#if IPLAYVIEW_GRAPHICS_DIAG
+  if (!gl_view_can_play()) {
+    carplay_link = CARPLAY_LINK_CLOSED;
+    ending = 2;
+    return;
+  }
+#endif
   if (!touch_start(&ending, &live_since) || !sys_spawn_thread(carplay_worker, 0, 128 * 1024, 249)) {
     carplay_link = CARPLAY_LINK_CLOSED;
     ending = 2;

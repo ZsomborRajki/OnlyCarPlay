@@ -144,7 +144,13 @@ DIAG_STORIES = [
 
 STORIES.extend(DIAG_STORIES)
 
+MISSING_RENDERER = {
+    "direct_no_finish": "glFinish", "direct_no_destroy": "eglDestroyImageKHR",
+    "direct_no_fence": "eglCreateSyncKHR", "graphics_no_error": "glGetError",
+    "graphics_no_target": "glEGLImageTargetTexture2DOES", "graphics_no_proc": "eglGetProcAddress",
+}
 GRAPHICS_STORIES = [
+    "graphics_retry", "graphics_exhausted", "graphics_no_error", "graphics_no_target", "graphics_no_proc",
     "graphics", "graphics_partial", "graphics_busy", "graphics_error", "graphics_bounds", "graphics_no_context",
 ]
 STORIES.extend(GRAPHICS_STORIES)
@@ -165,6 +171,8 @@ diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
 excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
 if not graphics_enabled:
     excluded.update(GRAPHICS_STORIES)
+else:
+    GRAPHICS_STORIES.extend(s for s in MISSING_RENDERER if s not in GRAPHICS_STORIES)
 if not diag_enabled:
     excluded.update(DIAG_STORIES)
 
@@ -396,6 +404,7 @@ MAY_WRITE = re.compile(
 
 
 class Graphics:
+    attempts = 0
     writes = []
     calls = Counter()
     vao = 42
@@ -988,7 +997,12 @@ def on_call(_uc, at, _size, _):
         worker = None
         if "DIPOQUEUEMEM" in files.values():
             worker = {256 * 1024: "decoder", 128 * 1024: "pictures"}.get(arg(1))
-        if STORY == "noguard" and "DIPOQUEUEMEM" in files.values():
+        writer = Direct.in_render and arg(1) == 64 * 1024
+        if writer:
+            Graphics.attempts += 1
+        if writer and (STORY == "graphics_exhausted" or STORY == "graphics_retry" and Graphics.attempts == 1):
+            pass
+        elif STORY == "noguard" and "DIPOQUEUEMEM" in files.values():
             pass
         elif guard_fails[0] and "DIPOQUEUEMEM" in files.values():
             guard_fails[0] -= 1
@@ -1015,7 +1029,7 @@ def on_call(_uc, at, _size, _):
             r = 0
         elif not Direct.enabled and symbol == "glEGLImageTargetTexture2DOES":
             r = 0
-        elif STORY == "direct_no_finish" and symbol == "glFinish":
+        elif symbol == MISSING_RENDERER.get(STORY):
             r = 0
         elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
@@ -2366,7 +2380,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600):
     before()
     gui = Thread(base + entry, (1, 0, cmd), "first thread")
     result = run(gui)
-    if STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl", "direct_no_fence", "direct_no_finish", "direct_no_destroy"):
+    if STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl") or not graphics_enabled and STORY in MISSING_RENDERER:
         check("startup fails closed without display integration", result == "ended" and not Car.written and not Car.says and "OpenProcess" not in names)
         return
     check(EXE + " starts", result == "exec")
@@ -2416,14 +2430,35 @@ def graphics():
         Direct.gl_error = 0x502
     frame_trace.bindings[frame_trace.unit] = 77
     start()
+    if STORY in ("graphics_retry", "graphics_exhausted"):
+        for _ in range(5):
+            emit("afterRendering()")
+        advance(300)
+        if STORY == "graphics_exhausted":
+            check("bounded writer attempts", Graphics.attempts == 3 and not Graphics.writes and Graphics.calls["eglGetCurrentContext"] == 1)
+            return
+        check("one retry after thread creation failure", Graphics.attempts == 2)
     raw = Path(real(path)).read_bytes()
+    check("report ends with completion marker", raw.endswith(b"report_complete=1\n"))
     check("bounded report before phone connection", len(raw) <= 32768 and raw.startswith(b"iPlayView=1.2.1-graphics\n")
           and not Car.written and not Car.says and not Direct.reads and not Direct.finishes)
     report = dict(line.split("=", 1) for line in raw.decode("ascii").splitlines())
     calls = Graphics.calls
     check("Qt state and resources preserved", Graphics.vao == 42 and frame_trace.bindings[0x84C1] == 77
           and frame_trace.unit == 0x84C1 and not Direct.syncs and not Direct.images and not Direct.cur_prog)
-    if STORY == "graphics_no_context":
+    if STORY in MISSING_RENDERER:
+        check("missing renderer functions preserve inventory", report[MISSING_RENDERER[STORY]] == "missing"
+              and report["GL_EXTENSIONS"] == Graphics.gl and report["EGL_EXTENSIONS"] == Graphics.egl
+              and report["playback"].startswith("disabled") and report["fence.poll_zero_timeout"] == "skipped"
+              and not any(calls[n] for n in ("glGetError", "glGenQueriesEXT", "glCreateShader", "eglCreateSyncKHR")))
+        place(4)
+        Car.connect()
+        press(2, 1)
+        advance(1200)
+        check("playback disabled", now_is("car", "requested") == (-1, 0) and not Car.written and not Car.says and not Direct.images, props)
+    elif STORY == "graphics_retry":
+        check("probes only run once", calls["eglCreateSyncKHR"] == calls["glGenQueriesEXT"] == 1)
+    elif STORY == "graphics_no_context":
         check("no GL calls without a current context", "no current" in report["context"] and not calls["glGetString"])
     elif STORY == "graphics_bounds":
         check("oversized extension strings marked", all(report[k].endswith(" [truncated]") for k in ("GL_EXTENSIONS", "EGL_EXTENSIONS"))
@@ -2468,6 +2503,7 @@ def graphics():
     check("single capture across redraws and context rebuild", Graphics.writes == expected and calls["eglGetCurrentContext"] == 1)
 
 
+graphics_retry = graphics_exhausted = graphics_no_error = graphics_no_target = graphics_no_proc = graphics
 graphics_partial = graphics_busy = graphics_error = graphics_bounds = graphics_no_context = graphics
 
 
@@ -7344,7 +7380,8 @@ def reorder_unsupported():
           (Decoder.reorder, Decoder.reorder_sets, Decoder.freed, drawn["n"]))
 
 
-direct_no_finish = direct_no_egl = direct_no_destroy = direct_no_fence = start
+direct_no_egl = start
+direct_no_finish = direct_no_destroy = direct_no_fence = graphics if graphics_enabled else start
 
 
 def direct_no_display():

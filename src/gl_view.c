@@ -167,11 +167,11 @@ static int load_egl(void)
   if (!dll) return 0;
   egl_api.get_display = sys_sym(dll, "eglGetCurrentDisplay");
   void *(*get_proc)(const char *) = sys_sym(dll, "eglGetProcAddress");
-  if (!egl_api.get_display || !get_proc) return 0;
 #if IPLAYVIEW_GRAPHICS_DIAG
   graphics_egl = dll;
   graphics_proc = get_proc;
 #endif
+  if (!egl_api.get_display || !get_proc) return 0;
   egl_api.create_image = get_proc("eglCreateImageKHR");
   egl_api.destroy_image = get_proc("eglDestroyImageKHR");
   egl_api.create_sync = get_proc("eglCreateSyncKHR");
@@ -187,12 +187,19 @@ int gl_view_init(void)
   sys_lock_init(&draw_lock);
   HANDLE dll = sys_load_dll("libGLESv2.dll");
   if (!dll) return 0;
-#define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) return 0;
-  GL_FUNCS(LOAD_GL)
-#undef LOAD_GL
-  if (!load_egl()) return 0;
 #if IPLAYVIEW_GRAPHICS_DIAG
   graphics_gl = dll;
+  int complete = 1;
+#define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) complete = 0;
+#else
+#define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) return 0;
+#endif
+  GL_FUNCS(LOAD_GL)
+#undef LOAD_GL
+#if IPLAYVIEW_GRAPHICS_DIAG
+  if (!load_egl() || !complete) return graphics_egl != 0;
+#else
+  if (!load_egl()) return 0;
 #endif
   ev_direct_released = CreateEventW(0, 1, 0, 0);
   gl_inited = 1;
@@ -677,6 +684,7 @@ static void draw_locked(void)
   decoder_image image;
 #if IPLAYVIEW_GRAPHICS_DIAG
   graphics_capture();
+  if (!gl_inited) return;
 #endif
   if (service_direct_release_locked()) return;
   poll_direct_fences_locked();
@@ -845,9 +853,18 @@ release:
 #endif
 }
 
+#if IPLAYVIEW_GRAPHICS_DIAG
+int gl_view_can_play(void)
+{
+  return gl_inited;
+}
+#endif
+
 void gl_view_draw(void)
 {
+#if !IPLAYVIEW_GRAPHICS_DIAG
   if (!gl_inited) return;
+#endif
   sys_lock_enter(&draw_lock);
   if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE)) draw_locked();
   sys_lock_leave(&draw_lock);

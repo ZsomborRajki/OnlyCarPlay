@@ -60,7 +60,7 @@ static int advertised(const char *list, const char *token)
 static void *resolve_graphics(HANDLE dll, const char *name)
 {
   void *proc = sys_sym(dll, name);
-  if (!proc) proc = graphics_proc(name);
+  if (!proc && graphics_proc) proc = graphics_proc(name);
   line(name, proc ? "resolved" : "missing");
   return proc;
 }
@@ -185,7 +185,7 @@ static void probe_sync(int run, void *display, const char *ext)
   line("eglClientWaitSyncKHR", egl_api.client_wait_sync ? "resolved" : "missing");
   line("eglDestroySyncKHR", egl_api.destroy_sync ? "resolved" : "missing");
   const char *poll = "skipped", *queued = "skipped";
-  if (run && fence && gl_ready >= 0) {
+  if (run && fence && gl_ready >= 0 && egl_api.create_sync && egl_api.client_wait_sync && egl_api.destroy_sync) {
     void *sync = egl_api.create_sync(display, EGL_SYNC_FENCE_KHR, 0);
     poll = "create failed";
     if (sync) {
@@ -205,8 +205,16 @@ static void collect_graphics(void)
   void *(*context)(void) = sys_sym(graphics_egl, "eglGetCurrentContext");
   const char *(*query)(void *, int) = sys_sym(graphics_egl, "eglQueryString");
   const char *(*get)(unsigned) = sys_sym(graphics_gl, "glGetString");
-  void *display = egl_api.get_display();
+  void *display = egl_api.get_display ? egl_api.get_display() : 0;
   line("iPlayView", APP_VERSION);
+  if (!gl_inited) {
+    line("playback", "disabled (missing renderer functions)");
+#define MISSING_GL(ret, name, args) if (!gl##name) line("gl" #name, "missing");
+    GL_FUNCS(MISSING_GL)
+#undef MISSING_GL
+    if (!graphics_proc) line("eglGetProcAddress", "missing");
+    if (!egl_api.get_display) line("eglGetCurrentDisplay", "missing");
+  }
   if (!display || !context || !context()) {
     line("context", "no current EGL display/context or missing eglGetCurrentContext");
     return;
@@ -228,13 +236,14 @@ static void collect_graphics(void)
   advertised(gl, "GL_OES_EGL_image");
   line("eglCreateImageKHR", egl_api.create_image ? "resolved" : "missing");
   line("eglDestroyImageKHR", egl_api.destroy_image ? "resolved" : "missing");
-  line("glEGLImageTargetTexture2DOES", glEGLImageTargetTexture2DOES ? "resolved" : "missing");
+  if (glEGLImageTargetTexture2DOES) line("glEGLImageTargetTexture2DOES", "resolved");
   line("external_image.NV12_import_and_sampling", "untested");
   advertised(gl, "GL_EXT_discard_framebuffer");
   resolve_graphics(graphics_gl, "glDiscardFramebufferEXT");
   line("discard_framebuffer", "untested");
-  int run = !drain_errors();
-  if (!run) line("probes", "skipped (prior GL error)");
+  int run = gl_inited && !drain_errors();
+  if (!gl_inited) line("probes", "skipped (missing renderer functions)");
+  else if (!run) line("probes", "skipped (prior GL error)");
   line("vao.bind_restore", probe_vao(run, gl));
   line("timer.elapsed_begin_end_poll", probe_timer(run, gl));
   line("external_image.shader_compile_link", probe_external_shader(run, gl));
@@ -275,7 +284,12 @@ static DWORD write_graphics(void *unused)
 
 static void graphics_capture(void)
 {
-  if (graphics_length) return;
-  collect_graphics();
-  sys_spawn_thread(write_graphics, 0, 64 * 1024, 253);
+  static int attempts_left = 3;
+  if (!attempts_left) return;
+  if (!graphics_length) {
+    collect_graphics();
+    line("report_complete", "1");
+  }
+  attempts_left--;
+  if (sys_spawn_thread(write_graphics, 0, 64 * 1024, 253)) attempts_left = 0;
 }
