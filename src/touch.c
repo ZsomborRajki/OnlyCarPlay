@@ -4,7 +4,8 @@ typedef struct {
   u32 finger, time, down, x, y;
 } touch_sample;
 
-enum { PRESS_LEAD_MS = 32, PRESS_WAIT_MS = 400, PRESS_RETRY_MS = 4, PRESS_GRACE_MS = 12, PRESS_RADIUS = 24 };
+enum { PRESS_LEAD_MS = 32, PRESS_WAIT_MS = 400, PRESS_RETRY_MS = 4, PRESS_GRACE_MS = 12,
+       PRESS_JITTER = 2, PRESS_RADIUS = 24 };
 
 typedef struct {
   u32 at, point, picture;
@@ -71,13 +72,15 @@ static int abs_diff(u32 a, u32 b)
   return d < 0 ? -d : d;
 }
 
-static int press_distance(u32 point, const touch_sample *sample)
+static int press_distance(u32 point, const touch_sample *sample, int *exact)
 {
   if (point == 1) return 0;
   u32 x = (point >> 16) - 1, y = point & 0xffff;
   if (x >= (u32)carplay_w || y >= (u32)carplay_h) return -1;
   int dx = abs_diff(sample->x, carplay_x + x), dy = abs_diff(sample->y, carplay_y + y);
   if (dx > PRESS_RADIUS || dy > PRESS_RADIUS) return -1;
+  *exact = dx == 0 && dy == 0;
+  if (dx <= PRESS_JITTER && dy <= PRESS_JITTER) return 0;
   return dx * dx + dy * dy;
 }
 
@@ -87,7 +90,7 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
   u32 at = __atomic_load_n(&press->at, __ATOMIC_RELAXED);
   u32 point = __atomic_load_n(&press->point, __ATOMIC_RELAXED);
   if (pressed && __atomic_load_n(&press->picture, __ATOMIC_RELAXED) != picture) return -1;
-  int best = -1, distance = 0, grace = 0;
+  int best = -1, distance = 0;
   for (int end = n, from; end > 0; end = from) {
     from = end - 1;
     u32 finger = hist[from].finger;
@@ -105,7 +108,8 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
     int delta = (int)(first->time - at);
     if (delta < -PRESS_LEAD_MS) break;
     if (delta > PRESS_WAIT_MS || !first->down) continue;
-    int d = press_distance(point, first);
+    int exact = 0;
+    int d = press_distance(point, first, &exact);
     if (d < 0 || (best >= 0 && d >= distance)) continue;
     int i = end;
     for (; i < n; i++) {
@@ -116,10 +120,9 @@ static int find_gesture(const touch_sample *hist, int n, u32 now, u32 before, u3
     if (i < n || (last->down && delta < 0 && end < n)) continue;
     best = from;
     distance = d;
-    if (delta >= 0 || (!d && point != 1 && last->down)) return best;
-    grace = (d || point == 1) ? PRESS_GRACE_MS : PRESS_RETRY_MS;
+    if (point != 1 && d == 0 && (delta >= 0 || (exact && last->down))) return best;
   }
-  return (int)(now - at) < grace ? -1 : best;
+  return (int)(now - at) < PRESS_GRACE_MS ? -1 : best;
 }
 
 static int can_dispatch(u32 input, u32 thread, u32 session)
