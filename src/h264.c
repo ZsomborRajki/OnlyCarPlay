@@ -55,7 +55,10 @@ static void parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, 
   for (;;) {
     int code = at + 3 <= len && !buf[at] && !buf[at + 1] && buf[at + 2] == 1;
     if (code || at >= len) {
-      if (!code && !complete) break;
+      if (!code && !complete) {
+        if (open && from < len && (buf[from] & 0x80)) bad = 1;
+        break;
+      }
       if (open && !collect_nal(out, buf, from, at < len ? at : len)) bad = 1;
       if (!code) break;
       if (config_only && at + 3 < len) {
@@ -82,34 +85,36 @@ void h264_read_config(h264_frame *out, const u8 *buf, u32 len)
   parse_annexb(out, buf, len, 1, 1);
 }
 
-enum avcc_layout { AVCC_INVALID, AVCC_PARTIAL, AVCC_EXACT };
-
-static enum avcc_layout probe_avcc(h264_frame *f, const u8 *buf, u32 available, u32 len)
+int h264_probe_sps(h264_sps *out, u32 from, u32 len, h264_copy_fn copy)
 {
-  u32 at = 0;
-  f->valid = 1;
+  enum { MAX_EXTRA_HEADERS = 8 };
+  u8 buf[256], header[5];
+  u32 available = len < sizeof buf ? len : sizeof buf;
+  copy(buf, from, 0, available);
+  h264_frame f = {0};
+  u32 at = 0, extra = 0;
+  int bad = 0;
   while (len - at > 4) {
-    if (at + 4 > available) return AVCC_PARTIAL;
-    u32 n = read_be32(buf + at);
+    const u8 *p;
+    if (at + 5 <= available) {
+      p = buf + at;
+    } else {
+      if (extra++ == MAX_EXTRA_HEADERS)
+        return !bad && f.sps == buf + 4 && h264_parse_sps(out, f.sps, f.sps_len);
+      copy(header, from, at, sizeof header);
+      p = header;
+    }
+    u32 n = read_be32(p);
+    if (!n || n > len - at - 4) break;
     at += 4;
-    if (!n || n > len - at) return AVCC_INVALID;
-    if (n <= available - at) {
-      if (!collect_nal(f, buf, at, at + n)) f->valid = 0;
-    } else if (at < available && (buf[at] & 0x80)) {
-      f->valid = 0;
+    if (at + n <= available) {
+      if (!collect_nal(&f, buf, at, at + n)) bad = 1;
+    } else if ((p[4] & 0x80) || (n == 1 && !p[4])) {
+      bad = 1;
     }
     at += n;
   }
-  return at == len ? AVCC_EXACT : AVCC_INVALID;
-}
-
-int h264_probe_sps(h264_sps *out, const u8 *buf, u32 available, u32 len)
-{
-  h264_frame f = {0};
-  if (available > len) return 0;
-  enum avcc_layout layout = probe_avcc(&f, buf, available, len);
-  if (layout != AVCC_INVALID && f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len)) return 1;
-  if (layout == AVCC_EXACT) return 0;
+  if (at == len) return !bad && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
   parse_annexb(&f, buf, available, available == len, 0);
   return f.valid && f.sps && h264_parse_sps(out, f.sps, f.sps_len);
 }
@@ -157,22 +162,81 @@ static int rb_se(bit_reader *r)
   return (v & 1u) ? (int)((v + 1u) / 2u) : -(int)(v / 2u);
 }
 
-int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
+static void rb_init(bit_reader *r, const u8 *nal, u32 len)
 {
-  bit_reader r;
-  u32 zeros = 0, out_n = 0, chroma = 1;
-  memset(out, 0, sizeof *out);
-  memset(&r, 0, sizeof r);
-  if (len < 5 || (nal[0] & 31) != 7) return 0;
-  for (u32 i = 1; i < len && out_n < sizeof r.data; i++) {
+  u32 zeros = 0, out_n = 0;
+  r->pos = r->over = 0;
+  for (u32 i = 1; i < len && out_n < sizeof r->data; i++) {
     if (zeros >= 2 && nal[i] == 3) {
       zeros = 0;
       continue;
     }
     zeros = nal[i] ? 0 : zeros + 1;
-    r.data[out_n++] = nal[i];
+    r->data[out_n++] = nal[i];
   }
-  r.bits = out_n * 8u;
+  r->bits = out_n * 8u;
+}
+
+typedef struct { u32 sps, pps; int idr; } recovery_ids;
+
+static int check_recovery_ids(recovery_ids *ids, const u8 *buf, u32 len)
+{
+  for (u32 at = 0; at < len; ) {
+    if (len - at >= 4 && !buf[at] && !buf[at + 1] && !buf[at + 2]) at++;
+    if (len - at < 4 || buf[at] || buf[at + 1] || buf[at + 2] != 1) return 0;
+    u32 start = at + 3;
+    at = start;
+    while (at + 3 <= len && (buf[at] || buf[at + 1] || buf[at + 2] != 1)) at++;
+    if (at + 3 > len) at = len;
+    u32 end = at;
+    while (end > start && !buf[end - 1]) end--;
+    if (end == start || (buf[start] & 0x80)) return 0;
+    int type = buf[start] & 31;
+    if (type >= 1 && type <= 4) return 0;
+    if (type != 7 && type != 8 && type != 5) continue;
+    bit_reader r;
+    rb_init(&r, buf + start, end - start);
+    if (type == 7) {
+      if (ids->sps != 32) return 0;
+      rb_bits(&r, 24);
+      ids->sps = rb_ue(&r);
+      if (ids->sps >= 32) return 0;
+    } else if (type == 8) {
+      if (ids->pps != 256 || ids->sps == 32) return 0;
+      ids->pps = rb_ue(&r);
+      if (ids->pps >= 256 || rb_ue(&r) != ids->sps) return 0;
+    } else {
+      rb_ue(&r);
+      u32 slice = rb_ue(&r);
+      if ((slice != 2 && slice != 7) || ids->pps == 256 || rb_ue(&r) != ids->pps) return 0;
+      ids->idr = 1;
+    }
+    if (r.over) return 0;
+  }
+  return 1;
+}
+
+int h264_can_restart(const u8 *cfg, u32 cfg_len, const u8 *frame, u32 len)
+{
+  recovery_ids ids = {32, 256, 0};
+  u32 at = 0;
+  if (cfg_len) {
+    h264_frame headers;
+    h264_read_config(&headers, frame, len);
+    at = headers.config_at;
+  }
+  return check_recovery_ids(&ids, frame, at) && !ids.idr &&
+         check_recovery_ids(&ids, cfg, cfg_len) && !ids.idr &&
+         check_recovery_ids(&ids, frame + at, len - at) && ids.idr;
+}
+
+int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
+{
+  bit_reader r;
+  u32 chroma = 1;
+  memset(out, 0, sizeof *out);
+  if (len < 5 || (nal[0] & 31) != 7) return 0;
+  rb_init(&r, nal, len);
   int profile = (int)rb_bits(&r, 8);
   rb_bits(&r, 16);
   rb_ue(&r);

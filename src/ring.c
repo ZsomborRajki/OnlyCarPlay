@@ -27,6 +27,15 @@ static int stream_begun, need_sps, ring_lost, active_has_pps;
 static u32 frames_in;
 static h264_sps active_sps;
 
+static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
+{
+  u32 at = (from + offset) % RING_SIZE;
+  u32 part = RING_SIZE - at;
+  if (len < part) part = len;
+  if (part) sys_copy(dst, (const void *)(ring_mem->data + at), part);
+  if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
+}
+
 static int first_is_full_height(void)
 {
   u32 got = ring_mem->got, used = ring_mem->used;
@@ -34,15 +43,8 @@ static int first_is_full_height(void)
   if (*(volatile u32 *)(ring_mem->data + got % RING_SIZE) != 8) return 0;
   u32 len = *(volatile u32 *)(ring_mem->data + (got + 12) % RING_SIZE);
   if (!len || len > used - 16) return 0;
-  u8 hdr[256];
-  u32 at = (got + 16) % RING_SIZE;
-  u32 n = len < sizeof hdr ? len : sizeof hdr;
-  u32 part = RING_SIZE - at;
-  if (part > n) part = n;
-  sys_copy(hdr, (const void *)(ring_mem->data + at), part);
-  if (part < n) sys_copy(hdr + part, (const void *)ring_mem->data, n - part);
   h264_sps s;
-  return h264_probe_sps(&s, hdr, n, len) && s.width == FULL_W && s.height == FULL_H;
+  return h264_probe_sps(&s, got + 16, len, ring_copy_out) && s.width == FULL_W && s.height == FULL_H;
 }
 
 static DWORD guard_thread(void *unused)
@@ -209,15 +211,6 @@ static void apply_sps(const h264_sps *s)
     carplay_w = s->width;
   }
   need_sps = 0;
-}
-
-static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
-{
-  u32 at = (from + offset) % RING_SIZE;
-  u32 part = RING_SIZE - at;
-  if (len < part) part = len;
-  if (part) sys_copy(dst, (const void *)(ring_mem->data + at), part);
-  if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
 }
 
 typedef struct {
