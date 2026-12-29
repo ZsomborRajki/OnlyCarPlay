@@ -96,11 +96,11 @@ static int prefix_index(const touch_prefix *prefix, u32 finger)
   return i;
 }
 
-static void evict_samples(touch_prefix *prefix, const touch_sample *hist, int n)
+static void evict_samples(touch_prefix *prefix, const touch_sample *hist, int n, u32 named)
 {
   for (int i = 0; i < n; i++) {
     int index = prefix_index(prefix, hist[i].finger);
-    if (hist[i].down) {
+    if (hist[i].down && hist[i].finger != named) {
       if (index == prefix->count && index < 64) prefix->fingers[prefix->count++] = hist[i].finger;
     } else if (index < prefix->count) {
       prefix->fingers[index] = prefix->fingers[--prefix->count];
@@ -183,7 +183,7 @@ static DWORD touch_worker(void *unused)
   static touch_sample hist[64], samples[64];
   int retained = 0;
   touch_prefix prefix = { 0 };
-  u32 retained_offset = 0;
+  u32 retained_offset = 0, history_input = 0, history_session = 0;
   int waits = 0;
   u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0, overlay_gen = 0;
   (void)unused;
@@ -221,7 +221,16 @@ static DWORD touch_worker(void *unused)
     u32 input = dipo_st.input, session = dipo_st.session;
     u32 thread = input ? dipo_u32(input + 8) : 0;
     int have_hdr = thread && dipo_read(thread + 0x100, hdr, sizeof hdr);
-    if (have_hdr && (hdr[0] || hdr[3] == hdr[2])) retained = 0;
+    if (have_hdr && (input != history_input || session != history_session)) {
+      history_input = input;
+      history_session = session;
+      prefix.count = 0;
+      retained = 0;
+    }
+    if (have_hdr && retained && (hdr[0] || hdr[3] == hdr[2])) {
+      evict_samples(&prefix, hist, retained, hdr[0]);
+      retained = 0;
+    }
     u32 start = hdr[2], end = hdr[3], limit = hdr[4];
     int n = 0;
     if (have_hdr && !hdr[0] && start && !(start & 3) && start < end && end <= limit &&
@@ -232,13 +241,13 @@ static DWORD touch_worker(void *unused)
       if (dipo_read(base, samples, bytes)) {
         n = (int)(bytes / sizeof(touch_sample));
         now = GetTickCount();
-        if (!retained || offset < retained_offset || n < retained) {
-          prefix.count = 0;
+        if (offset < retained_offset || n < retained) {
+          evict_samples(&prefix, hist, retained, 0);
           retained = 0;
         } else if (offset > retained_offset) {
           int skipped = (int)((offset - retained_offset) / sizeof(touch_sample));
           if (skipped > retained) skipped = retained;
-          evict_samples(&prefix, hist, skipped);
+          evict_samples(&prefix, hist, skipped, 0);
           retained -= skipped;
           for (int i = 0; i < retained; i++) hist[i] = hist[i + skipped];
         }
@@ -284,6 +293,7 @@ static DWORD touch_worker(void *unused)
     handled = seq;
     waits = 0;
     if (!visible) continue;
+    evict_samples(&prefix, hist, n, hist[from].finger);
     retained = 0;
     notify(1, &hist[from].finger, (u16)hist[from].time);
   }

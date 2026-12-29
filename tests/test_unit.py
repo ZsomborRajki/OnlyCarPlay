@@ -3723,7 +3723,7 @@ def touchhistory():
     Car.fingers.clear()
     Car.touches.clear()
 
-    for told in (False, True):
+    for told, drain in ((False, False), (True, False), (False, True)):
         press(8, 1)
         Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
         Car.put(header + 4, start + 20)
@@ -3731,13 +3731,22 @@ def touchhistory():
         advance(800)
         press(8, 0)
         advance(30)
+        if drain:
+            check("another finger can drain the history while Settings contact remains down",
+                  tap() and Car.fingers == [1] and Car.get(header + 4) == start, Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
         Car.touch(6, (300, 400), (340, 400), (350, 400))
         advance(3)
         if told:
             press(3, (291 << 16) | 344)
         advance(500)
-        check(f"an evicted Settings down blocks the swipe suffix with told={told}",
+        check(f"an evicted Settings down blocks the swipe suffix with told={told}, drain={drain}",
               not Car.fingers and not Car.touches, (Car.fingers, Car.touches))
+        if drain:
+            check("an independent tap drains the queued release", tap() and Car.fingers == [1], Car.fingers)
+            Car.fingers.clear()
+            Car.touches.clear()
         Car.touch(6, (300, 400), (300, 400))
         advance(3)
         press(3, (291 << 16) | 344)
@@ -3746,6 +3755,29 @@ def touchhistory():
               Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
         Car.fingers.clear()
         Car.touches.clear()
+
+    press(8, 1)
+    Car.put(start, 6, int(now) & 0xffff, 1, 300, 400)
+    Car.put(header + 4, start + 20)
+    advance(50)
+    press(8, 0)
+    advance(30)
+    check("a tap drains a still-held Settings down inside the window", tap() and Car.fingers == [1])
+    Car.fingers.clear()
+    Car.touches.clear()
+    session = Car.get(0xD0390)
+    Car.put(0xD0390, 3 if session == 4 else 4)
+    advance(500)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(3)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    check("a replacement session can reuse a finger without its old release", Car.fingers == [6] and
+          Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+    Car.put(0xD0390, session)
+    advance(500)
 
     for count in (62, 64, 70):
         if count == 70:
