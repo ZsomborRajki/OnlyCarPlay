@@ -536,6 +536,12 @@ private:
     }
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
+#if IPLAYVIEW_GPU_CLUSTER
+    if (window_visible && (gl_view_needs_cluster_release() ||
+        (shown_key && carplay_is_showing() && gl_view_needs_cluster()))) {
+      view->quickWindow()->update();
+    }
+#endif
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
     setProp(P_STOPPING, "stopping", carplay_stopping());
     setProp(P_REQUESTED, "requested", carplay_requested());

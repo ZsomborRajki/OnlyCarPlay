@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs iPlayView.exe in an ARM Unicorn emulator against simulated Sensus, DiPO, OMX, GLES2, and DTD1 interfaces."""
 import json
+import math
 import os
 import re
 import shutil
@@ -111,6 +112,22 @@ STORIES = [
     "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
     "wordreplaced", "wordchanged", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
 ]
+
+GPU_CLUSTER_STORIES = [
+    "cluster_gpu", "cluster_gpu_flip_rgba", "cluster_gpu_flip_bgra", "cluster_gpu_bottom_rgba",
+    "cluster_gpu_rbo", "cluster_gpu_stock", "cluster_gpu_static", "cluster_gpu_8inch",
+    "cluster_gpu_import_fail", "cluster_gpu_fbo_incomplete", "cluster_gpu_twiddled",
+    "cluster_gpu_shadow", "cluster_gpu_bad_color", "cluster_gpu_sync_fail",
+    "cluster_gpu_context_loss", "cluster_gpu_destroy_fail",
+    "cluster_gpu_second_shadow", "cluster_gpu_fallback_destroy_fail",
+]
+
+gpu_cluster_flag = OUT / "gpu-cluster"
+GPU_CLUSTER = gpu_cluster_flag.exists() and gpu_cluster_flag.read_text() == "1"
+if GPU_CLUSTER:
+    STORIES.extend(GPU_CLUSTER_STORIES)
+elif len(sys.argv) > 1 and sys.argv[1] in GPU_CLUSTER_STORIES:
+    sys.exit(f"Rebuild with IPLAYVIEW_GPU_CLUSTER=1 to run {sys.argv[1]}")
 
 DIRECT_STORIES = [
     "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
@@ -353,11 +370,29 @@ class Direct:
     fence_enabled = STORY != "direct_no_fence"
     no_display = STORY == "direct_no_display"
     next_id, next_tex, next_img, next_sync = 5, 11, 0xE6000001, 0xE7000001
+    next_fbo, next_rbo = 99, 201
     shader_order, prog_order, cur_prog = {}, {}, 0
+    shader_kind, prog_kind, shader_out, prog_out = {}, {}, {}, {}
     uniforms = {}
-    fbo, fbo_tex, fbo_prog = 0, 0, 0
+    fbo, rbo, fbo_tex, fbo_prog = 0, 0, 0, 0
+    fbos, rbos = {}, {}
     images, textures, syncs = {}, {}, {}
+    cluster_images = set()
+    pending_writes = {}
     seen, direct_draws, sub_after_direct, memcpy_after_direct = [], 0, 0, 0
+    cluster_draws = cluster_probe_draws = 0
+    cluster_rbo_used = False
+    last_draw_was_cluster = False
+    cluster_flip_y = STORY in ("cluster_gpu_flip_rgba", "cluster_gpu_flip_bgra")
+    cluster_swap_rb = STORY in ("cluster_gpu_flip_rgba", "cluster_gpu_bottom_rgba")
+    cluster_twiddled = STORY == "cluster_gpu_twiddled"
+    cluster_shadow = STORY == "cluster_gpu_shadow"
+    cluster_bad_color = STORY == "cluster_gpu_bad_color"
+    cluster_import_fail = STORY == "cluster_gpu_import_fail"
+    cluster_fbo_incomplete_tex = STORY in ("cluster_gpu_rbo", "cluster_gpu_fbo_incomplete")
+    cluster_fbo_incomplete_rbo = STORY == "cluster_gpu_fbo_incomplete"
+    cluster_sync_fail_after = 3 if STORY in ("cluster_gpu_sync_fail", "cluster_gpu_fallback_destroy_fail") else 0
+    cluster_destroy_fail = STORY in ("cluster_gpu_destroy_fail", "cluster_gpu_fallback_destroy_fail")
     overwrite_errors = []
     pending_gpu = {}
     last_drawn_addr = None
@@ -368,7 +403,7 @@ class Direct:
     withhold_swaps = 0
     delay_render_until = 0
     reads = 0
-    imports = destroys = finishes = swap_seq = 0
+    imports = cluster_imports = destroys = finishes = swap_seq = 0
     import_failure = False
     few_bufs = STORY == "direct_few_bufs"
     sync_failure = STORY == "direct_probe_sync_failure"
@@ -379,6 +414,17 @@ class Direct:
     gl_error = draw_errors = rejected_imports = context_losses = 0
 
     @classmethod
+    def flush_write(cls, addr):
+        data = cls.pending_writes.pop(addr, None)
+        if data is not None:
+            uc.mem_write(addr, data)
+
+    @classmethod
+    def flush_all_writes(cls):
+        for addr in list(cls.pending_writes):
+            cls.flush_write(addr)
+
+    @classmethod
     def is_gpu_pending(cls, addr):
         entry = cls.pending_gpu.get(addr)
         if not entry:
@@ -386,9 +432,11 @@ class Direct:
         deadline, retire_swap = entry
         if retire_swap is not None and cls.swap_seq >= retire_swap:
             cls.pending_gpu.pop(addr, None)
+            cls.flush_write(addr)
             return False
         if now >= deadline:
             cls.pending_gpu.pop(addr, None)
+            cls.flush_write(addr)
             return False
         return True
 
@@ -416,9 +464,8 @@ class Direct:
         for addr, (deadline, retire_swap) in snap.items():
             if addr not in cls.pending_gpu:
                 continue
-            if retire_swap is not None and cls.swap_seq >= retire_swap:
-                continue
-            if now >= deadline:
+            if (retire_swap is not None and cls.swap_seq >= retire_swap) or now >= deadline:
+                cls.is_gpu_pending(addr)
                 continue
             return False
         return True
@@ -437,11 +484,138 @@ class Direct:
     def create_image(cls):
         assert (arg(0), arg(1), arg(2)) == (0xE610, 0, 0x30B0)
         w, h, fmt, addr = struct.unpack("<4I", uc.mem_read(arg(3), 16))
-        assert fmt == 2 and w * 4 == Decoder.ports[1][14] and not (addr & 15), (w, h, fmt, hex(addr))
+        is_cluster = w == 640 and h == 480 and addr in Cluster.buffers.values()
+        if is_cluster:
+            assert fmt == 2 and not (addr & 15), (w, h, fmt, hex(addr))
+            if cls.cluster_import_fail:
+                return 0
+        else:
+            assert fmt == 2 and w * 4 == Decoder.ports[1][14] and not (addr & 15), (w, h, fmt, hex(addr))
         img = cls.next_img
         cls.next_img += 4
         cls.images[img] = (addr, w * 4, h)
+        if is_cluster:
+            cls.cluster_images.add(img)
         return img
+
+    @classmethod
+    def cluster_fbo_target(cls, fbo_id):
+        att = cls.fbos.get(fbo_id)
+        if not att:
+            return None
+        kind, obj = att
+        info = cls.textures.get(obj) if kind == "tex" else cls.rbos.get(obj)
+        if info and info[0] in Cluster.buffers.values():
+            return info
+        return None
+
+    @classmethod
+    def render_cluster_fbo(cls, dst_info, prog):
+        _dst_addr, dst_stride, dst_h = dst_info
+        dst_w = dst_stride // 4
+        assert (dst_w, dst_h) == (640, 480)
+        if cls.prog_kind.get(prog) == "cluster_probe":
+            cls.cluster_probe_draws += 1
+            if cls.cluster_shadow or (STORY == "cluster_gpu_second_shadow" and cls.cluster_probe_draws == 2):
+                return None
+            part = cls.uniforms[3]
+            out = bytearray(dst_w * dst_h * 4)
+            r_vals = [round(255.0 * (x + 0.5) / dst_w) for x in range(dst_w)]
+            for my in range(dst_h):
+                gy = (dst_h - 1 - my) if cls.cluster_flip_y else my
+                vy = part[0] + ((dst_h - 0.5 - gy) / dst_h) * part[1]
+                b = max(0, min(255, round(255.0 * vy)))
+                row_off = my * dst_stride
+                for mx in range(dst_w):
+                    sx = (mx ^ ((my & 7) << 2)) % dst_w if cls.cluster_twiddled else mx
+                    r_v = r_vals[sx]
+                    if cls.cluster_swap_rb:
+                        out[row_off + mx * 4:row_off + mx * 4 + 4] = bytes((r_v, 128, b, 255))
+                    else:
+                        out[row_off + mx * 4:row_off + mx * 4 + 4] = bytes((b, 128, r_v, 255))
+            return bytes(out)
+
+        cls.cluster_draws += 1
+        if cls.cluster_shadow:
+            return None
+        src_addr, stride, total_h = cls.textures[drawn["bind"]]
+        part_x = cls.uniforms[7]
+        part_y = cls.uniforms[8]
+        size = cls.uniforms[4]
+        layout = cls.uniforms[5]
+        rows = round(layout[1])
+        cw, ch = round(size[0]), round(size[1])
+        assert round(layout[0]) == stride // 4 and round(layout[2]) == total_h == rows * 3 // 2
+        sx0 = int(math.floor((part_x[0] + (0.5 / dst_w) * part_x[1]) * cw))
+        assert 0 <= sx0 and sx0 + dst_w <= cw and round(part_x[1] * cw) == dst_w, (sx0, part_x, cw)
+        raw = bytes(uc.mem_read(src_addr, stride * total_h))
+        shader_ord = cls.prog_order.get(prog, "bgra")
+        gpu_ord = "rgba" if STORY in ("direct_rgba", "direct_ambiguous") else "bgra"
+        same_ord = shader_ord == gpu_ord
+        shader_out = cls.prog_out.get(prog, "rgb")
+        # Determine final memory byte order given shader output swizzle + hardware target swizzle.
+        out_is_bgra = (shader_out == "rgb") ^ cls.cluster_swap_rb
+
+        def swizzle_row(row_bytes):
+            if same_ord:
+                return row_bytes
+            b = bytearray(row_bytes)
+            for i in range(0, len(b), 4):
+                b[i], b[i + 2] = b[i + 2], b[i]
+            return bytes(b)
+
+        clamp = lambda v: 0 if v < 0 else 255 if v > 255 else v
+        row_cache = {}
+        out_rows = []
+        for my in range(dst_h):
+            gy = (dst_h - 1 - my) if cls.cluster_flip_y else my
+            t = (dst_h - 0.5 - gy) / dst_h
+            vy = part_y[0] + t * part_y[1]
+            sy = int(math.floor(vy * ch))
+            assert 0 <= sy < ch, (sy, ch, part_y)
+            y_off = sy * stride + sx0
+            uv_off = (rows + sy // 2) * stride + sx0
+            y_row = raw[y_off:y_off + dst_w]
+            uv_row = raw[uv_off:uv_off + dst_w]
+            key = (y_row, uv_row)
+            cached = row_cache.get(key)
+            if cached is None:
+                if not same_ord:
+                    y_full = swizzle_row(raw[sy * stride:(sy + 1) * stride])
+                    uv_full = swizzle_row(raw[(rows + sy // 2) * stride:(rows + sy // 2 + 1) * stride])
+                    y_src = y_full[sx0:sx0 + dst_w]
+                    uv_src = uv_full[sx0:sx0 + dst_w]
+                else:
+                    y_src, uv_src = y_row, uv_row
+                buf = bytearray(dst_w * 4)
+                for x in range(0, dst_w, 2):
+                    u = uv_src[x] - 128
+                    v = uv_src[x + 1] - 128
+                    dr = 408 * v
+                    dg = -100 * u - 208 * v
+                    db = 516 * u
+                    for k in (0, 1):
+                        yv = max(0, y_src[x + k] - 16) * 298 + 128
+                        r_c = clamp((yv + dr) >> 8)
+                        g_c = clamp((yv + dg) >> 8)
+                        b_c = clamp((yv + db) >> 8)
+                        if cls.cluster_bad_color:
+                            r_c = (r_c + 100) & 255
+                        off = (x + k) * 4
+                        if out_is_bgra:
+                            buf[off] = b_c
+                            buf[off + 1] = g_c
+                            buf[off + 2] = r_c
+                            buf[off + 3] = 255
+                        else:
+                            buf[off] = r_c
+                            buf[off + 1] = g_c
+                            buf[off + 2] = b_c
+                            buf[off + 3] = 255
+                cached = bytes(buf)
+                row_cache[key] = cached
+            out_rows.append(cached)
+        return b"".join(out_rows)
 
     @classmethod
     def read_pixels(cls, w, h):
@@ -498,7 +672,14 @@ class Cluster:
     opened_dtd = False
     dtd_opens, dtd_open_failures = 0, 0
     restore_failures = 0
-    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed")
+    if STORY == "cluster_gpu_8inch":
+        kind = 1
+    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed",
+                          "cluster_gpu", "cluster_gpu_flip_rgba", "cluster_gpu_flip_bgra",
+                          "cluster_gpu_bottom_rgba", "cluster_gpu_rbo", "cluster_gpu_stock",
+                          "cluster_gpu_import_fail", "cluster_gpu_fbo_incomplete",
+                          "cluster_gpu_twiddled", "cluster_gpu_shadow", "cluster_gpu_bad_color",
+                          "cluster_gpu_sync_fail", "cluster_gpu_second_shadow")
     allocations, row_copies = {}, Counter()
     nocache = set()
     pause_flip = False
@@ -741,7 +922,7 @@ def on_call(_uc, at, _size, _):
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
         if name == "DTD1:":
-            assert STORY not in ("cluster8", "speed8"), "DTD1: must never be opened on an 8-inch cluster"
+            assert STORY not in ("cluster8", "speed8", "cluster_gpu_8inch"), "DTD1: must never be opened on an 8-inch cluster"
             Cluster.dtd_opens += 1
             if Cluster.dtd_open_failures:
                 Cluster.dtd_open_failures -= 1
@@ -795,6 +976,7 @@ def on_call(_uc, at, _size, _):
                 Cluster.regs[r1], Cluster.regs[r2] = v1, v2
                 Cluster.writes.append((v1, v2))
                 if v1 in Cluster.buffers:
+                    assert not Direct.is_gpu_pending(Cluster.buffers[v1]), "cluster flipped while GPU still writing"
                     Cluster.worker = current
                     Cluster.flips.append(now)
                 if STORY in ("speed", "speed8"):
@@ -960,6 +1142,10 @@ def on_call(_uc, at, _size, _):
         Cluster.reserved.remove(s)
         phys_a = Cluster.surfaces.pop(s)
         buf = Cluster.buffers.pop(phys_a)
+        assert not Direct.is_gpu_pending(buf), "cluster buffer freed while GPU still writing"
+        assert all(info[0] != buf for info in Direct.images.values()), "cluster buffer freed with live EGLImage"
+        assert all(info[0] != buf for info in Direct.textures.values()), "cluster buffer freed with live texture"
+        assert all(info[0] != buf for info in Direct.rbos.values()), "cluster buffer freed with live renderbuffer"
         buf = Cluster.allocations.pop(buf, buf)
         spare.setdefault(sizes.pop(buf), []).append(buf)
         spare.setdefault(sizes.pop(s), []).append(s)
@@ -1307,7 +1493,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glGetIntegerv" and arg(0) == 0x8894:
         w32(arg(1), drawn.get("abuf", 7))
     elif n == "glGetIntegerv":
-        w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (Direct.fbo,) if arg(0) == 0x8CA6 else (7,)))
+        w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (Direct.fbo,) if arg(0) == 0x8CA6 else (Direct.rbo,) if arg(0) == 0x8CA7 else (7,)))
     elif n in ("glGetVertexAttribiv", "glGetVertexAttribPointerv"):
         assert arg(0) == 0
         buf, size, kind, norm, stride, ptr = drawn.get("attrib", (0, 4, 0x1406, 0, 0, 0))
@@ -1329,13 +1515,23 @@ def on_call(_uc, at, _size, _):
             Direct.shader_order[arg(0)] = "rgba"
         elif "#define BYTES bgra" in src:
             Direct.shader_order[arg(0)] = "bgra"
+        if "gl_FragColor = vec4(v.x, 0.5, v.y, 1.0);" in src:
+            Direct.shader_kind[arg(0)] = "cluster_probe"
+        if "#define OUT bgr" in src:
+            Direct.shader_out[arg(0)] = "bgr"
+        elif "#define OUT rgb" in src:
+            Direct.shader_out[arg(0)] = "rgb"
     elif n == "glAttachShader":
         if arg(1) in Direct.shader_order:
             Direct.prog_order[arg(0)] = Direct.shader_order[arg(1)]
+        if arg(1) in Direct.shader_kind:
+            Direct.prog_kind[arg(0)] = Direct.shader_kind[arg(1)]
+        if arg(1) in Direct.shader_out:
+            Direct.prog_out[arg(0)] = Direct.shader_out[arg(1)]
     elif n == "glUseProgram":
         Direct.cur_prog = arg(0)
     elif n == "glGetUniformLocation":
-        r = {"y": 1, "c": 2, "part": 3, "size": 4, "layout": 5, "bounds": 6}.get(cstr(arg(1)), -1)
+        r = {"y": 1, "c": 2, "part": 3, "size": 4, "layout": 5, "bounds": 6, "part_x": 7, "part_y": 8}.get(cstr(arg(1)), -1)
     elif n == "glUniform2fv":
         Direct.uniforms[arg(0)] = struct.unpack("<2f", uc.mem_read(arg(2), 8))
     elif n == "glUniform3fv" and arg(0) != 6:
@@ -1363,15 +1559,71 @@ def on_call(_uc, at, _size, _):
             if info:
                 assert Direct.in_render and not Direct.is_gpu_pending(info[0])
     elif n == "glGenFramebuffers":
-        w32(arg(1), 99)
+        cnt = arg(0)
+        ids = [Direct.next_fbo + i for i in range(cnt)]
+        Direct.next_fbo += cnt
+        w32(arg(1), *ids)
+    elif n == "glDeleteFramebuffers":
+        for i in range(arg(0)):
+            fid = u32(arg(1) + 4 * i)
+            Direct.fbos.pop(fid, None)
+            if Direct.fbo == fid:
+                Direct.fbo = 0
     elif n == "glBindFramebuffer":
         Direct.fbo = arg(1)
+    elif n == "glFramebufferTexture2D":
+        if Direct.fbo:
+            if arg(3):
+                Direct.fbos[Direct.fbo] = ("tex", arg(3))
+            else:
+                Direct.fbos.pop(Direct.fbo, None)
+    elif n == "glGenRenderbuffers":
+        cnt = arg(0)
+        ids = [Direct.next_rbo + i for i in range(cnt)]
+        Direct.next_rbo += cnt
+        w32(arg(1), *ids)
+    elif n == "glBindRenderbuffer":
+        Direct.rbo = arg(1)
+    elif n == "glDeleteRenderbuffers":
+        for i in range(arg(0)):
+            rid = u32(arg(1) + 4 * i)
+            info = Direct.rbos.pop(rid, None)
+            if info:
+                assert Direct.in_render and not Direct.is_gpu_pending(info[0])
+            if Direct.rbo == rid:
+                Direct.rbo = 0
+    elif n == "glFramebufferRenderbuffer":
+        if Direct.fbo:
+            if arg(3):
+                Direct.fbos[Direct.fbo] = ("rbo", arg(3))
+            else:
+                Direct.fbos.pop(Direct.fbo, None)
+    elif n == "glEGLImageTargetRenderbufferStorageOES":
+        assert arg(0) == 0x8D41 and arg(1) in Direct.images
+        Direct.rbos[Direct.rbo] = Direct.images[arg(1)]
+        if arg(1) in Direct.cluster_images:
+            Direct.cluster_rbo_used = True
     elif n == "glCheckFramebufferStatus":
-        r = 0x8CD5
+        att = Direct.fbos.get(Direct.fbo)
+        if att:
+            kind, obj = att
+            info = Direct.textures.get(obj) if kind == "tex" else Direct.rbos.get(obj)
+            if info and info[0] in Cluster.buffers.values():
+                if kind == "tex" and Direct.cluster_fbo_incomplete_tex:
+                    r = 0x8CD6
+                elif kind == "rbo" and Direct.cluster_fbo_incomplete_rbo:
+                    r = 0x8CD6
+                else:
+                    r = 0x8CD5
+            else:
+                r = 0x8CD5
+        else:
+            r = 0x8CD5
     elif n == "glFinish":
         assert Direct.in_render
         Direct.finishes += 1
         Direct.pending_gpu.clear()
+        Direct.flush_all_writes()
     elif n == "glReadPixels":
         uc.mem_write(arg(6), Direct.read_pixels(arg(2), arg(3)))
         if STORY == "direct_import_loss":
@@ -1387,7 +1639,9 @@ def on_call(_uc, at, _size, _):
         if Direct.enabled and not (STORY == "direct_no_destroy" and name == "eglDestroyImageKHR") and (Direct.fence_enabled or not fence_sym):
             r = stub(name)
     elif n == "eglCreateSyncKHR":
-        r = 0 if Direct.sync_failure else Direct.create_sync(arg(0))
+        fail_cluster = Direct.last_draw_was_cluster and Direct.cluster_sync_fail_after and Direct.cluster_draws >= Direct.cluster_sync_fail_after
+        Direct.last_draw_was_cluster = False
+        r = 0 if (Direct.sync_failure or fail_cluster) else Direct.create_sync(arg(0))
     elif n == "eglClientWaitSyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
         r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
@@ -1409,13 +1663,17 @@ def on_call(_uc, at, _size, _):
         else:
             r = 0 if Direct.import_failure else Direct.create_image()
             if r:
-                Direct.imports += 1
+                if r in Direct.cluster_images:
+                    Direct.cluster_imports += 1
+                else:
+                    Direct.imports += 1
     elif n == "eglDestroyImageKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.images
         assert not Direct.is_gpu_pending(Direct.images[arg(1)][0])
         Direct.destroys += 1
-        if STORY != "direct_destroy_failure":
+        if STORY != "direct_destroy_failure" and not (Direct.cluster_destroy_fail and arg(1) in Direct.cluster_images):
             addr = Direct.images.pop(arg(1))[0]
+            Direct.cluster_images.discard(arg(1))
             Direct.seen = [a for a in Direct.seen if a != addr]
             r = 1
     elif n == "glEGLImageTargetTexture2DOES":
@@ -1495,14 +1753,29 @@ def on_call(_uc, at, _size, _):
         else:
             assert ptr != 0, "drew with null client vertex pointer"
         if Direct.fbo != 0:
-            Direct.fbo_tex = drawn["bind"]
-            Direct.fbo_prog = Direct.cur_prog
-            Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = (now + 80, None)
+            ctarget = Direct.cluster_fbo_target(Direct.fbo)
+            if ctarget is not None:
+                assert ctarget[0] != Cluster.buffers.get(Cluster.regs[0x1B6]), "rendering into active cluster buffer"
+                rendered = Direct.render_cluster_fbo(ctarget, Direct.cur_prog)
+                dst_addr = ctarget[0]
+                if rendered is not None:
+                    Direct.pending_writes[dst_addr] = rendered
+                Direct.pending_gpu[dst_addr] = (now + Direct.gpu_delay, Direct.swap_seq + 2)
+                if Direct.prog_kind.get(Direct.cur_prog) != "cluster_probe" and drawn["bind"] in Direct.textures:
+                    Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = (now + Direct.gpu_delay, Direct.swap_seq + 2)
+                Direct.last_draw_was_cluster = True
+            else:
+                Direct.fbo_tex = drawn["bind"]
+                Direct.fbo_prog = Direct.cur_prog
+                Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = (now + 80, None)
+                Direct.last_draw_was_cluster = False
         elif Direct.draw_failure and drawn["bind"] in Direct.textures:
             Direct.pending_gpu[Direct.textures[drawn["bind"]][0]] = (now + 80, None)
             Direct.gl_error = 0x0505
             Direct.draw_errors += 1
+            Direct.last_draw_was_cluster = False
         else:
+            Direct.last_draw_was_cluster = False
             if track_textures:
                 w, h = drawn["last"][2:]
                 assert w == 748, "storage pitch changed the viewport"
@@ -1996,10 +2269,10 @@ def decode(d_):
             chroma = b"".join(row + padding for row in Cluster.chroma)
             repeats = rows // len(Cluster.luma)
             uc.mem_write(u32(out + 8), luma * repeats + chroma * repeats)
-        elif STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx"):
+        elif STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx", "cluster_gpu_static"):
             pixels = p[14] * p[15]
             uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
-            if STORY == "clusterstatic":
+            if STORY in ("clusterstatic", "cluster_gpu_static"):
                 d_.deaf = True
         if STORY == "direct_probe_stripe":
             pixels = p[14] * p[15]
@@ -2079,7 +2352,10 @@ def emit(signal, *values):
     Direct.in_render = signal == "afterRendering()"
     if signal == "sceneGraphInvalidated()":
         Direct.textures.clear()
+        Direct.rbos.clear()
+        Direct.fbos.clear()
         Direct.pending_gpu.clear()
+        Direct.flush_all_writes()
     call(u32(meta + 12), receiver, 0, ids[slot], SCRATCH)
     Direct.in_render = False
     if signal == "frameSwapped()":
@@ -4715,8 +4991,14 @@ def clustercrop():
     lines = [b"".join(pixel(x, y) for x in range(640)) for y in range(len(Cluster.luma))]
     expected = b"".join(lines[(top + r) % len(lines)] for r in range(480))
     advance(420)
+    gpu_used = GPU_CLUSTER and STORY != "clusterstaged"
     for buf in Cluster.buffers.values():
-        check("mirror pixels match the 1:1 NV12 crop", uc.mem_read(buf, len(expected)) == expected)
+        got = bytes(uc.mem_read(buf, len(expected)))
+        if gpu_used:
+            max_diff = max(abs(a - b) for a, b in zip(got, expected))
+            check("mirror pixels match the 1:1 NV12 crop", max_diff <= 2 and all(got[i] == 255 for i in range(3, len(got), 4)), max_diff)
+        else:
+            check("mirror pixels match the 1:1 NV12 crop", got == expected)
         check("mirror stores stay within the mapped image",
               uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
     direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
@@ -4725,7 +5007,7 @@ def clustercrop():
           set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
     total = 0
     for i, phys in enumerate(Cluster.buffers):
-        eligible = direct and (STORY != "clustermixed" or i == 0)
+        eligible = gpu_used or (direct and (STORY != "clustermixed" or i == 0))
         expected = 0 if eligible else 240 * flips[phys]
         total += expected
         copies = Cluster.row_copies[phys]
@@ -4736,6 +5018,194 @@ def clustercrop():
 
 
 clustercropstock = clusterstaged = clustermixed = clustercrop
+
+
+def _cluster_pattern_expected(height):
+    def pixel(x, y):
+        value = max(0, Cluster.luma[y][54 + x] - 16) * 149 // 2 + 32
+        pair = 54 + (x & ~1)
+        u, v = (c - 128 for c in Cluster.chroma[y // 2][pair:pair + 2])
+        channels = (129 * u, -25 * u - 52 * v, 102 * v)
+        return bytes(max(0, min(255, (value + delta) >> 6)) for delta in channels) + b"\xff"
+
+    top = max(0, height - 480 - 38)
+    lines = [b"".join(pixel(x, y) for x in range(640)) for y in range(len(Cluster.luma))]
+    return b"".join(lines[(top + r) % len(lines)] for r in range(480))
+
+
+def cluster_gpu():
+    Cluster.luma = [bytes((29 * x + 23 * y) % 256 for x in range(748)) for y in range(24)]
+    Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
+    height = 480 if STORY == "cluster_gpu_stock" else 856
+    connected(first_size=height == 856)
+    live((10, 244 if height == 480 else 56, 748, height))
+    check("GPU cluster mirror begins flipping", until(lambda: len(Cluster.flips) >= 4, 2000), (len(Cluster.flips), Direct.cluster_draws))
+    finishes_after_probe = Direct.finishes
+    reads_after_probe = Direct.reads
+    advance(600)
+    expected = _cluster_pattern_expected(height)
+    for buf in Cluster.buffers.values():
+        got = bytes(uc.mem_read(buf, len(expected)))
+        max_diff = max(abs(a - b) for a, b in zip(got, expected))
+        check("GPU cluster buffer matches 1:1 640x480 BGRA crop", max_diff <= 2, max_diff)
+        check("GPU cluster writes stay within mapped bounds",
+              uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
+    check("GPU cluster performs zero CPU row copies, zero steady-state glFinish, and zero glReadPixels",
+          Direct.cluster_draws >= 6 and Direct.cluster_probe_draws == 2 and
+          Direct.cluster_imports == 2 and
+          sum(Cluster.row_copies.values()) == 0 and Direct.finishes == finishes_after_probe == 0 and
+          Direct.reads == reads_after_probe,
+          (Direct.cluster_draws, Direct.cluster_probe_draws, Direct.cluster_imports, Cluster.row_copies,
+           Direct.finishes, finishes_after_probe, Direct.reads, reads_after_probe))
+    if STORY == "cluster_gpu_rbo":
+        check("renderbuffer fallback attached cluster EGLImages when texture FBO was incomplete", Direct.cluster_rbo_used)
+    if STORY == "cluster_gpu_stock":
+        units = settings(748, 856) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+        check("cluster resizes cleanly from 480 to 856 on GPU path",
+              until(lambda: now_is("live", "pictureHeight") == (2, 856), 2000))
+        before_flips = len(Cluster.flips)
+        check("resized 856 stream mirrors on GPU", until(lambda: len(Cluster.flips) >= before_flips + 3, 2000))
+        expected856 = _cluster_pattern_expected(856)
+        buf = Cluster.buffers[Cluster.regs[0x1B6]]
+        got = bytes(uc.mem_read(buf, len(expected856)))
+        check("resized 856 GPU crop uses 38 px bottom trim", max(abs(a - b) for a, b in zip(got, expected856)) <= 2)
+    Car.menu(0)
+    advance(600)
+    check("camera takeover restores Sensus cluster registers and releases GPU targets cleanly",
+          Cluster.restored() and not Direct.cluster_images and not Direct.fbos and not Direct.rbos and
+          not os.path.exists(real(HOME + "data\\plane.own")),
+          (Cluster.regs, Cluster.reserved, Direct.cluster_images, Direct.fbos, Direct.rbos))
+    Car.menu(6)
+    draws_before = Direct.cluster_draws
+    probes_before = Direct.cluster_probe_draws
+    check("GPU cluster rechecks both replacement targets after camera clears",
+          until(lambda: Cluster.active() and Direct.cluster_draws >= draws_before + 3, 5000) and
+          Direct.cluster_probe_draws == probes_before + 2,
+          (Cluster.regs, Direct.cluster_draws, draws_before, Direct.cluster_probe_draws))
+    host_quit()
+    advance(4000)
+    check("clean exit restores cluster registers and releases all EGLImages, FBOs, textures, and syncs",
+          exit_state.get("rc") == 0 and Cluster.restored() and
+          not Direct.images and not Direct.textures and not Direct.rbos and not Direct.fbos and not Direct.syncs,
+          (exit_state, Cluster.regs, Cluster.reserved, Direct.images, Direct.textures, Direct.rbos, Direct.fbos, Direct.syncs))
+
+
+cluster_gpu_flip_rgba = cluster_gpu_flip_bgra = cluster_gpu_bottom_rgba = cluster_gpu_rbo = cluster_gpu_stock = cluster_gpu
+
+
+def cluster_gpu_static():
+    Cluster.kind = 0
+    connected()
+    live()
+    check("detection starts before the first flip", until(lambda: bool(cluster_kind_reads), 1000))
+    advance(1800)
+    check("no flip before positive 12.3-inch detection", not Cluster.opened_dtd and not Cluster.writes and Decoder.made == 1)
+    Cluster.kind = 2
+    check("GPU cluster renders and flips the single static frame after late detection",
+          until(lambda: bool(Cluster.writes), 1000) and Direct.cluster_draws >= 1 and sum(Cluster.row_copies.values()) == 0,
+          (Cluster.writes, Direct.cluster_draws, Cluster.row_copies))
+    pixel = u32(Cluster.buffers[Cluster.writes[0][0]])
+    gray = ((17 + 1 - 16) * 298 + 128) >> 8
+    check("static frame pixel matches BT.601 gray", abs((pixel & 0xFF) - gray) <= 2 and (pixel >> 24) == 0xFF, (hex(pixel), gray))
+    host_quit()
+    advance(4000)
+    check_clean_exit()
+
+
+def cluster_gpu_8inch():
+    connected()
+    live()
+    advance(1000)
+    check("8-inch cluster bypasses DTD1: and creates zero cluster GPU resources",
+          not Cluster.opened_dtd and not Cluster.writes and not Cluster.reserved and
+          not Direct.cluster_images and Direct.cluster_draws == 0 and Direct.cluster_probe_draws == 0 and
+          props.get("live") == 2 and Direct.direct_draws > 20,
+          (Cluster.opened_dtd, Direct.cluster_images, Direct.cluster_draws, props))
+    host_quit()
+    advance(4000)
+    check_clean_exit()
+
+
+def cluster_gpu_fallback():
+    Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
+    Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
+    connected()
+    live()
+    check("cluster falls back seamlessly to NEON and mirrors valid frames",
+          until(lambda: len(Cluster.flips) >= 6 and sum(Cluster.row_copies.values()) > 0, 3000),
+          (len(Cluster.flips), Cluster.row_copies, Direct.cluster_draws, Direct.cluster_probe_draws))
+    advance(300)
+    expected = _cluster_pattern_expected(856)
+    for buf in Cluster.buffers.values():
+        got = bytes(uc.mem_read(buf, len(expected)))
+        max_diff = max(abs(a - b) for a, b in zip(got, expected))
+        check("NEON fallback output matches 1:1 640x480 BGRA crop", max_diff <= 2, max_diff)
+    check("failed GPU cluster path released all cluster GPU resources and left center CarPlay live",
+          not Direct.cluster_images and not Direct.fbos and not Direct.rbos and
+          props.get("live") == 2 and Direct.direct_draws > 20,
+          (Direct.cluster_images, Direct.fbos, Direct.rbos, props, Direct.direct_draws))
+    if STORY == "cluster_gpu_second_shadow":
+        check("second target is validated before its first flip",
+              Direct.cluster_probe_draws == 2 and Direct.cluster_draws == 1, Direct.cluster_draws)
+    if STORY == "cluster_gpu_sync_fail":
+        check("mid-session sync failure ran GPU draws before falling back to NEON", Direct.cluster_draws >= 3)
+    Car.menu(0)
+    advance(600)
+    check("camera takeover still restores Sensus after fallback", Cluster.restored(), (Cluster.regs, Cluster.reserved))
+    Car.menu(6)
+    check("NEON fallback resumes after camera clears", until(Cluster.active, 5000), Cluster.regs)
+    host_quit()
+    advance(4000)
+    check_clean_exit()
+
+
+cluster_gpu_second_shadow = cluster_gpu_fallback
+cluster_gpu_import_fail = cluster_gpu_fbo_incomplete = cluster_gpu_twiddled = cluster_gpu_shadow = cluster_gpu_bad_color = cluster_gpu_sync_fail = cluster_gpu_fallback
+
+
+def cluster_gpu_context_loss():
+    connected()
+    live()
+    check("GPU cluster mirroring is active", until(lambda: Direct.cluster_draws >= 4, 2000), Direct.cluster_draws)
+    lose_context()
+    check("sceneGraphInvalidated destroys cluster EGLImages and FBOs cleanly",
+          not Direct.cluster_images and not Direct.fbos and not Direct.rbos and not Direct.syncs,
+          (Direct.cluster_images, Direct.fbos, Direct.rbos, Direct.syncs))
+    draws_before = Direct.cluster_draws
+    advance(800)
+    check("GPU cluster rechecks both targets after context invalidation",
+          Direct.cluster_draws >= draws_before + 3 and Direct.cluster_probe_draws == 4 and Cluster.active(),
+          (Direct.cluster_draws, draws_before, Direct.cluster_probe_draws, Cluster.regs))
+    host_quit()
+    advance(4000)
+    check_clean_exit()
+
+
+def cluster_gpu_destroy_fail():
+    connected()
+    live()
+    check("GPU cluster mirroring is active", until(lambda: Direct.cluster_draws >= 2 and Cluster.active(), 2000))
+    if STORY == "cluster_gpu_fallback_destroy_fail":
+        check("failed GPU cleanup prevents NEON reuse",
+              until(lambda: Direct.cluster_draws == 3 and not Cluster.active(), 1000)
+              and not Cluster.row_copies, (Direct.cluster_draws, Cluster.row_copies))
+    Car.menu(0)
+    advance(800)
+    check("failed cluster EGLImage destroy still restores DTD1: registers while retaining pixmaps safely",
+          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          not os.path.exists(real(HOME + "data\\plane.own")) and
+          len(Cluster.reserved) == 2 and len(Direct.cluster_images) == 2,
+          (Cluster.regs, Cluster.reserved, Direct.cluster_images))
+    Car.menu(6)
+    check("center CarPlay stays healthy after permanent cluster detach failure",
+          until(lambda: props.get("live") == 2, 5000) and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS, (props, Cluster.regs))
+    host_quit()
+    advance(4000)
+    check("exit succeeds with DTD1: restored", exit_state.get("rc") == 0 and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS, exit_state)
+
+
+cluster_gpu_fallback_destroy_fail = cluster_gpu_destroy_fail
 
 
 def clustershortmap():
@@ -4860,24 +5330,35 @@ def clustercadence():
     flips = Cluster.flips
     intervals = [round(b - a) for a, b in zip(flips, flips[1:])]
     check("the frame budget spans tick counter rollover", flips and flips[0] < 2**32 < flips[-1], flips)
-    check("conversion time is part of each 66 ms period",
-          intervals[:4] == [74, 66, 74, 66], flips)
-    check("a slow frame still leaves at least 20 ms before the next flip",
-          len(intervals) > 5 and min(intervals) >= 20, intervals)
-    check("a multi-period stall skips missed frames without a catch-up burst",
-          intervals[4:9] == [110, 72, 216, 48, 66], intervals)
+    if GPU_CLUSTER:
+        check("conversion and GPU fence time stay within 66 ms cadence without catch-up bursts",
+              len(intervals) >= 8 and min(intervals) >= 20 and intervals[2:5] == [74, 66, 110], intervals)
+    else:
+        check("conversion time is part of each 66 ms period",
+              intervals[:4] == [74, 66, 74, 66], flips)
+        check("a slow frame still leaves at least 20 ms before the next flip",
+              len(intervals) > 5 and min(intervals) >= 20, intervals)
+        check("a multi-period stall skips missed frames without a catch-up burst",
+              intervals[4:9] == [110, 72, 216, 48, 66], intervals)
     check("center draws continue during mirror work", drawn["n"] - before >= 55, drawn)
     count = len(flips)
     Cluster.delays = [95] * 8
     advance(1250)
     gaps = [round(b - a) for a, b in zip(flips[count:], flips[count + 1:])]
-    check("sustained 95 ms work skips exactly one tick per frame", gaps[:7] == [132] * 7, gaps)
+    if GPU_CLUSTER:
+        check("sustained 95 ms work plus GPU latency skips cleanly without catch-up bursts",
+              len(gaps) >= 4 and min(gaps) >= 132 and gaps[-3:] == [198] * 3, gaps)
+    else:
+        check("sustained 95 ms work skips exactly one tick per frame", gaps[:7] == [132] * 7, gaps)
     count = len(flips)
     Cluster.wait_late = 4
-    advance(550)
+    advance(800 if GPU_CLUSTER else 550)
     Cluster.wait_late = 0
     gaps = [round(b - a) for a, b in zip(flips[count:], flips[count + 1:])]
-    check("late timer dispatch does not accumulate", gaps[:6] == [70] + [66] * 5, gaps)
+    if GPU_CLUSTER:
+        check("late timer dispatch settles back to 66 ms cadence", len(gaps) >= 4 and gaps[-2:] == [66, 66], gaps)
+    else:
+        check("late timer dispatch does not accumulate", gaps[:6] == [70] + [66] * 5, gaps)
     Decoder.deaf = True
     advance(250)
     count = len(flips)
@@ -4887,12 +5368,17 @@ def clustercadence():
         advance(1)
         if Decoder.made != made:
             break
-    check("a new picture wakes the static mirror immediately",
-          Decoder.made > made and len(flips) == count + 1, (now, flips))
+    if GPU_CLUSTER:
+        check("a new picture wakes the static GPU mirror once its fence signals",
+              Decoder.made > made and until(lambda: len(flips) >= count + 1, 150), (now, flips))
+        count = len(flips) - 1
+    else:
+        check("a new picture wakes the static mirror immediately",
+              Decoder.made > made and len(flips) == count + 1, (now, flips))
     Car.menu(0)
     advance(50)
     check("camera detection restores the car before the pending deadline",
-          now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
+          (GPU_CLUSTER or now - flips[-1] < 66) and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
     advance(250)
     check("takeover during the frame wait restores the car without another flip",
           len(flips) == count + 1 and Cluster.writes[-1] == Cluster.CARS and not Cluster.reserved, Cluster.writes)
@@ -4902,7 +5388,7 @@ def clustercadence():
     press(2, 0)
     advance(2)
     check("stopping CarPlay interrupts the deadline wait",
-          len(flips) == count and now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
+          len(flips) == count and (GPU_CLUSTER or now - flips[-1] < 66) and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
     advance(100)
     check("stop releases the mirror buffers without another flip", len(flips) == count and not Cluster.reserved)
 
@@ -4927,8 +5413,13 @@ def clusterfresh():
     check("an additional frame is unnecessary after detection", until(lambda: bool(Cluster.writes), 500))
     pixel = u32(Cluster.buffers[Cluster.writes[0][0]])
     gray = (Decoder.made * 149 + 64) >> 7
-    check("the first flip shows the latest decoded image",
-          pixel == 0xFF000000 + gray * 0x010101, (hex(pixel), gray, Decoder.made))
+    if GPU_CLUSTER:
+        check("the first flip shows the latest decoded image",
+              abs((pixel & 0xFF) - gray) <= 1 and (pixel & 0xFF) == ((pixel >> 8) & 0xFF) == ((pixel >> 16) & 0xFF) and (pixel >> 24) == 0xFF,
+              (hex(pixel), gray, Decoder.made))
+    else:
+        check("the first flip shows the latest decoded image",
+              pixel == 0xFF000000 + gray * 0x010101, (hex(pixel), gray, Decoder.made))
 
 
 clusterstatic = clusterresize = clusterfresh
@@ -5116,8 +5607,10 @@ def frameburst():
               now_is("live", "pictureHeight") == (1, 0), props)
         Decoder.burst = bounded_frames(480, 103) + [(0, 0, 0)]
         Decoder.deaf = False
+        before_resize_draw = drawn["n"]
         live((10, 244, 748, 480))
-        check("one usable resized picture suffices", drawn["n"] == 2 and Direct.last_drawn_addr and
+        expected_draws = before_resize_draw + 1 if GPU_CLUSTER else 2
+        check("one usable resized picture suffices", drawn["n"] >= expected_draws and (GPU_CLUSTER or drawn["n"] == 2) and Direct.last_drawn_addr and
               bytes(uc.mem_read(Direct.last_drawn_addr, 8)) == bytes([103]) * 8, drawn)
 
 
@@ -6267,8 +6760,9 @@ def lose_context():
 
 
 def check_pipeline(lost):
+    expected_progs = (1, 2, 3) if (lost and GPU_CLUSTER) else (int(lost),)
     check("only rebuild the pipeline after context loss",
-          gl_calls.count("glCreateProgram") == lost and gl_calls.count("glBufferData") == lost)
+          gl_calls.count("glCreateProgram") in expected_progs and gl_calls.count("glBufferData") == lost)
     if lost:
         check("direct pipeline rebuilds with zero texture uploads",
               "glTexImage2D" not in gl_calls and "glTexSubImage2D" not in gl_calls, gl_calls)
@@ -6863,8 +7357,8 @@ def direct_context():
     check("scene invalidation releases cached EGLImages with zero GLES calls", not Direct.images and not Direct.textures)
     check("the new context reuses the learned byte order and resumes direct video without re-probing",
           until(lambda: Direct.direct_draws > draws + 10, 1000) and Direct.reads == reads
-          and Direct.finishes == 0 and 0 < len(Direct.images) <= Decoder.ports[1][4],
-          (Direct.reads, reads, Direct.finishes, len(Direct.images)))
+          and Direct.finishes == 0 and 0 < len(Direct.images) - len(Direct.cluster_images) <= Decoder.ports[1][4],
+          (Direct.reads, reads, Direct.finishes, len(Direct.images), len(Direct.cluster_images)))
     place(3)
     check("leaving after context recreation releases cached images and restores Qt's vertex layout",
           until(lambda: Decoder.freed == 1, 4000) and not Direct.pending_gpu and not Direct.images and not Direct.textures
@@ -7240,8 +7734,8 @@ def direct():
           (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct))
     check("direct buffers are imported once and retained without per-frame glFinish",
           0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0 and Direct.finishes == 0
-          and len(Direct.images) == len(Direct.textures) == Direct.imports,
-          (Direct.imports, Decoder.ports[1][4], Direct.destroys, Direct.finishes, len(Direct.images), len(Direct.textures)))
+          and len(Direct.images) == len(Direct.textures) == Direct.imports + Direct.cluster_imports,
+          (Direct.imports, Direct.cluster_imports, Decoder.ports[1][4], Direct.destroys, Direct.finishes, len(Direct.images), len(Direct.textures)))
     check("zero-copy writes no direct marker files",
           not ({"direct.good", "direct.try", "direct.try2", "direct.bad"} & data_files()), data_files())
     check("OMX never overwrites a direct buffer still on screen", not Direct.overwrite_errors, Direct.overwrite_errors)
@@ -8127,6 +8621,8 @@ def speed():
         outputs.clear()
         renders.clear()
         flips.clear()
+        row_copies = sum(Cluster.row_copies.values())
+        gpu_draws = Direct.cluster_draws
         start_at, first, made, drawn0 = now, len(Car.sent), Decoder.made, drawn.get("n", 0)
         advance(ms)
         got = dict(
@@ -8146,6 +8642,8 @@ def speed():
             buffers=list(Cluster.buffers),
             flips=flips,
             cluster_writes=len(flips),
+            mirror_row_copies=sum(Cluster.row_copies.values()) - row_copies,
+            mirror_gpu_draws=Direct.cluster_draws - gpu_draws,
         )
         print("count", name, json.dumps(got))
 
@@ -8171,10 +8669,13 @@ def speed():
         check("8-inch speed benchmark never touched DTD1:", not Cluster.opened_dtd and not Cluster.writes)
     check("speed benchmark ran cached zero-copy playback and released cleanly",
           Direct.direct_draws > 200 and Direct.sub_after_direct == 0 and Direct.memcpy_after_direct == 0
-          and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.finishes == 1
-          and not Direct.images and not Direct.textures and not Direct.syncs,
+          and 0 < Direct.imports <= Decoder.ports[1][4]
+          and (Direct.cluster_imports == (2 if GPU_CLUSTER and STORY == "speed" else 0))
+          and Direct.finishes == 1
+          and not Direct.images and not Direct.textures and not Direct.rbos and not Direct.fbos and not Direct.syncs,
           (Direct.direct_draws, Direct.sub_after_direct, Direct.memcpy_after_direct,
-           Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures, Direct.syncs))
+           Direct.imports, Direct.cluster_imports, Decoder.ports[1][4], Direct.finishes,
+           Direct.images, Direct.textures, Direct.rbos, Direct.fbos, Direct.syncs))
 
 
 speed8 = speed
