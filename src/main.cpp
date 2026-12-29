@@ -83,6 +83,7 @@ extern "C" int ihu_main(void)
   int rc = QGuiApplication::exec();
   int cluster_restored = cluster_shutdown();
   int carplay_restored = carplay_shutdown();
+  gl_view_shutdown();
   if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
   return rc;
 }

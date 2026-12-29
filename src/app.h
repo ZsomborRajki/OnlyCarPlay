@@ -89,7 +89,19 @@ enum {
   DECODER_CFG_PPS = 2
 };
 
+enum {
+  DECODER_DIRECT_OFF = 0,
+  DECODER_DIRECT_PROBE = 1,
+  DECODER_DIRECT_ALL = 2,
+  DECODER_MAX_DIRECT = 32
+};
+
 int decoder_prepare(void);
+void decoder_set_direct_enabled(int on);
+int decoder_direct_buffers(u8 **data, int *stride, int *rows, u32 *gen);
+void decoder_set_direct_mode(int mode, u32 gen);
+int decoder_direct_held(void);
+void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 void decoder_push(const u8 *data, u32 len, u32 ts, int kind, int cfg_mask);
 void decoder_push_key(const u8 *cfg, u32 cfg_len, const u8 *idr, u32 idr_len, u32 ts, int cfg_mask, int idr_cfg_mask);
@@ -98,13 +110,16 @@ int decoder_frame_since(u32 since);
 void decoder_set_cover_ts(u32 ts);
 void decoder_stop(void);
 int decoder_stopped(void);
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq);
+const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh, int *direct_idx);
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *stride, u32 *seq);
 void decoder_release_mirror(void);
 
 int gl_view_init(void);
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_draw(void);
+int gl_view_needs_release(void);
+void gl_view_release_direct(void);
+void gl_view_shutdown(void);
 extern volatile int gl_view_state;
 
 void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count);

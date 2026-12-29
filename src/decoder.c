@@ -52,9 +52,11 @@ typedef char check_omx_comp[
 enum {
   QUEUE_SLOTS = 24,
   PORT_WORDS = 24,
-  MAX_BUFS = 32,
+  MAX_BUFS = DECODER_MAX_DIRECT,
   OUT_QUEUE = 64,
-  BENCH_TRIES = 60
+  BENCH_TRIES = 60,
+  DIRECT_BASE = 4,
+  DIRECT_EXTRA = 4
 };
 
 typedef struct { int w, h, x, y, cw, ch; } stream_spec;
@@ -74,11 +76,18 @@ static volatile u32 q_in, q_out;
 
 static u8 *frame_buf[4];
 static u32 frame_cap[4];
-static u32 frame_ts[4];
+static u32 frame_ts[DIRECT_BASE + MAX_BUFS];
 static int frame_w, frame_h;
-static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
+static int slot_newest = -1, slot_gl = -1, slot_prev = -1, slot_mirror = -1;
 static int gl_fresh, capture_on, copying;
 static u32 cover_ts, cover_gen;
+
+static volatile int direct_enabled;
+static int omx_extra_bufs, direct_ready, direct_mode, direct_held = -1;
+static int direct_stride, direct_rows, direct_count;
+static u32 direct_gen;
+static int direct_back[OUT_QUEUE];
+static u32 direct_back_in, direct_back_out;
 
 static struct {
   HANDLE dll;
@@ -166,19 +175,81 @@ static int close_core(void)
   return 1;
 }
 
+static void direct_maybe_return(int slot)
+{
+  if (slot < DIRECT_BASE) return;
+  if (slot == slot_newest || slot == slot_gl || slot == slot_prev || slot == slot_mirror) return;
+  int k = slot - DIRECT_BASE;
+  if (k == direct_held) return;
+  direct_back[direct_back_in++ % OUT_QUEUE] = k;
+  SetEvent(ev_filled);
+}
+
+static void forget_direct_gl(void)
+{
+  int a = slot_newest, b = slot_gl, c = slot_prev;
+  if (slot_newest >= DIRECT_BASE) slot_newest = -1;
+  if (slot_gl >= DIRECT_BASE) slot_gl = -1;
+  if (slot_prev >= DIRECT_BASE) slot_prev = -1;
+  direct_maybe_return(a);
+  if (b != a) direct_maybe_return(b);
+  if (c != a && c != b) direct_maybe_return(c);
+}
+
+static int find_out_buf(const omx_buf *b)
+{
+  for (int i = 0; i < direct_count; i++) {
+    if (out_all[i] == b) return i;
+  }
+  return -1;
+}
+
+static void check_direct_ready(void)
+{
+  const u32 *p = port_def[1];
+  u32 count = p[4], min_count = p[5], stride = p[14], rows = p[15];
+  int ok = omx_extra_bufs && count >= min_count + DIRECT_EXTRA && count <= MAX_BUFS &&
+           stride >= (u32)active_spec.cw && !(stride & 15u) &&
+           rows >= (u32)active_spec.ch && !(rows & 1u) &&
+           !active_spec.x && !active_spec.y;
+  u32 need = stride * rows * 3u / 2u;
+  for (u32 i = 0; i < count && ok; i++) {
+    ok = out_all[i] && out_all[i]->data && !(((u32)(size_t)out_all[i]->data) & 15u) && out_all[i]->room >= need;
+  }
+  sys_lock_enter(&dec_lock);
+  direct_ready = ok;
+  direct_mode = DECODER_DIRECT_OFF;
+  direct_held = -1;
+  direct_back_in = direct_back_out = 0;
+  direct_count = ok ? (int)count : 0;
+  direct_stride = ok ? (int)stride : 0;
+  direct_rows = ok ? (int)rows : 0;
+  direct_gen++;
+  sys_lock_leave(&dec_lock);
+}
+
 static int close_omx(void)
 {
+  omx_extra_bufs = 0;
   if (!comp) return close_core();
   sys_lock_enter(&dec_lock);
   capture_on = 0;
+  direct_ready = 0;
+  direct_mode = DECODER_DIRECT_OFF;
+  direct_held = -1;
+  direct_back_out = direct_back_in;
+  if (slot_newest >= DIRECT_BASE) slot_newest = -1;
+  if (slot_gl >= DIRECT_BASE) slot_gl = -1;
+  if (slot_prev >= DIRECT_BASE) slot_prev = -1;
   sys_lock_leave(&dec_lock);
   for (u32 t = GetTickCount(); ; Sleep(2)) {
     sys_lock_enter(&dec_lock);
-    int busy = copying;
+    int busy = copying || slot_mirror >= DIRECT_BASE;
     sys_lock_leave(&dec_lock);
     if (!busy) break;
     if (GetTickCount() - t >= DECODER_COPY_STOP_MS) return 0;
   }
+  gl_view_release_direct();
   if (state_pending) return 0;
   if (cur_state == OMX_RUN && (set_omx_state(OMX_IDLE) || !wait_omx_state(OMX_IDLE))) return 0;
   if (cur_state == OMX_IDLE && set_omx_state(OMX_LOADED)) return 0;
@@ -223,6 +294,7 @@ static int open_omx(int w, int h)
   }
   if (comp->get_param(comp, OMX_IDX_VIDEO_INIT, init_param)) return 0;
   base_port = init_param[3];
+  omx_extra_bufs = 0;
   for (u32 i = 0; i < 2; i++) {
     u32 *p = port_def[i];
     memset(p, 0, sizeof port_def[i]);
@@ -235,6 +307,15 @@ static int open_omx(int w, int h)
       p[14] = (u32)((w + 31) & ~31);
       p[15] = (u32)((h + 31) & ~31);
       p[20] = OMX_COLOR_NV12;
+      if (__atomic_load_n(&direct_enabled, __ATOMIC_ACQUIRE) && p[5] + DIRECT_EXTRA <= MAX_BUFS) {
+        u32 orig = p[4];
+        p[4] = p[5] + DIRECT_EXTRA;
+        if (!comp->set_param(comp, OMX_IDX_PORT_DEF, p)) {
+          omx_extra_bufs = 1;
+          continue;
+        }
+        p[4] = orig;
+      }
     }
     if (comp->set_param(comp, OMX_IDX_PORT_DEF, p)) return 0;
   }
@@ -272,6 +353,7 @@ static int open_omx(int w, int h)
   for (u32 i = 0; i < port_def[1][4]; i++) {
     if (comp->fill_buf(comp, out_all[i])) return 0;
   }
+  check_direct_ready();
   return 1;
 }
 
@@ -357,6 +439,11 @@ static DWORD decoder_thread(void *unused)
         active_spec = want_spec;
         sys_lock_leave(&dec_lock);
         opened = open_omx(active_spec.w, active_spec.h) ? 1 : -1;
+        if (opened < 0 && omx_extra_bufs) {
+          if (!close_omx()) goto fail;
+          decoder_set_direct_enabled(0);
+          opened = open_omx(active_spec.w, active_spec.h) ? 1 : -1;
+        }
         if (opened < 0) {
           decoder_failed = 1;
           if (!close_omx()) goto fail;
@@ -544,11 +631,13 @@ static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
     sys_lock_leave(&dec_lock);
     return;
   }
+  int old = slot_newest;
   frame_w = (int)w;
   frame_h = (int)h;
   slot_newest = slot;
   gl_fresh = 1;
   frame_ts[slot] = ts;
+  direct_maybe_return(old);
   sys_lock_leave(&dec_lock);
   decoder_frames++;
   if (decoder_on_frame) decoder_on_frame();
@@ -561,6 +650,22 @@ static DWORD capture_thread(void *unused)
   for (;;) {
     WaitForSingleObject(ev_filled, 250);
     for (;;) {
+      omx_buf *ret = 0;
+      int active = 0;
+      sys_lock_enter(&dec_lock);
+      active = capture_on && running;
+      if (direct_back_out != direct_back_in) {
+        int k = direct_back[direct_back_out++ % OUT_QUEUE];
+        if (k >= 0 && k < direct_count) ret = out_all[k];
+      }
+      sys_lock_leave(&dec_lock);
+      if (ret) {
+        ret->filled = 0;
+        ret->offset = 0;
+        ret->flags = 0;
+        if (active && comp) comp->fill_buf(comp, ret);
+        continue;
+      }
       omx_buf *b = 0;
       int skip = 0;
       sys_lock_enter(&dec_lock);
@@ -573,6 +678,7 @@ static DWORD capture_thread(void *unused)
       }
       sys_lock_leave(&dec_lock);
       if (!b) break;
+      int held_direct = 0;
       if (b->filled) {
         omx_errors = 0;
         if (!__atomic_load_n(&carplay_busy, __ATOMIC_ACQUIRE)) {
@@ -583,25 +689,113 @@ static DWORD capture_thread(void *unused)
             if (skip) {
               if (!min_ts) decoder_frames++;
             } else {
-              store_frame(b, ts, start_gen);
+              int k = b->offset ? -1 : find_out_buf(b);
+              int published_direct = 0;
+              if (k >= 0) {
+                sys_lock_enter(&dec_lock);
+                if (capture_on && running && direct_mode == DECODER_DIRECT_ALL && !is_covered_frame(ts, start_gen, 0)) {
+                  int old = slot_newest;
+                  frame_w = active_spec.cw;
+                  frame_h = active_spec.ch;
+                  slot_newest = DIRECT_BASE + k;
+                  gl_fresh = 1;
+                  frame_ts[DIRECT_BASE + k] = ts;
+                  direct_maybe_return(old);
+                  published_direct = 1;
+                  held_direct = 1;
+                }
+                sys_lock_leave(&dec_lock);
+              }
+              if (published_direct) {
+                decoder_frames++;
+                if (decoder_on_frame) decoder_on_frame();
+              } else {
+                store_frame(b, ts, start_gen);
+                if (k >= 0) {
+                  sys_lock_enter(&dec_lock);
+                  if (capture_on && running && direct_mode == DECODER_DIRECT_PROBE && direct_held < 0) {
+                    direct_held = k;
+                    held_direct = 1;
+                  }
+                  sys_lock_leave(&dec_lock);
+                }
+              }
             }
           }
         }
       }
-      b->filled = 0;
-      b->offset = 0;
-      b->flags = 0;
-      int active;
-      sys_lock_enter(&dec_lock);
-      active = capture_on && running;
-      sys_lock_leave(&dec_lock);
-      if (active && comp) comp->fill_buf(comp, b);
+      if (!held_direct) {
+        b->filled = 0;
+        b->offset = 0;
+        b->flags = 0;
+        sys_lock_enter(&dec_lock);
+        active = capture_on && running;
+        sys_lock_leave(&dec_lock);
+        if (active && comp) comp->fill_buf(comp, b);
+      }
       sys_lock_enter(&dec_lock);
       copying = 0;
       sys_lock_leave(&dec_lock);
     }
   }
   return 0;
+}
+
+void decoder_set_direct_enabled(int on)
+{
+  __atomic_store_n(&direct_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int decoder_direct_buffers(u8 **data, int *stride, int *rows, u32 *gen)
+{
+  int n = 0;
+  if (!threads_ready) return 0;
+  sys_lock_enter(&dec_lock);
+  if (direct_ready && capture_on && running) {
+    n = direct_count;
+    *stride = direct_stride;
+    *rows = direct_rows;
+    *gen = direct_gen;
+    for (int i = 0; i < n; i++) data[i] = out_all[i]->data;
+  }
+  sys_lock_leave(&dec_lock);
+  return n;
+}
+
+void decoder_set_direct_mode(int mode, u32 gen)
+{
+  if (!threads_ready) return;
+  sys_lock_enter(&dec_lock);
+  if (direct_ready && gen == direct_gen) {
+    if (direct_held >= 0) {
+      int k = direct_held;
+      direct_held = -1;
+      direct_maybe_return(DIRECT_BASE + k);
+    }
+    if (direct_mode == DECODER_DIRECT_ALL && mode != DECODER_DIRECT_ALL) forget_direct_gl();
+    direct_mode = mode;
+  }
+  sys_lock_leave(&dec_lock);
+  SetEvent(ev_filled);
+}
+
+int decoder_direct_held(void)
+{
+  int k = -1;
+  if (!threads_ready) return -1;
+  sys_lock_enter(&dec_lock);
+  if (direct_ready && direct_mode == DECODER_DIRECT_PROBE) k = direct_held;
+  sys_lock_leave(&dec_lock);
+  return k;
+}
+
+void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len)
+{
+  if (!((len | (u32)(size_t)dst | (u32)(size_t)src) & 3u)) {
+    copy_plane_fast(dst, src, len, 1, len);
+  } else {
+    sys_copy(dst, src, len);
+  }
 }
 
 int decoder_prepare(void)
@@ -834,35 +1028,56 @@ int decoder_stopped(void)
   return res;
 }
 
-const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh)
+const u8 *decoder_take_gl(const u8 **uv, int *w, int *h, int *fresh, int *direct_idx)
 {
   const u8 *y = 0;
+  *direct_idx = -1;
   if (!threads_ready) return 0;
   sys_lock_enter(&dec_lock);
   if (slot_newest >= 0) {
     *fresh = gl_fresh || slot_gl != slot_newest;
     gl_fresh = 0;
-    slot_gl = slot_newest;
-    y = frame_buf[slot_gl];
+    if (slot_gl != slot_newest) {
+      int old_prev = slot_prev;
+      slot_prev = slot_gl >= DIRECT_BASE ? slot_gl : -1;
+      slot_gl = slot_newest;
+      direct_maybe_return(old_prev);
+    }
     *w = frame_w;
     *h = frame_h;
-    *uv = y + frame_w * frame_h;
+    if (slot_gl >= DIRECT_BASE) {
+      int k = slot_gl - DIRECT_BASE;
+      *direct_idx = k;
+      y = out_all[k]->data;
+      *uv = y + direct_stride * direct_rows;
+    } else {
+      y = frame_buf[slot_gl];
+      *uv = y + frame_w * frame_h;
+    }
   }
   sys_lock_leave(&dec_lock);
   return y;
 }
 
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, u32 *seq)
+const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *stride, u32 *seq)
 {
   const u8 *y = 0;
   if (!threads_ready) return 0;
   sys_lock_enter(&dec_lock);
   if (slot_newest >= 0 && decoder_frames != *seq) {
     slot_mirror = slot_newest;
-    y = frame_buf[slot_mirror];
     *w = frame_w;
     *h = frame_h;
-    *uv = y + frame_w * frame_h;
+    if (slot_mirror >= DIRECT_BASE) {
+      int k = slot_mirror - DIRECT_BASE;
+      *stride = direct_stride;
+      y = out_all[k]->data;
+      *uv = y + direct_stride * direct_rows;
+    } else {
+      *stride = frame_w;
+      y = frame_buf[slot_mirror];
+      *uv = y + frame_w * frame_h;
+    }
     *seq = decoder_frames;
   }
   sys_lock_leave(&dec_lock);
@@ -873,6 +1088,8 @@ void decoder_release_mirror(void)
 {
   if (!threads_ready) return;
   sys_lock_enter(&dec_lock);
+  int old = slot_mirror;
   slot_mirror = -1;
+  direct_maybe_return(old);
   sys_lock_leave(&dec_lock);
 }
