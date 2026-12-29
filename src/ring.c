@@ -19,6 +19,7 @@ static u32 guard_put;
 static int guard_valid;
 
 static u32 ring_at, ring_seen, ring_behind;
+static u32 cover_bytes, cover_mark_ts;
 static u32 first_seen_at, got_prev, got_moved_at;
 static int stream_begun, need_sps, ring_lost;
 static u32 frames_in;
@@ -119,6 +120,8 @@ int ring_open(void)
   ring_at = ring_seen = ring_mem->put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
+  cover_bytes = 0;
+  cover_mark_ts = 0;
   got_prev = ring_mem->got;
   got_moved_at = GetTickCount();
   stream_begun = 0;
@@ -140,6 +143,13 @@ void ring_mark_fresh_key(void)
   ring_lost = 0;
 }
 
+void ring_mark_covered(u32 covered_ts)
+{
+  if (!ring_mem) return;
+  cover_bytes = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
+  cover_mark_ts = covered_ts;
+}
+
 void ring_on_poll(int active, u32 stream)
 {
   if (active && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
@@ -152,6 +162,8 @@ void ring_discard(void)
   ring_at = ring_seen = ring_mem->put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
+  cover_bytes = 0;
+  cover_mark_ts = 0;
   need_sps = 1;
   ring_lost = 0;
 }
@@ -205,6 +217,8 @@ void ring_pump(u32 now)
   if (behind < ring_behind) {
     ring_at = ring_seen;
     ring_behind = 0;
+    cover_bytes = 0;
+    cover_mark_ts = 0;
     ring_lost = 1;
     return;
   }
@@ -230,6 +244,8 @@ void ring_pump(u32 now)
     u32 part = RING_SIZE - from;
     if (!n || n > RING_SIZE - 8) {
       ring_at = ring_seen;
+      cover_bytes = 0;
+      cover_mark_ts = 0;
       ring_lost = 1;
       break;
     }
@@ -240,12 +256,20 @@ void ring_pump(u32 now)
     u32 next = part < n ? padded - part : from + padded;
     if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {
       ring_at = ring_mem->put;
+      cover_bytes = 0;
+      cover_mark_ts = 0;
       ring_lost = 1;
       break;
     }
     behind = (ring_mem->put - next + RING_SIZE) % RING_SIZE;
     ring_at = next;
-    if (n != 8) dispatch_frame(n, now);
+    u32 rec_bytes = 4u + padded;
+    u32 frame_ts = now;
+    if (cover_bytes) {
+      frame_ts = cover_mark_ts;
+      cover_bytes = rec_bytes >= cover_bytes ? 0 : cover_bytes - rec_bytes;
+    }
+    if (n != 8) dispatch_frame(n, frame_ts);
   }
   ring_behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
   if (ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 && ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {

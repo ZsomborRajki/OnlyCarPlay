@@ -209,7 +209,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
-  int ready = 0, live_open = 0, lent = 0, displaced = 0;
+  int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0;
   (void)unused;
   sys_touch_stack(8);
   for (;; ring_wait((draining || reset_pending) ? 10 : (ready && (active || wanted)) ? 4 : 100)) {
@@ -235,7 +235,8 @@ static DWORD carplay_worker(void *unused)
         end_session(CARPLAY_LIVE_IDLE);
       }
       if (carplay_live > 0) carplay_live = CARPLAY_LIVE_IDLE;
-      lent = displaced = 0;
+      lent = displaced = was_busy = 0;
+      covered_at = 0;
       finish_request(ready);
     }
     if (draining) {
@@ -294,6 +295,8 @@ static DWORD carplay_worker(void *unused)
       }
       if (!dipo_poll(refused)) {
         handle_dipo_lost(&ready, &live_open, &lent, &displaced);
+        was_busy = 0;
+        covered_at = 0;
         continue;
       }
       polled = 1;
@@ -307,11 +310,16 @@ static DWORD carplay_worker(void *unused)
     }
     if (displaced && !away && !carplay_busy) cam_state = CAM_NONE;
     displaced = away;
+    if (carplay_busy) {
+      covered_at = now ? now : 1u;
+      decoder_set_cover_ts(covered_at);
+      if (live_open) ring_mark_covered(covered_at);
+      was_busy = 1;
+    } else if (was_busy) {
+      was_busy = 0;
+      if (live_open && covered_at) ring_mark_covered(covered_at);
+    }
     if (carplay_busy || away || (lent && layout_pending)) {
-      if (carplay_busy) {
-        covered_at = now ? now : 1u;
-        decoder_set_cover_ts(covered_at);
-      }
       if (live_open) lent = 1;
       dipo_taken = 0;
       changed = now;

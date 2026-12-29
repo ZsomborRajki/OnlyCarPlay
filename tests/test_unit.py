@@ -45,6 +45,7 @@ STORIES = [
     "slowrelease", "restart_tile", "settings_modal",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
+    "popupcopy", "popupunread",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -734,6 +735,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?timerId"):
         r = u32(arg(0))
     elif n.startswith("?activate@QMetaObject"):
+        drawn["signals"] = drawn.get("signals", 0) + 1
         soon_done.append((now + .03, lambda: emit("frameReady()")))
     elif n.startswith("?requestActivate@QWindow"):
         activations.append(now)
@@ -3186,6 +3188,83 @@ def popupguard():
           until(lambda: drawn["n"] > before and props["live"] == 2, 700) and
           Car.says == [3, 3] and Decoder.freed == 0,
           (drawn["n"] - before, props, Car.says, Decoder.freed))
+
+
+def popupcopy():
+    connected()
+    live()
+    advance(1200)
+    Decoder.copy_delay = 300
+    check("a frame copy is suspended before the popup opens", until(lambda: Decoder.copying, 1000))
+    Car.menu(5)
+    check("popup enters covered state while copy is suspended",
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3, 250), props)
+    before_signals = drawn.get("signals", 0)
+    before_drawn = drawn["n"]
+    check("suspended copy finishes while popup is still open", until(lambda: Decoder.copying is None, 500))
+    advance(50)
+    check("copy finishing during popup does not emit frameReady or draw",
+          drawn.get("signals", 0) == before_signals and drawn["n"] == before_drawn and props["live"] == 3,
+          (drawn.get("signals", 0) - before_signals, drawn["n"] - before_drawn, props))
+    Car.menu(3)
+    check("popup clears cleanly after suppressed copy",
+          until(lambda: props["live"] == 2 and drawn["n"] > before_drawn, 600), props)
+    advance(100)
+    Decoder.copy_delay = 600
+    check("second frame copy is suspended before popup", until(lambda: Decoder.copying, 1000))
+    orig_write = Car.write
+    Car.write = lambda *_: 20
+    Car.menu(5)
+    check("second popup enters covered state",
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3, 250), props)
+    Car.menu(3)
+    check("popup clears while pre-popup copy is still suspended", Decoder.copying is not None)
+    before_signals = drawn.get("signals", 0)
+    before_drawn = drawn["n"]
+    check("pre-popup copy finishes after clear", until(lambda: Decoder.copying is None, 800))
+    advance(120)
+    check("copy outlasting popup cannot publish stale frame or activate playback",
+          drawn.get("signals", 0) == before_signals and drawn["n"] == before_drawn and props["live"] != 2,
+          (drawn.get("signals", 0) - before_signals, drawn["n"] - before_drawn, props))
+    Car.write = orig_write
+    check("first post-clear picture resumes promptly after suppressed copy",
+          until(lambda: drawn["n"] > before_drawn and props["live"] == 2, 700) and
+          Car.says == [3] and Decoder.freed == 0,
+          (drawn["n"] - before_drawn, props, Car.says, Decoder.freed))
+
+
+def popupunread():
+    connected()
+    live()
+    advance(700)
+    Car.menu(5)
+    check("popup enters covered state",
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3, 250), props)
+    Decoder.delay = 5000
+    Decoder.ready = now + 5000
+    advance(700)
+    check("decoder queue filled and unread records remain in ring during popup",
+          len(Car.sent) > len(Decoder.given) + 28, (len(Car.sent), len(Decoder.given)))
+    orig_write = Car.write
+    Car.write = lambda *_: 20
+    frozen_sent = len(Car.sent)
+    before_signals = drawn.get("signals", 0)
+    before_drawn = drawn["n"]
+    Car.menu(3)
+    advance(100)
+    Decoder.delay = 0
+    Decoder.ready = now
+    advance(400)
+    check("unread popup ring records update decoder references without publishing or activating",
+          len(Decoder.given) == frozen_sent and drawn.get("signals", 0) == before_signals and
+          drawn["n"] == before_drawn and props["live"] != 2,
+          (len(Decoder.given), frozen_sent, drawn.get("signals", 0) - before_signals,
+           drawn["n"] - before_drawn, props))
+    Car.write = orig_write
+    check("first post-clear picture resumes promptly without display restart",
+          until(lambda: drawn["n"] > before_drawn and props["live"] == 2, 700) and
+          Car.says == [3] and Car.lost == 0 and Decoder.freed == 0,
+          (drawn["n"] - before_drawn, props, Car.says, Car.lost, Decoder.freed))
 
 
 def refused():

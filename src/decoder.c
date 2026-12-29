@@ -77,7 +77,7 @@ static u32 frame_ts[4];
 static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
 static int gl_fresh, capture_on, copying;
-static u32 cover_ts;
+static u32 cover_ts, cover_gen;
 
 static struct {
   HANDLE dll;
@@ -499,7 +499,16 @@ static int pick_free_slot(u32 need)
   return slot;
 }
 
-static void store_frame(const omx_buf *b)
+static int is_covered_frame(u32 ts, u32 start_gen, u32 *min_ts_out)
+{
+  u32 min_ts = __atomic_load_n(&cover_ts, __ATOMIC_ACQUIRE);
+  if (min_ts_out) *min_ts_out = min_ts;
+  if (__atomic_load_n(&carplay_busy, __ATOMIC_ACQUIRE) != 0) return 1;
+  if (__atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE) != start_gen) return 1;
+  return min_ts && ts && (int)(ts - min_ts) <= 0;
+}
+
+static void store_frame(const omx_buf *b, u32 ts, u32 start_gen)
 {
   const u32 *p = port_def[1];
   u32 stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
@@ -525,7 +534,7 @@ static void store_frame(const omx_buf *b)
     bench_count++;
   }
   sys_lock_enter(&dec_lock);
-  if (!capture_on || !running) {
+  if (!capture_on || !running || is_covered_frame(ts, start_gen, 0)) {
     sys_lock_leave(&dec_lock);
     return;
   }
@@ -533,7 +542,7 @@ static void store_frame(const omx_buf *b)
   frame_h = (int)h;
   slot_newest = slot;
   gl_fresh = 1;
-  frame_ts[slot] = buf_timestamp(b);
+  frame_ts[slot] = ts;
   sys_lock_leave(&dec_lock);
   decoder_frames++;
   if (decoder_on_frame) decoder_on_frame();
@@ -560,17 +569,16 @@ static DWORD capture_thread(void *unused)
       if (!b) break;
       if (b->filled) {
         omx_errors = 0;
-        u32 min_ts = __atomic_load_n(&cover_ts, __ATOMIC_ACQUIRE);
-        int stale = __atomic_load_n(&carplay_busy, __ATOMIC_ACQUIRE) != 0;
-        if (!stale && min_ts) {
+        if (!__atomic_load_n(&carplay_busy, __ATOMIC_ACQUIRE)) {
+          u32 start_gen = __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
+          u32 min_ts = 0;
           u32 ts = buf_timestamp(b);
-          stale = ts && (int)(ts - min_ts) <= 0;
-        }
-        if (!stale) {
-          if (skip) {
-            if (!min_ts) decoder_frames++;
-          } else {
-            store_frame(b);
+          if (!is_covered_frame(ts, start_gen, &min_ts)) {
+            if (skip) {
+              if (!min_ts) decoder_frames++;
+            } else {
+              store_frame(b, ts, start_gen);
+            }
           }
         }
       }
@@ -687,6 +695,7 @@ int decoder_frame_since(u32 since)
 void decoder_set_cover_ts(u32 ts)
 {
   __atomic_store_n(&cover_ts, ts, __ATOMIC_RELEASE);
+  if (ts) __atomic_add_fetch(&cover_gen, 1, __ATOMIC_RELEASE);
 }
 
 void decoder_stop(void)

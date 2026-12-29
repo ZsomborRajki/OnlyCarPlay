@@ -78,6 +78,7 @@ void ring_pump(u32 now);
 int ring_needs_sps(void);
 int ring_was_lost(void);
 void ring_mark_fresh_key(void);
+void ring_mark_covered(u32 covered_ts);
 u32 ring_frames_in(void);
 
 int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr);
