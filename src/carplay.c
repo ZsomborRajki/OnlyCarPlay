@@ -338,7 +338,7 @@ poll_again:
       changed = now;
       tries = 0;
       carplay_live = CARPLAY_LIVE_PAUSED;
-      wait_for_poll = carplay_busy && !resuming && !dipo_pending_echo &&
+      wait_for_poll = carplay_busy && !dipo_pending_echo &&
                       (dipo_st.status == SAID_CAMERA || dipo_st.status == SAID_CALL ||
                        dipo_st.status == SAID_OFF || dipo_st.status == SAID_POPUP);
       if (live_open && polled && !dipo_st.stream) ring_discard();

@@ -3244,6 +3244,26 @@ def inactivewait():
     advance(100)
     Car.connect()
     check("rapid reconnect restores video", until(lambda: props["live"] == 2 and Car.stream, 6000), props)
+    Car.menu(5)
+    advance(450)
+    check("popup keeps the stream running", props["live"] == 3 and Car.stream, props)
+    Decoder.deaf = True
+    Car.menu(3)
+    Car.worker_waits.clear()
+    advance(500)
+    check("waiting for a fresh frame keeps the 4 ms fallback",
+          props["live"] == 1 and Car.stream and Car.worker_waits and
+          all(ms == 4 for _, ms, _ in Car.worker_waits), (props, Car.worker_waits[-3:]))
+    Car.menu(0)
+    advance(450)
+    check("camera interrupts resume and stops the stream",
+          now_is("live", "covered", "requested") == (3, 1, 1) and not Car.stream, props)
+    measure("camera interrupting popup resume")
+    Decoder.deaf = False
+    before = drawn["n"]
+    Car.menu(3)
+    check("camera return after interrupted resume restores video and touch",
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and tap(), props)
 
 
 def cameratouch():
