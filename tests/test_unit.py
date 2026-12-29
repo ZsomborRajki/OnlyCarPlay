@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -40,7 +41,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "clusterstaged", "clustershortmap",
+    "clusterstaged", "clustermixed", "clustershortmap",
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
@@ -251,8 +252,9 @@ class Cluster:
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     opened_dtd = False
     restore_failures = 0
-    patterned = STORY in ("clusterscale", "clusterscalestock", "clusterstaged")
-    allocations, row_copies = {}, 0
+    patterned = STORY in ("clusterscale", "clusterscalestock", "clusterstaged", "clustermixed")
+    allocations, row_copies = {}, Counter()
+    nocache = set()
 
 
 class Decoder:
@@ -338,8 +340,11 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
-        if count == 640 * 4 and any(buf <= dst < buf + 640 * 480 * 4 for buf in Cluster.buffers.values()):
-            Cluster.row_copies += 1
+        if count == 640 * 4:
+            for phys, buf in Cluster.buffers.items():
+                if buf <= dst < buf + 640 * 480 * 4:
+                    Cluster.row_copies[phys] += 1
+                    break
         if Decoder.copy_delay and count == 748:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -460,7 +465,7 @@ def on_call(_uc, at, _size, _):
                 protect = 0x04
                 if addr in Cluster.buffers.values():
                     blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
-                    if STORY == "clusterstaged" and addr % 16 == 0:
+                    if addr in Cluster.nocache:
                         protect |= 0x200
                 w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, 0x20000)
                 r = sz
@@ -581,6 +586,8 @@ def on_call(_uc, at, _size, _):
             buf = (base_a + 31) & ~15
             if STORY == "clusterstaged" and not Cluster.buffers:
                 buf += 4
+            if STORY in ("clusterstaged", "clustermixed") and Cluster.buffers:
+                Cluster.nocache.add(buf)
             Cluster.allocations[buf] = base_a
             uc.mem_write(buf - 8, b"\xA5" * 8)
             uc.mem_write(buf + size, b"\xA5" * 8)
@@ -2643,12 +2650,22 @@ def clusterscale():
             check("mirror stores stay within the mapped image",
                   uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
     direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
-    check("%d BGRA row copies across %d flips match the selected path" % (Cluster.row_copies, len(Cluster.writes)),
-          Cluster.row_copies == (0 if direct else 480 * len(Cluster.writes)),
-          (Cluster.row_copies, len(Cluster.writes)))
+    flips = Counter(first for first, _ in Cluster.writes)
+    check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
+          set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
+    total = 0
+    for i, phys in enumerate(Cluster.buffers):
+        eligible = direct and (STORY != "clustermixed" or i == 0)
+        expected = 0 if eligible else 480 * flips[phys]
+        total += expected
+        copies = Cluster.row_copies[phys]
+        check("surface %d has %d BGRA row copies across %d flips" % (i, copies, flips[phys]),
+              copies == expected, (copies, expected))
+    check("total BGRA row copies match the selected paths", sum(Cluster.row_copies.values()) == total,
+          (Cluster.row_copies, total))
 
 
-clusterscalestock = clusterstaged = clusterscale
+clusterscalestock = clusterstaged = clustermixed = clusterscale
 
 
 def clustershortmap():
