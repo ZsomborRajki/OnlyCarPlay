@@ -418,31 +418,70 @@ static int open_cluster(void)
   return OPEN_OK;
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int direct)
+static void render_pair(u8 *dst, const u8 *y0, const u8 *y1, const u8 *uv, int direct)
 {
   static u32 row_bgra[2 * DISP_W] __attribute__((aligned(64)));
-  static u8 raw_y0[DISP_W + 4] __attribute__((aligned(64)));
-  static u8 raw_y1[DISP_W + 4] __attribute__((aligned(64)));
-  static u8 raw_uv[DISP_W + 4] __attribute__((aligned(64)));
+  u32 *out = direct ? (u32 *)(void *)dst : row_bgra;
+  nv12_two_rows_to_bgra(out, out + DISP_W, y0, y1, uv, DISP_W);
+  if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
+}
+
+#if IPLAYVIEW_CROP_CHECK
+typedef struct {
+  u8 rows[DISP_H * 3 / 2][DISP_W + 4];
+  int pad;
+  mirror_generation generation;
+} mirror_crop;
+
+static mirror_crop crops[2] __attribute__((aligned(64)));
+
+__attribute__((target("neon")))
+static int same_crop(const mirror_crop *a, const mirror_crop *b)
+{
+  typedef u32 block __attribute__((vector_size(16), aligned(1), may_alias));
+  if (a->generation.decoder != b->generation.decoder || a->generation.cover != b->generation.cover) return 0;
+  for (int r = 0; r < DISP_H * 3 / 2; r++) {
+    const block *x = (const block *)(a->rows[r] + a->pad);
+    const block *y = (const block *)(b->rows[r] + b->pad);
+    block diff = {0};
+    for (int i = 0; i < DISP_W / 16; i += 4) {
+      diff |= (x[i] ^ y[i]) | (x[i + 1] ^ y[i + 1]) | (x[i + 2] ^ y[i + 2]) | (x[i + 3] ^ y[i + 3]);
+    }
+    if (__builtin_reduce_or(diff)) return 0;
+  }
+  return 1;
+}
+#endif
+
+static void prepare_nv12(const u8 *y, const u8 *uv, int w, int h, int pitch)
+{
   int left = ((w - DISP_W) / 2) & ~1;
-  int max_trim = h - DISP_H;
-  int trim = BOTTOM_TRIM;
-  if (trim > max_trim) trim = max_trim;
-  int top = (h - DISP_H - trim) & ~1;
+  int top = (h - DISP_H - BOTTOM_TRIM) & ~1;
   if (top < 0) top = 0;
   int pad = left & 3;
-  u32 copy_len = (u32)(DISP_W + (pad ? 4 : 0));
-  for (int r = 0; r < DISP_H; r += 2, dst += DISP_W * 8) {
-    const u8 *y0 = y + (top + r) * pitch + left;
-    const u8 *y1 = y0 + pitch;
-    const u8 *uvr = uv + ((top + r) / 2) * pitch + left;
-    decoder_copy_uncached(raw_y0, y0 - pad, copy_len);
-    decoder_copy_uncached(raw_y1, y1 - pad, copy_len);
-    decoder_copy_uncached(raw_uv, uvr - pad, copy_len);
-    u32 *out0 = direct ? (u32 *)(void *)dst : row_bgra;
-    u32 *out1 = out0 + DISP_W;
-    nv12_two_rows_to_bgra(out0, out1, raw_y0 + pad, raw_y1 + pad, raw_uv + pad, DISP_W);
-    if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
+  u32 len = DISP_W + (pad ? 4 : 0);
+#if IPLAYVIEW_CROP_CHECK
+  mirror_crop *crop = &crops[buf_idx];
+  crop->pad = pad;
+#else
+  static u8 y0[DISP_W + 4] __attribute__((aligned(64)));
+  static u8 y1[DISP_W + 4] __attribute__((aligned(64)));
+  static u8 chroma[DISP_W + 4] __attribute__((aligned(64)));
+  u8 *dst = buf_virt[buf_idx];
+  int direct = direct_bgra[buf_idx];
+#endif
+  for (int r = 0; r < DISP_H; r += 2) {
+#if IPLAYVIEW_CROP_CHECK
+    u8 *y0 = crop->rows[r], *y1 = crop->rows[r + 1], *chroma = crop->rows[DISP_H + r / 2];
+#endif
+    const u8 *src = y + (top + r) * pitch + left - pad;
+    decoder_copy_uncached(y0, src, len);
+    decoder_copy_uncached(y1, src + pitch, len);
+    decoder_copy_uncached(chroma, uv + ((top + r) / 2) * pitch + left - pad, len);
+#if !IPLAYVIEW_CROP_CHECK
+    render_pair(dst, y0 + pad, y1 + pad, chroma + pad, direct);
+    dst += DISP_W * 8;
+#endif
   }
 }
 
@@ -471,6 +510,32 @@ static int mirror_visible(int w, int h)
 {
   return !stopping && carplay_is_showing() && w == carplay_w && h == carplay_h;
 }
+
+#if IPLAYVIEW_CROP_CHECK
+static int needs_render(int w, int h)
+{
+  u32 a, b, order;
+  if (try_marked || !owning || !same_crop(&crops[buf_idx], &crops[buf_idx ^ 1])) return 1;
+  if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
+  if (!mirror_visible(w, h)) {
+    diag_mirror_cancelled();
+    close_cluster();
+    return 0;
+  }
+  return a != buf_phys[buf_idx ^ 1] || b != a || (order & ORDER_MASK) != ORDER_OURS;
+}
+
+static void render_crop(void)
+{
+  const mirror_crop *crop = &crops[buf_idx];
+  int pad = crop->pad;
+  u8 *dst = buf_virt[buf_idx];
+  for (int r = 0; r < DISP_H; r += 2, dst += DISP_W * 8) {
+    render_pair(dst, crop->rows[r] + pad, crop->rows[r + 1] + pad,
+                crop->rows[DISP_H + r / 2] + pad, direct_bgra[buf_idx]);
+  }
+}
+#endif
 
 #if IPLAYVIEW_DIAG
 static int submit_frame(mirror_generation generation, int w, int h, u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t)
@@ -611,18 +676,28 @@ static DWORD cluster_thread(void *unused)
     if (y) {
       int render = dev_state > 0 && !stopping && w >= DISP_W && h >= DISP_H;
 #if IPLAYVIEW_DIAG
-      u64 conv_start_t = 0, conv_end_t = 0;
+      u64 conv_start_t = 0;
       if (render) {
         if (prev_seq && next_seq > prev_seq + 1u) diag_superseded_mirror(next_seq - prev_seq - 1u);
         prev_seq = next_seq;
         conv_start_t = diag_now();
-        render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, direct_bgra[buf_idx]);
-        conv_end_t = diag_now();
       }
-#else
-      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, direct_bgra[buf_idx]);
 #endif
+      if (render) prepare_nv12(y, uv, w, h, pitch);
+#if IPLAYVIEW_CROP_CHECK
       mirror_generation generation = decoder_release_mirror();
+      if (render && !stopping) {
+        crops[buf_idx].generation = generation;
+        render = needs_render(w, h);
+        if (render) render_crop();
+      }
+#endif
+#if IPLAYVIEW_DIAG
+      u64 conv_end_t = render ? diag_now() : 0;
+#endif
+#if !IPLAYVIEW_CROP_CHECK
+      mirror_generation generation = decoder_release_mirror();
+#endif
       if (stopping) {
         if (render) diag_mirror_cancelled();
         close_cluster();

@@ -48,7 +48,7 @@ def build_binary():
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
     diag = os.environ.get("IPLAYVIEW_DIAG") == "1"
-    for option in ("IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIAG"):
+    for option in ("IPLAYVIEW_CROP_CHECK", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIAG"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
     if diag and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1":
@@ -96,6 +96,7 @@ def package():
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
     diag = os.environ.get("IPLAYVIEW_DIAG") == "1"
+    (OUT / "crop-check").write_text("1" if os.environ.get("IPLAYVIEW_CROP_CHECK") == "1" else "0")
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     (OUT / "diag").write_text("1" if diag else "0")
     (OUT / "diag-no-mirror").write_text("1" if diag and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1" else "0")
