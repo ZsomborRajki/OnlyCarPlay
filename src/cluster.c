@@ -66,7 +66,7 @@ static volatile int owning, writing_regs, stopping;
 static volatile int enabled = 1, crop_mode = 0, crop_trim = 32;
 static volatile u32 cfg_rev;
 static volatile int dev_state, held, worker_started, worker_done;
-static int buf_idx, uncovered, try_marked;
+static int buf_idx, uncovered, try_marked, own_marked;
 static u32 frame_count, reclaim_count, last_flip_at;
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
@@ -294,9 +294,12 @@ static void release_surface(void)
       if (!reg_write_pair(car_phys[0], car_phys[1])) return;
     }
     Sleep(3 * MIN_FLIP_MS);
+    owning = 0;
+  }
+  if (own_marked) {
     path_own(w);
     DeleteFileW(w);
-    owning = 0;
+    own_marked = 0;
   }
   for (int i = 1; i >= 0; i--) {
     if (ugm_opened[i]) gfx.ugm_close(ugm_obj[i].body);
@@ -382,6 +385,7 @@ static int open_cluster(void)
     release_surface();
     return 0;
   }
+  own_marked = 1;
   frame_count = reclaim_count = 0;
   buf_idx = 0;
   last_flip_at = GetTickCount() - MIN_FLIP_MS;
@@ -484,7 +488,7 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
   writing_regs = 1;
   __sync_synchronize();
-  if (stopping || !enabled) {
+  if (stopping || !enabled || !carplay_is_showing()) {
     writing_regs = 0;
     close_cluster();
     return 0;
