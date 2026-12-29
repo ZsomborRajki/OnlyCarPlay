@@ -10,6 +10,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from frame_trace import FrameTrace
+
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
@@ -235,6 +237,7 @@ files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}
 work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
 track_frames = STORY in ("speed", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey")
 outputs, renders, flips = [], [], []
+frame_trace = FrameTrace()
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -795,17 +798,22 @@ def on_call(_uc, at, _size, _):
         drawn["abuf"] = arg(1)
     elif n == "glVertexAttribPointer":
         drawn["vptr"] = (drawn.get("abuf", 0), arg(5))
+    elif n == "glActiveTexture":
+        frame_trace.unit = arg(0)
     elif n == "glBindTexture":
-        drawn["bind"] = arg(1)
+        frame_trace.bind(arg(0), arg(1))
     elif n == "glTexImage2D":
         work["uploaded"] += arg(3) * arg(4) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4)
         drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
-        drawn.setdefault("tex", set()).add(drawn.get("bind"))
+        if track_frames and arg(6) == 0x1909:
+            frame_trace.upload(arg(0), arg(1), drawn[0x1909])
+        drawn.setdefault("tex", set()).add(frame_trace.bindings.get(frame_trace.unit))
     elif n == "glTexSubImage2D":
         work["uploaded"] += arg(4) * arg(5) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4)
         if arg(6) == 0x1909 and track_frames:
-            drawn[0x1909] = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
-        drawn.setdefault("sub", set()).add(drawn.get("bind"))
+            image = (arg(4), arg(5), bytes(uc.mem_read(arg(8), 8)))
+            frame_trace.upload(arg(0), arg(1), image, sub=True, offset=(arg(2), arg(3)))
+        drawn.setdefault("sub", set()).add(frame_trace.bindings.get(frame_trace.unit))
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
@@ -822,11 +830,11 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
-            if track_frames and 0x1909 in drawn:
-                seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
+            if track_frames:
+                seq = frame_trace.sampled()
                 if STORY == "speed":
                     renders.append((seq, now))
-                elif seq < len(Car.sent_at):
+                elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
