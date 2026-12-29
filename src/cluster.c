@@ -55,11 +55,12 @@ static struct {
   BOOL (*ioctl)(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, void *);
 } gfx;
 
-static HANDLE dtd_handle;
+static HANDLE dtd_handle, worker_event;
 static gfx_obj ugm_obj[2] __attribute__((aligned(64)));
 static int ugm_ctor_done[2], ugm_opened[2];
 static void *pixmap[2];
 static u8 *buf_virt[2];
+static int direct_bgra[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
@@ -218,13 +219,22 @@ static int is_our_addr(u32 a)
   return a && (a == buf_phys[0] || a == buf_phys[1]);
 }
 
-static int is_writable(const u8 *p)
+static int is_writable(const u8 *p, int *direct)
 {
   mem_info m;
   memset(&m, 0, sizeof m);
-  if (!p || ((u32)(size_t)p & 3u) || !gfx.vquery(p, &m, sizeof m)) return 0;
+  u32 addr = (u32)(size_t)p;
+  if (!addr || (addr & 3u) || addr > 0xFFFFFFFFu - DISP_BYTES) return 0;
+  DWORD queried = gfx.vquery(p, &m, sizeof m);
+  if (!queried || addr < (u32)(size_t)m.base) return 0;
   if (m.state != 0x1000 || (m.protect & 0x101u) || !(m.protect & 0x44u)) return 0;
-  u32 off = (u32)(p - (const u8 *)m.base);
+  u32 off = addr - (u32)(size_t)m.base;
+#if IPLAYVIEW_DIRECT_BGRA
+  if (direct) *direct = queried == sizeof m && !(addr & 15u) && m.protect == 0x04 &&
+                        (m.type == 0x20000 || m.type == 0x40000);
+#else
+  (void)direct;
+#endif
   return off < m.size && DISP_BYTES <= m.size - off;
 }
 
@@ -287,7 +297,7 @@ static void release_surface(void)
       memset(&info, 0, sizeof info);
       if (uncovered) gfx.surf_info(0, 1, &info);
       if (uncovered && info.w == DISP_W && info.h == DISP_H &&
-          is_writable((u8 *)(size_t)info.shown) && is_writable((u8 *)(size_t)info.back)) {
+          is_writable((u8 *)(size_t)info.shown, 0) && is_writable((u8 *)(size_t)info.back, 0)) {
         sys_zero((void *)(size_t)info.shown, DISP_BYTES);
         sys_zero((void *)(size_t)info.back, DISP_BYTES);
       }
@@ -367,7 +377,7 @@ static int open_cluster(void)
     gfx.ugm_ctor(ugm_obj[i].body);
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
-    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va)) {
+    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, &direct_bgra[i])) {
       release_surface();
       return 0;
     }
@@ -392,15 +402,25 @@ static int open_cluster(void)
   return 1;
 }
 
-static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch)
+static inline void render_row(u8 *dst, const u8 *y, const u8 *uv, int direct)
+{
+  static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
+  nv12_row_to_bgra(direct ? (u32 *)(void *)dst : row_bgra, y, uv, DISP_W);
+  if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
+}
+
+static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pitch, int direct)
 {
   static const u16 mode_w[4] = { 748, 704, 640, 748 };
   static const u16 mode_h[4] = { 560, 528, 480, 620 };
-  static u32 row_bgra[DISP_W] __attribute__((aligned(64)));
   static u8 scaled_y[DISP_W] __attribute__((aligned(64)));
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
   static int map_src_w;
+#if IPLAYVIEW_NEON_SCALE
+  static nv12_lookup lookup_y[DISP_W / 16], lookup_uv[DISP_W / 16];
+  static int use_lookups;
+#endif
   int mode = crop_mode & 3;
   int src_w = mode_w[mode];
   int src_h = mode_h[mode];
@@ -415,14 +435,16 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pi
   if (top < 0) top = 0;
   if (src_w == DISP_W && src_h == DISP_H) {
     for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
-      nv12_row_to_bgra(row_bgra, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, DISP_W);
-      sys_copy(dst, row_bgra, sizeof row_bgra);
+      render_row(dst, y + (top + r) * pitch + left, uv + ((top + r) / 2) * pitch + left, direct);
     }
     return;
   }
   if (map_src_w != src_w) {
     for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
     for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
+#if IPLAYVIEW_NEON_SCALE
+    use_lookups = nv12_build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w, DISP_W);
+#endif
     map_src_w = src_w;
   }
   int prev_uv = -1;
@@ -430,10 +452,18 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pi
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
     const u8 *yr = y + sy * pitch + left;
+#if IPLAYVIEW_NEON_SCALE
+    if (use_lookups) nv12_scale_row(scaled_y, yr, lookup_y, DISP_W);
+    else
+#endif
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
     int uv_row = sy >> 1;
     if (uv_row != prev_uv) {
       const u8 *uvr = uv + uv_row * pitch + left;
+#if IPLAYVIEW_NEON_SCALE
+      if (use_lookups) nv12_scale_row(scaled_uv, uvr, lookup_uv, DISP_W);
+      else
+#endif
       if (!((size_t)uvr & 1u)) {
         const u16 *uvr16 = (const u16 *)(const void *)uvr;
         for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
@@ -446,8 +476,7 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h, int pi
       }
       prev_uv = uv_row;
     }
-    nv12_row_to_bgra(row_bgra, scaled_y, scaled_uv, DISP_W);
-    sys_copy(dst, row_bgra, sizeof row_bgra);
+    render_row(dst, scaled_y, scaled_uv, direct);
   }
 }
 
@@ -468,26 +497,14 @@ static int fail_cluster(void)
   return 0;
 }
 
-static int push_frame(const u8 *y, const u8 *uv, int w, int h, int pitch)
+static int mirror_visible(int w, int h)
 {
-  u32 a = 0, b = 0, order = 0, t = GetTickCount();
-  if (held || dev_state < 0) return 0;
-  if (stopping || !enabled) {
-    close_cluster();
-    return 0;
-  }
-  if (w < DISP_W || h < DISP_H) return 0;
-  if (!dev_state) {
-    if (!open_cluster()) {
-      set_try_marker(0);
-      if (enabled && !stopping) dev_state = -1;
-      return 0;
-    }
-    dev_state = 1;
-    t = GetTickCount();
-  }
-  if (frame_count && t - last_flip_at < MIN_FLIP_MS) Sleep(MIN_FLIP_MS - (t - last_flip_at));
-  render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch);
+  return !stopping && enabled && carplay_is_showing() && w == carplay_w && h == carplay_h;
+}
+
+static int submit_frame(mirror_generation generation, int w, int h)
+{
+  u32 a = 0, b = 0, order = 0;
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
   if (owning && !(is_our_addr(a) && is_our_addr(b))) {
     u32 cur[2] = { 0, 0 };
@@ -497,10 +514,15 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h, int pitch)
     car_phys[1] = b;
   }
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
+  if (!mirror_visible(w, h) || !decoder_begin_mirror_flip(generation, buf_virt[buf_idx], DISP_BYTES)) {
+    close_cluster();
+    return 0;
+  }
   writing_regs = 1;
   __sync_synchronize();
-  if (stopping || !enabled || !carplay_is_showing()) {
+  if (!mirror_visible(w, h)) {
     writing_regs = 0;
+    decoder_end_mirror_flip();
     close_cluster();
     return 0;
   }
@@ -508,7 +530,12 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h, int pitch)
   int ok = reg_write_pair(buf_phys[buf_idx], buf_phys[buf_idx]);
   __sync_synchronize();
   writing_regs = 0;
+  int current = decoder_end_mirror_flip();
   if (!ok) return fail_cluster();
+  if (!current || !mirror_visible(w, h)) {
+    close_cluster();
+    return 0;
+  }
   last_flip_at = GetTickCount();
   buf_idx ^= 1;
   if ((order & ORDER_MASK) != ORDER_OURS) {
@@ -520,9 +547,20 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h, int pitch)
   return 1;
 }
 
+void cluster_wake(void)
+{
+  if (worker_event) SetEvent(worker_event);
+}
+
+static void wait_cluster(u32 ms)
+{
+  if (worker_event) WaitForSingleObject(worker_event, ms);
+  else Sleep(ms);
+}
+
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0, seen_rev = 0;
+  u32 seq = 0, seen_rev = 0, deadline = GetTickCount();
   (void)unused;
   sys_touch_stack(6);
   while (!stopping) {
@@ -530,7 +568,13 @@ static DWORD cluster_thread(void *unused)
       if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
       seq = 0;
       seen_rev = cfg_rev;
-      Sleep(100);
+      wait_cluster(100);
+      deadline = GetTickCount();
+      continue;
+    }
+    u32 start = GetTickCount();
+    if ((int)(deadline - start) > 0) {
+      wait_cluster(deadline - start);
       continue;
     }
     if (seen_rev != cfg_rev) {
@@ -539,13 +583,36 @@ static DWORD cluster_thread(void *unused)
     }
     const u8 *uv = 0;
     int w = 0, h = 0, pitch = 0;
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &seq);
-    if (y) {
-      if (!push_frame(y, uv, w, h, pitch) && dev_state < 0) enabled = 0;
+    u32 next_seq = seq;
+    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &next_seq, worker_event);
+    if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
       decoder_release_mirror();
-      Sleep(CADENCE_MS);
+      if (stopping || !enabled || !carplay_is_showing()) continue;
+      if (open_cluster()) {
+        dev_state = 1;
+        deadline = GetTickCount();
+      } else {
+        set_try_marker(0);
+        if (enabled && !stopping) {
+          dev_state = -1;
+          enabled = 0;
+        }
+      }
+      continue;
+    }
+    seq = next_seq;
+    if (y) {
+      int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h, pitch, direct_bgra[buf_idx]);
+      mirror_generation generation = decoder_release_mirror();
+      if (stopping || !enabled) close_cluster();
+      else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
+      u32 end = GetTickCount();
+      deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
+      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
     } else {
-      Sleep(20);
+      wait_cluster(20);
+      deadline = GetTickCount();
     }
   }
   close_cluster();
@@ -564,6 +631,7 @@ static DWORD cluster_thread(void *unused)
 static void ensure_worker(void)
 {
   if (worker_started) return;
+  if (!worker_event) worker_event = CreateEventW(0, 0, 0, 0);
   if (!sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) {
     dev_state = -1;
     return;
@@ -586,6 +654,7 @@ void cluster_set_enabled(int on)
   if (stopping) return;
   if (!on) {
     enabled = 0;
+    cluster_wake();
     if (dev_state < 0 && !owning) dev_state = 0;
     save_config();
     return;
@@ -601,6 +670,7 @@ void cluster_set_enabled(int on)
   ensure_worker();
   if (dev_state >= 0) {
     enabled = 1;
+    cluster_wake();
     save_config();
   }
 }
@@ -618,6 +688,7 @@ void cluster_set_mode(int mode)
   if ((unsigned)mode < 4) {
     crop_mode = mode;
     cfg_rev++;
+    cluster_wake();
     save_config();
   }
 }
@@ -633,6 +704,7 @@ void cluster_set_trim(int trim)
   if (trim > 140) trim = 140;
   crop_trim = trim & ~1;
   cfg_rev++;
+  cluster_wake();
   save_config();
 }
 
@@ -647,6 +719,7 @@ int cluster_shutdown(void)
   stopping = 1;
   __sync_synchronize();
   if (!worker_started) return 1;
+  cluster_wake();
   for (u32 t = GetTickCount(); !worker_done && GetTickCount() - t < 4000; ) Sleep(20);
   if (!worker_done) {
     cluster_emergency_restore();

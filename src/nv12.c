@@ -27,3 +27,16 @@ void nv12_row_to_bgra(u32 *dst, const u8 *y, const u8 *uv, int count)
     vst4q_u8((u8 *)dst, out);
   }
 }
+
+#if IPLAYVIEW_NEON_SCALE
+void nv12_scale_row(u8 *dst, const u8 *src, const nv12_lookup *map, int count)
+{
+  for (; count >= 16; count -= 16, dst += 16, map++) {
+    const u8 *base = src + map->offset;
+    const uint8x8x3_t window = {{ vld1_u8(base), vld1_u8(base + 8), vld1_u8(base + 16) }};
+    const uint8x8_t lo = vtbl3_u8(window, vld1_u8(map->indices));
+    const uint8x8_t hi = vtbl3_u8(window, vld1_u8(map->indices + 8));
+    vst1q_u8(dst, vcombine_u8(lo, hi));
+  }
+}
+#endif
