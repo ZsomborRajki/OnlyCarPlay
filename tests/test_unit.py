@@ -53,8 +53,11 @@ STORIES = [
     "cluster", "cluster8", "clusterrepair", "clusterheld", "clusterpersist",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim",
+    "clusterscale", "clusterscalestock",
     "clusterunknown",
     "slowrelease", "restart_tile", "settings_modal",
+    "settingsframes",
+    "settingsminimum", "settingscapacity", "settingslast", "settingsclose",
     "lateuiimport", "fastersteady", "settingsquicktap", "vbofail",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
@@ -281,6 +284,7 @@ class Decoder:
     copy_delay, copying, transition_delay = 0, None, 0
     refill = None
     burst, notifications = [], 0
+    copied = 0
 
     @classmethod
     def fail_once(cls, resource):
@@ -364,6 +368,8 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
+        if STORY == "settingsframes" and count == 748:
+            Decoder.copied += count
         if Decoder.copy_delay and count == 748:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -698,6 +704,8 @@ def on_call(_uc, at, _size, _):
         dec.free_out = []
         dec.buffers = {0: [], 1: []}
         dec.ports = {0: [0x60, 0, 0, 0, 4, 2, 0x80000] + [0] * 17, 1: [0x60, 0, 1, 1, 6, 4, 1 << 20] + [0] * 17}
+        if STORY == "settingsminimum":
+            dec.ports[1][5] = dec.ports[1][4]
         for off, f in ((0x14, "omx.command"), (0x18, "omx.get"), (0x1C, "omx.set"), (0x38, "omx.allocate"), (0x3C, "omx.free"), (0x40, "omx.empty"), (0x44, "omx.fill")):
             w32(c + off, stub(f))
         w32(arg(0), c)
@@ -880,6 +888,8 @@ def on_call(_uc, at, _size, _):
         if track_textures:
             assert drawn["storage"].get(drawn["bind"]) == (arg(4), arg(5), arg(6)), "subimage without matching storage"
         drawn.setdefault("sub", set()).add(drawn.get("bind"))
+        if STORY in ("settingsframes", "settingsclose") and arg(6) == 0x1909:
+            drawn["sample"] = uc.mem_read(arg(8), 1)[0]
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays" and STORY == "glvertices" and arg(0) == 4:
@@ -903,6 +913,8 @@ def on_call(_uc, at, _size, _):
             drawn["quad_vptr"] = (abuf, ptr)
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
+            if STORY == "settingsclose":
+                drawn.setdefault("samples", []).append(drawn.get("sample"))
             if STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey") and 0x1909 in drawn:
                 seq = struct.unpack_from("<I", drawn[0x1909][2], 4)[0]
                 if seq < len(Car.sent_at):
@@ -1277,6 +1289,8 @@ def decode(d_):
     if len(d_.inputs) < len(d_.burst):
         return
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
+        if STORY == "settingscapacity" and len(d_.free_out) < d_.ports[1][5]:
+            return
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
         d_.given.append(d)
@@ -1302,6 +1316,14 @@ def decode(d_):
                 uc.mem_write(u32(out + 8) + offset, bytes([value]) * 8)
             d_.deaf = not d_.burst
         w32(out + 0x10, filled, offset)
+        if STORY in ("clusterscale", "clusterscalestock"):
+            pitch, rows = p[14:16]
+            padding = bytes(pitch - 748)
+            luma = b"".join(row + padding for row in Cluster.luma)
+            chroma = b"".join(row + padding for row in Cluster.chroma)
+            repeats = rows // len(Cluster.luma)
+            uc.mem_write(u32(out + 8), luma * repeats + chroma * repeats)
+            d_.deaf = True
         w32(out + 0x40, 0x10)
         d_.made += 1
         pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
@@ -3310,6 +3332,45 @@ def cluster8():
     check("clearing unavailable state returns toggle to OFF", props.get("cluster") == 0, props)
 
 
+def clusterscale():
+    if STORY == "clusterscale":
+        test = Path(UNIT) / "test_lookup.exe"
+        source = Path(__file__).with_name("test_lookup.c")
+        subprocess.run([sys.executable, "-m", "ziglang", "cc", source, "-o", test], check=True)
+        subprocess.run([test], check=True)
+    Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
+    Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
+    height = 480 if STORY == "clusterscalestock" else 856
+    connected(first_size=height == 856)
+    live((10, 244 if height == 480 else 56, 748, height))
+    check("the patterned frame reaches the mirror", until(lambda: Cluster.regs[0x1B6] in Cluster.buffers, 1500))
+
+    def pixel(x, y, width):
+        left = (748 - width) // 2
+        value = (Cluster.luma[y][left + x * width // 640] - 16) * 149 // 2
+        pair = left + 2 * ((x // 2) * width // 640)
+        u, v = (c - 128 for c in Cluster.chroma[y // 2][pair:pair + 2])
+        channels = (129 * u, -25 * u - 52 * v, 102 * v)
+        return bytes(max(0, min(255, (value + delta + 32) >> 6)) for delta in channels) + b"\xff"
+
+    for mode in (0, 1, 2, 3, 0):
+        width, rows = ((748, 560), (704, 528), (640, 480), (748, 620))[mode]
+        rows = min(rows, height)
+        lines = [b"".join(pixel(x, y, width) for x in range(640)) for y in range(len(Cluster.luma))]
+        press(5, mode)
+        for trim in (0, 32, 140):
+            press(7, trim)
+            advance(100)
+            top = max(0, height - rows - trim)
+            expected = b"".join(lines[(top + r * rows // 480) % len(lines)] for r in range(480))
+            buf = Cluster.buffers[Cluster.regs[0x1B6]]
+            check("mirror pixels match nearest-neighbor NV12 for mode %d trim %d" % (mode, trim),
+                  uc.mem_read(buf, len(expected)) == expected)
+
+
+clusterscalestock = clusterscale
+
+
 def clusterunknown():
     Cluster.kind = 0
     connected()
@@ -4055,6 +4116,158 @@ def settings_modal():
     Car.menu(0)
     advance(400)
     check("camera automatically closes Settings modal", props.get("settingsOpen") == 0 and props.get("covered") == 1, props)
+
+
+def settingsframes():
+    connected()
+    live()
+    advance(1300)
+    press(8, 1)
+    advance(100)
+    size = 748 * 856 * 3 // 2
+    signals, copied, flips = Decoder.notifications, Decoder.copied, len(Cluster.writes)
+    advance(1000)
+    shown = len(Cluster.writes) - flips
+    check("Settings copies only for the driver display without queuing center updates",
+          14 <= shown <= 16 and (shown - 1) * size <= Decoder.copied - copied <= (shown + 1) * size
+          and Decoder.notifications == signals, (shown, Decoder.copied - copied, Decoder.notifications - signals))
+    press(4, 0)
+    advance(150)
+    copied, made = Decoder.copied, Decoder.made
+    advance(3400)
+    check("hidden decode stays healthy without copies, GUI wakeups or a reconnect",
+          Decoder.made - made >= 200 and Decoder.copied == copied and Decoder.notifications == signals
+          and len(Decoder.free_out) == 5 and Car.says == [3] and props["live"] == 2,
+          (Decoder.made - made, Decoder.copied - copied, Decoder.notifications - signals, Car.says))
+    Decoder.burst = [(193, 768 * 864 * 3 // 2, 0)]
+    advance(25)
+    check("one final picture is pending", Decoder.deaf and len(Decoder.free_out) == 5)
+    press(8, 0)
+    advance(2)
+    check("closing between frames immediately uploads the final still and returns the output",
+          drawn.get("sample") == 193 and len(Decoder.free_out) == 6 and Decoder.copied == copied + size, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    Decoder.burst = [(165, 768 * 864 * 3 // 2, 0)]
+    signals = Decoder.notifications
+    advance(150)
+    check("an idle stream gives the last output back without a center wakeup",
+          len(Decoder.free_out) == 6 and Decoder.copied == copied + 2 * size
+          and drawn.get("sample") == 193 and Decoder.notifications == signals)
+    press(8, 0)
+    advance(2)
+    check("a parked frame remains available on close", drawn.get("sample") == 165, drawn)
+    press(8, 1)
+    Decoder.deaf = False
+    advance(50)
+    check("resize starts with a pending output", len(Decoder.free_out) == 5)
+    units = settings(748, 480) + [b"\x25" + bytes(200)]
+    Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    advance(350)
+    check("the new size activates under Settings and owns its own pending output",
+          Decoder.freed == 1 and now_is("live", "pictureHeight", "settingsOpen") == (2, 480, 1)
+          and len(Decoder.free_out) == 5, (props, Decoder.freed, len(Decoder.free_out)))
+    press(2, 0)
+    advance(600)
+    check("stop reclaims the pending output with its pool", Decoder.freed == 2 and not Decoder.buffers[1])
+
+
+def settingsclose():
+    connected()
+    live()
+    advance(1500)
+    press(4, 0)
+    advance(200)
+
+    def close_on_still(value, delay):
+        press(8, 1)
+        Decoder.deaf = False
+        Decoder.burst = [(value, 768 * 864 * 3 // 2, 0)]
+        advance(25)
+        assert Decoder.deaf and len(Decoder.free_out) == 5
+        Decoder.copy_delay = delay
+        drawn["samples"].clear()
+        press(8, 0)
+        advance(2)
+        emit("afterRendering()")
+        check("even a forced draw stays covered during the copy",
+              Decoder.copying and props["settingsOpen"] and not drawn["samples"], drawn["samples"])
+
+    close_on_still(193, 18)
+    advance(18)
+    check("first draw on close uses the final still",
+          not props["settingsOpen"] and drawn["samples"][:1] == [193] and len(Decoder.free_out) == 6,
+          drawn["samples"])
+    close_on_still(167, 30)
+    press(8, 1)
+    advance(50)
+    check("the previous close cannot uncover reopened Settings",
+          props["settingsOpen"] == 1 and not drawn["samples"])
+    press(8, 0)
+    check("a completed copy needs no wait", not props["settingsOpen"])
+    advance(2)
+    check("reopening preserves the still", drawn["samples"][:1] == [167])
+    close_on_still(156, 250)
+    advance(140)
+    check("a stalled capture cannot trap the user in Settings", Decoder.copying and not props["settingsOpen"])
+    advance(130)
+    check("a late copy still refreshes the picture", drawn["sample"] == 156)
+    close_on_still(143, 250)
+    Car.menu(0)
+    advance(300)
+    emit("afterRendering()")
+    check("camera takeover cancels the pending reveal",
+          now_is("covered", "settingsOpen") == (1, 0) and not drawn["samples"], drawn["samples"])
+
+
+def settingscapacity():
+    connected()
+    live()
+    press(4, 0)
+    advance(200)
+    rejected = []
+    limit = 1 if STORY == "settingscapacity" else 5
+
+    def reject(buf):
+        if len(rejected) < limit:
+            rejected.append(buf)
+            return 0x80001005
+        return 0
+
+    Decoder.refill = reject
+    advance(150)
+    assert len(Decoder.free_out) == 6 - limit
+    made = Decoder.made
+    advance(1000)
+    check("visible playback keeps up after hard refill failures", Decoder.made - made == 60)
+    press(8, 1)
+    if STORY == "settingscapacity":
+        advance(40)
+        check("one spare is still available for Settings", len(Decoder.free_out) == 4)
+        limit = 2
+        advance(25)
+        check("losing the spare returns the deferred buffer in the same cycle",
+              len(rejected) == 2 and len(Decoder.free_out) == 4)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(1000)
+    check("Settings maintains 60 fps without withholding any remaining outputs",
+          Decoder.made - made == 60 and len(Decoder.free_out) == 6 - limit
+          and Decoder.notifications == signals and Car.says == [3],
+          (Decoder.made - made, len(Decoder.free_out), Car.says))
+
+
+settingslast = settingscapacity
+
+
+def settingsminimum():
+    connected()
+    live()
+    press(4, 0)
+    press(8, 1)
+    made, signals = Decoder.made, Decoder.notifications
+    advance(400)
+    check("Settings returns all outputs when the component has no spare capacity",
+          Decoder.made - made >= 22 and Decoder.notifications == signals and len(Decoder.free_out) == 6)
 
 
 def lateuiimport():
