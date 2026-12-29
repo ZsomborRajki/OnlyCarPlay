@@ -1,0 +1,80 @@
+#pragma once
+#include "app.h"
+
+enum {
+  DIPO_STATUS = 0xC2ADC,
+  DIPO_SESSION = 0xD0390,
+  DIPO_SCREEN = 0xD03A8,
+  DIPO_INPUT = 0xD03AC,
+  DIPO_STREAM = 0xD03ED,
+  STOCK_W = 748,
+  STOCK_H = 480
+};
+
+enum {
+  SAID_CAMERA = 0,
+  SAID_CALL = 1,
+  SAID_MEDIA = 2,
+  SAID_CARPLAY = 3,
+  SAID_OFF = 4,
+  SAID_POPUP = 5,
+  SAID_OTHER = 6
+};
+
+enum {
+  OWNER_CAR = 0,
+  OWNER_LENT = 1,
+  OWNER_PHONE = 3
+};
+
+enum {
+  DIPO_SIZE_ERR = -1,
+  DIPO_SIZE_RETRY = -2
+};
+
+typedef struct {
+  u32 settings, told, screen, input, session, status, owner, stream;
+} dipo_state;
+
+extern dipo_state dipo_st;
+extern u32 dipo_owned_input;
+extern volatile int dipo_pending_echo;
+extern u32 dipo_prev_status;
+extern int dipo_taken, dipo_release_pending, dipo_own_status, dipo_resized;
+
+void dipo_init(void);
+int dipo_attach(void);
+void dipo_close(void);
+int dipo_read(u32 addr, void *dst, u32 n);
+u32 dipo_u32(u32 addr);
+int dipo_write(u32 addr, const void *src, u32 n);
+int dipo_write_u32(u32 addr, u32 v);
+int dipo_status_available(u32 s);
+int dipo_poll(int refused);
+void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);
+int dipo_wait_mutex(HANDLE h, DWORD ms);
+int dipo_ipc_used(void);
+int dipo_reset_after_loss(int active);
+int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void));
+int dipo_wait_status(u32 target);
+int dipo_apply_sizes(int on, int allow_now);
+int dipo_place_touch_rects(const u32 rect[4], int allow_now);
+int dipo_restore_touch_rects(void);
+int dipo_claim_display(int (*allow)(void));
+int dipo_display_released(void);
+int dipo_release_display(void);
+
+int ring_open(void);
+int ring_is_open(void);
+void ring_on_poll(int active, u32 stream);
+void ring_set_all_policy(void);
+void ring_discard(void);
+void ring_reset_stream(void);
+void ring_pump(u32 now);
+int ring_needs_sps(void);
+int ring_was_lost(void);
+void ring_mark_fresh_key(void);
+u32 ring_frames_in(void);
+
+int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr);
+void touch_on_press(void);

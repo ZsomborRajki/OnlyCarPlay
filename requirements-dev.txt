@@ -1,0 +1,6 @@
+# Local package build
+ziglang==0.17.1
+Pillow==13.0.0
+# Offscreen QML and ARM checks
+PySide6-Essentials==6.12.1
+unicorn==2.1.4

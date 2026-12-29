@@ -1,0 +1,75 @@
+#include "app.h"
+
+wchar_t g_base_dir[260];
+const wchar_t *g_data_dir;
+void *(*sys_copy)(void *, const void *, size_t) = memcpy;
+
+static LONG on_fault(void **info)
+{
+  (void)info;
+  cluster_emergency_restore();
+  return 0;
+}
+
+void sys_init(void)
+{
+  HANDLE core = LoadLibraryW(L"coredll.dll");
+  void *(*fast)(void *, const void *, size_t) = core ? GetProcAddressW(core, L"memcpy") : 0;
+  void *(*add_veh)(DWORD, void *) = core ? GetProcAddressW(core, L"AddVectoredExceptionHandler") : 0;
+  if (fast) sys_copy = fast;
+  if (add_veh) add_veh(1, on_fault);
+}
+
+__attribute__((noinline)) void sys_touch_stack(int pages)
+{
+  char page[3800];
+  page[0] = page[3799] = (char)pages;
+  __asm__ volatile("" : : "r"(page) : "memory");
+  if (pages > 1) sys_touch_stack(pages - 1);
+  __asm__ volatile("" : : "r"(page) : "memory");
+}
+
+int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio)
+{
+  DWORD tid = 0;
+  HANDLE th = CreateThread(0, stack, fn, arg, stack ? 0x10000u : 0u, &tid);
+  if (!th) return 0;
+  static int (*set_prio)(HANDLE, int);
+  if (!set_prio) {
+    HANDLE core = LoadLibraryW(L"coredll.dll");
+    if (core) set_prio = GetProcAddressW(core, L"CeSetThreadPriority");
+  }
+  if (prio != 251 && set_prio) set_prio(th, prio);
+  CloseHandle(th);
+  return 1;
+}
+
+HANDLE sys_load_dll(const char *name)
+{
+  wchar_t w[80];
+  int i = 0;
+  for (; name[i] && i < 79; i++) w[i] = (wchar_t)name[i];
+  w[i] = 0;
+  return LoadLibraryW(w);
+}
+
+void *sys_sym(HANDLE dll, const char *name)
+{
+  wchar_t w[220];
+  int i = 0;
+  if (!dll) return 0;
+  for (; name[i] && i < 219; i++) w[i] = (wchar_t)name[i];
+  w[i] = 0;
+  return GetProcAddressW(dll, w);
+}
+
+int sys_write_file(const wchar_t *path, const void *data, DWORD n)
+{
+  DWORD put = 0;
+  HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | 0x80000000u, 0);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  int ok = WriteFile(h, data, n, &put, 0) && put == n;
+  ok = FlushFileBuffers(h) && ok;
+  CloseHandle(h);
+  return ok;
+}

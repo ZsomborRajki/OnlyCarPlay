@@ -1,0 +1,139 @@
+#include "dipo.h"
+
+typedef struct {
+  u32 finger, time, down, x, y;
+} touch_sample;
+
+static u32 press_seq;
+static const volatile int *g_ending;
+static const volatile u32 *g_live_since;
+
+static u32 load_seq(void)
+{
+  return __atomic_load_n(&press_seq, __ATOMIC_ACQUIRE);
+}
+
+static int (*resolve_notify(void))(BYTE, const u32 *, u32)
+{
+  static u32 ipi_buf[512];
+  HANDLE ipi = sys_load_dll("IPILib.dll");
+  void *(*get_inst)(void) = sys_sym(ipi, "?GetInstance@IPI_ExternalInterface@@KAPAV1@XZ");
+  void (*ctor)(void *) = sys_sym(ipi, "??_FIPI_ExternalInterface@@QAAXXZ");
+  int (*notify)(BYTE, const u32 *, u32) = sys_sym(ipi, "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z");
+  if (!get_inst || !ctor || !notify) return 0;
+  if (!get_inst()) ctor(ipi_buf);
+  return get_inst() ? notify : 0;
+}
+
+static u32 expand_time16(u32 t16, u32 now)
+{
+  now += 1000;
+  return now - (u16)(now - t16);
+}
+
+static int abs_diff(u32 a, u32 b)
+{
+  int d = (int)(a - b);
+  return d < 0 ? -d : d;
+}
+
+static int can_dispatch(void)
+{
+  u32 st = 0;
+  return carplay_is_showing() && gl_view_state > 0 && dipo_read(DIPO_STATUS, &st, 4) && dipo_status_available(st);
+}
+
+static DWORD touch_worker(void *unused)
+{
+  static touch_sample hist[64];
+  int (*notify)(BYTE, const u32 *, u32) = 0;
+  int waits = 0, looked_up = 0;
+  u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0;
+  (void)unused;
+  sys_touch_stack(4);
+  for (; !*g_ending; Sleep(carplay_live == CARPLAY_LIVE_ACTIVE ? 8 : 200)) {
+    u32 hdr[4] = { 0 }, now = GetTickCount(), seq = load_seq();
+    if (carplay_is_showing() && !looked_up++) notify = resolve_notify();
+    if (!carplay_is_showing() || gl_view_state <= 0 || !notify) {
+      waits = 0;
+      handled = seq;
+      continue;
+    }
+    if (picture != *g_live_since) {
+      picture = *g_live_since;
+      waits = 0;
+      before = picture - 1;
+    }
+    if (seen != seq) {
+      seen = seq;
+      waits = 0;
+    }
+    int pressed = handled != seq;
+    u32 input = dipo_st.input;
+    u32 thread = input ? dipo_u32(input + 8) : 0;
+    int have_hdr = thread && dipo_read(thread + 0x100, hdr, sizeof hdr);
+    if (have_hdr && hdr[0]) {
+      handled = seq;
+      waits = 0;
+      continue;
+    }
+    int n = 0;
+    if (have_hdr && hdr[3] > hdr[2]) {
+      u32 bytes = hdr[3] - hdr[2];
+      n = (bytes % sizeof(touch_sample) == 0) ? (int)(bytes / sizeof(touch_sample)) : 0;
+      if (n < 1 || n > 64 || !dipo_read(hdr[2], hist, (u32)n * sizeof(touch_sample))) n = 0;
+      else now = GetTickCount();
+    }
+    int from = -1;
+    for (int i = n - 1; i >= 0 && hist[i].finger == hist[n - 1].finger &&
+                        (!before || (int)(expand_time16(hist[i].time, now) - before) > 0); i--) {
+      if (hist[i].down) from = i;
+      else if (from >= 0) break;
+    }
+    if (from >= 0 &&
+        ((int)(now - expand_time16(hist[from].time, now)) > 1500 ||
+         (int)(expand_time16(hist[from].time, now) - *g_live_since) < 0)) {
+      from = -1;
+    }
+    int swipe = 0;
+    if (from >= 0 && !pressed && now - last_sent > 100) {
+      const touch_sample *f = &hist[from];
+      for (int i = from + 1; i < n; i++) {
+        if (hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
+      }
+      if (from && !f[-1].down && f[-1].x == (u32)carplay_x && f[-1].y == (u32)carplay_y &&
+          expand_time16(f->time, now) - expand_time16(f[-1].time, now) < 60) {
+        swipe = 0;
+      }
+    }
+    if (from < 0 || (!pressed && !swipe)) {
+      if (pressed && ++waits > 50) {
+        handled = seq;
+        waits = 0;
+      }
+      continue;
+    }
+    int visible = can_dispatch() && picture == *g_live_since;
+    if (load_seq() != seq) continue;
+    before = expand_time16(hist[n - 1].time, now);
+    last_sent = now;
+    handled = seq;
+    waits = 0;
+    if (!visible) continue;
+    notify(1, &hist[from].finger, hist[from].time);
+  }
+  return 0;
+}
+
+int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr)
+{
+  g_ending = ending_flag;
+  g_live_since = live_since_ptr;
+  return sys_spawn_thread(touch_worker, 0, 0, 249);
+}
+
+void touch_on_press(void)
+{
+  if (!carplay_is_showing() || gl_view_state <= 0) return;
+  __atomic_add_fetch(&press_seq, 1, __ATOMIC_RELEASE);
+}

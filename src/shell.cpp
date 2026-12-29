@@ -1,0 +1,505 @@
+#include "qt.h"
+#include "app.h"
+
+static_assert(sizeof(QByteArrayData) == 16, "");
+
+static const struct {
+  QByteArrayData data[10];
+  char chars[73];
+} shell_strings = {
+  {
+    { -1, 5, 0, 10 * 16 - 0 * 16 + 0 },
+    { -1, 6, 0, 10 * 16 - 1 * 16 + 6 },
+    { -1, 0, 0, 10 * 16 - 2 * 16 + 13 },
+    { -1, 5, 0, 10 * 16 - 3 * 16 + 14 },
+    { -1, 9, 0, 10 * 16 - 4 * 16 + 20 },
+    { -1, 6, 0, 10 * 16 - 5 * 16 + 30 },
+    { -1, 9, 0, 10 * 16 - 6 * 16 + 37 },
+    { -1, 6, 0, 10 * 16 - 7 * 16 + 47 },
+    { -1, 10, 0, 10 * 16 - 8 * 16 + 54 },
+    { -1, 7, 0, 10 * 16 - 9 * 16 + 65 },
+  },
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame"
+};
+
+static const unsigned shell_meta_data[] = {
+  7, 0, 0, 0, 8, 14, 0, 0, 0, 0, 0, 0, 0, 1,
+  8, 0, 54, 2, 0x06,
+  1, 0, 55, 2, 0x0a,
+  3, 0, 56, 2, 0x0a,
+  4, 0, 57, 2, 0x0a,
+  5, 0, 58, 2, 0x0a,
+  6, 0, 59, 2, 0x0a,
+  7, 0, 60, 2, 0x0a,
+  9, 0, 61, 2, 0x0a,
+  43, 43, 43, 43, 43, 43, 43, 43,
+  0
+};
+
+static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a);
+static QMetaObject shell_meta = { { 0, &shell_strings, shell_meta_data, shell_metacall, 0, 0 } };
+
+typedef void (*register_app_fn)(void *, void *, void *, void *, int, unsigned, unsigned, unsigned, int);
+static register_app_fn register_app_desc;
+static wchar_t tile_icon_path[320];
+
+static void construct_qstring(void *dst, const wchar_t *s)
+{
+  new (dst) QString(QString::fromWCharArray((const qt_wchar *)s, (int)ihu_wcslen(s)));
+}
+
+static void publish_tile_desc(QIVIBuiltInSystemUI *ui, bool collapsed)
+{
+  void *text[3];
+  if (!register_app_desc) return;
+  construct_qstring(&text[0], collapsed ? L"" APP_NAME : L"");
+  construct_qstring(&text[1], L"");
+  construct_qstring(&text[2], collapsed ? tile_icon_path : L"");
+  register_app_desc(ui, &text[0], &text[1], &text[2], 0, 0, 0, 0, 0);
+}
+
+static bool str_eq(const char *a, const char *b)
+{
+  while (*a && *a == *b) {
+    a++;
+    b++;
+  }
+  return *a == *b;
+}
+
+static bool plain_surface;
+static wchar_t plain_marker[300];
+
+bool shell_use_plain_surface(void)
+{
+  wsprintfW(plain_marker, L"%splain-try", g_data_dir);
+  plain_surface = GetFileAttributesW(plain_marker) == INVALID_FILE_ATTRIBUTES;
+  return plain_surface;
+}
+
+class Shell : public QObject {
+public:
+  QQuickView *const view;
+
+  Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
+    : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
+      changing(false), window_visible(false), loaded(false), awaiting_frame(false),
+      asked_back(false), auto_launch(true), auto_full_sent(false), rearm_on_open(false),
+      frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
+      frame_pending(0), covered(0), prev_state(0), auto_full_at(0), last() {}
+
+  const QMetaObject *metaObject() const override { return &shell_meta; }
+
+  void *qt_metacast(const char *name) override
+  {
+    return name && str_eq(name, "Shell") ? this : QObject::qt_metacast(name);
+  }
+
+  int qt_metacall(QMetaObject::Call c, int id, void **a) override
+  {
+    id = QObject::qt_metacall(c, id, a);
+    if (id < 0) return id;
+    if (c == QMetaObject::InvokeMetaMethod) {
+      if (id < 8) shell_metacall(this, c, id, a);
+      id -= 8;
+    }
+    return id;
+  }
+
+  QObject *root() { return reinterpret_cast<QObject *>(view->rootObject()); }
+
+  void setProp(const char *name, int val)
+  {
+    if (root()) root()->setProperty(name, QVariant(val));
+  }
+
+  void onWill()
+  {
+    changing = true;
+    carplay_set_layout_pending(1);
+    described = 0;
+    armWatch();
+    sysui->reportWillSetWidgetStateCompleted(QIVIBuiltInSystemUI::PausingResultNoCapture);
+  }
+
+  void onDid()
+  {
+    changing = false;
+    syncLayout();
+    carplay_set_layout_pending(covered);
+    if (window_visible && !carplay_busy) {
+      if (!awaiting_frame) {
+        blank_ticks = 0;
+        awaiting_frame = true;
+      }
+      view->quickWindow()->update();
+    }
+    sysui->reportDidSetWidgetStateCompleted(QIVIBuiltInSystemUI::DrawingResultFirstDrawCompleted);
+    armWatch();
+  }
+
+  void onFrame()
+  {
+    __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
+    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames) {
+      seen_frames = decoder_frames;
+      view->quickWindow()->update();
+    }
+  }
+
+  void notifyFrame()
+  {
+    if (!__atomic_exchange_n(&frame_pending, 1, __ATOMIC_SEQ_CST)) {
+      QMetaObject::activate(this, &shell_meta, 0, 0);
+    }
+  }
+
+  void onSwapped()
+  {
+    awaiting_frame = false;
+    if (!frames++ && plain_surface) DeleteFileW(plain_marker);
+  }
+
+  void onFull()
+  {
+    if (!sysui || changing || carplay_busy) return;
+    auto_launch = true;
+    auto_full_sent = true;
+    auto_full_at = GetTickCount();
+    setProp("launching", 1);
+    sysui->requestFullScreenView();
+  }
+
+  void onCommand(void **a)
+  {
+    if (!a || !a[1] || !a[2]) return;
+    int what = *(int *)a[1], val = *(int *)a[2];
+    if (what == 2 && !val) {
+      auto_launch = false;
+      auto_full_sent = false;
+      setProp("launching", 0);
+      carplay_set_wanted(0);
+      return;
+    }
+    if (what == 4 && !val) {
+      cluster_set_enabled(0);
+      setProp("cluster", cluster_status());
+      return;
+    }
+    if (changing || carplay_link <= 0) return;
+    if (what == 4 && val == 1 && (fullView() || last.layoutState == 3)) {
+      cluster_set_enabled(1);
+      setProp("cluster", cluster_status());
+      return;
+    }
+    if (what == 5 && (unsigned)val < 4 && (fullView() || last.layoutState == 3)) {
+      cluster_set_mode(val);
+      setProp("clusterMode", cluster_get_mode());
+      return;
+    }
+    if (!fullView()) return;
+    if (what == 2 && val == 1) {
+      auto_launch = false;
+      auto_full_sent = false;
+      carplay_set_wanted(1);
+    } else if (what == 3 && val == 1 && carplay_live == CARPLAY_LIVE_ACTIVE) {
+      carplay_touch_press();
+    }
+  }
+
+  void begin()
+  {
+    loaded = true;
+    setProp("cluster", cluster_status());
+    setProp("clusterMode", cluster_get_mode());
+    beat_timer = startTimer(10, Qt::CoarseTimer);
+    syncLayout();
+    armWatch();
+  }
+
+protected:
+  void timerEvent(QTimerEvent *e) override
+  {
+    if (e->timerId() == beat_timer) {
+      onBeat();
+      return;
+    }
+    syncLayout();
+    if (window_visible && !changing && !carplay_busy && awaiting_frame && blank_ticks < 24 && ++blank_ticks % 8 == 0) {
+      view->window()->hide();
+      view->window()->show();
+      view->window()->requestActivate();
+    }
+    if (--watch_ticks <= 0 && watch_timer) {
+      killTimer(watch_timer);
+      watch_timer = 0;
+    }
+  }
+
+private:
+  bool fullView() const
+  {
+    return sysui && last.layoutState == 4 &&
+           last.x == FULL_X && last.y == FULL_Y &&
+           last.width == FULL_W && last.height == FULL_H;
+  }
+
+  int pictureKey() const
+  {
+    return fullView() && carplay_is_showing() ? carplay_w * 4096 + carplay_h : 0;
+  }
+
+  void syncPicture()
+  {
+    shown_key = pictureKey();
+    if (shown_key) {
+      asked_back = false;
+      gl_view_place(carplay_x, carplay_y, carplay_w, carplay_h);
+    } else {
+      gl_view_place(0, 0, 0, 0);
+    }
+    setProp("live", carplay_live);
+    setProp("pictureHeight", shown_key ? carplay_h : 0);
+    view->quickWindow()->update();
+  }
+
+  void tryAutoLaunch()
+  {
+    if (covered || carplay_busy) {
+      auto_launch = false;
+      auto_full_sent = false;
+      setProp("launching", 0);
+      return;
+    }
+    if (!auto_launch || changing) return;
+    if (carplay_link < 0 || carplay_live < 0) {
+      auto_launch = false;
+      auto_full_sent = false;
+      setProp("launching", 0);
+      return;
+    }
+    if (carplay_link == 0 || carplay_stopping()) return;
+    if (last.layoutState == 3) {
+      if (!auto_full_sent) {
+        auto_full_sent = true;
+        auto_full_at = GetTickCount();
+        setProp("launching", 1);
+        sysui->requestFullScreenView();
+      } else if (GetTickCount() - auto_full_at >= 5000) {
+        auto_launch = false;
+        auto_full_sent = false;
+        setProp("launching", 0);
+      }
+    } else if (fullView()) {
+      auto_launch = false;
+      auto_full_sent = false;
+      setProp("launching", 0);
+      if (!carplay_requested()) carplay_set_wanted(1);
+    }
+  }
+
+  void applyGeometry(const SystemUI_LayoutInfo &l)
+  {
+    unsigned prev = prev_state;
+    prev_state = l.layoutState;
+    if (l.layoutState == 2) {
+      auto_launch = false;
+      auto_full_sent = false;
+      if (!carplay_busy && !carplay_requested()) rearm_on_open = true;
+    } else if (l.layoutState == 3) {
+      if (prev == 4) {
+        auto_launch = false;
+        auto_full_sent = false;
+        rearm_on_open = false;
+      } else if (prev == 2 && rearm_on_open) {
+        rearm_on_open = false;
+        if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) {
+          auto_launch = true;
+          auto_full_sent = false;
+        }
+      }
+    } else if (l.layoutState == 4) {
+      auto_full_sent = false;
+      if ((prev == 2 && rearm_on_open) || prev == 3) {
+        rearm_on_open = false;
+        if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) auto_launch = true;
+      }
+      if (!fullView()) auto_launch = false;
+    }
+    int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
+    carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
+    setProp("safeX", l.x);
+    setProp("safeY", l.y);
+    setProp("safeWidth", l.width);
+    setProp("safeHeight", l.height);
+    setProp("freeY", free_y);
+    setProp("layoutState", (int)l.layoutState);
+    setProp("requested", carplay_requested());
+    setProp("stopping", carplay_stopping());
+    setProp("launching", auto_full_sent ? 1 : 0);
+    syncPicture();
+    tryAutoLaunch();
+  }
+
+  void syncLayout()
+  {
+    if (!sysui || changing) return;
+    SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
+    int desc = l.layoutState == 2 ? 1 : 2;
+    if (described != desc) {
+      described = desc;
+      publish_tile_desc(sysui, desc == 1);
+    }
+    if (l.x != last.x || l.y != last.y || l.width != last.width || l.height != last.height ||
+        l.secondaryY != last.secondaryY || l.layoutState != last.layoutState) {
+      last = l;
+      applyGeometry(l);
+    }
+    syncWindow();
+  }
+
+  void syncWindow()
+  {
+    bool show = last.layoutState == 3 || last.layoutState == 4;
+    if (show == window_visible || (show && (!loaded || carplay_busy))) return;
+    window_visible = show;
+    if (!show) {
+      view->window()->hide();
+      return;
+    }
+    blank_ticks = 0;
+    awaiting_frame = true;
+    armWatch();
+    if (plain_surface && !frames) {
+      HANDLE h = CreateFileW(plain_marker, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+      if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    view->window()->show();
+    view->window()->requestActivate();
+  }
+
+  void onBeat()
+  {
+    if (covered != carplay_busy) {
+      covered = carplay_busy;
+      if (covered) carplay_set_layout_pending(1);
+      setProp("covered", covered);
+      if (!covered && !changing) {
+        syncLayout();
+        carplay_set_layout_pending(0);
+        if (carplay_requested() || (window_visible && awaiting_frame && blank_ticks < 24 && !watch_timer)) armWatch();
+      }
+    }
+    tryAutoLaunch();
+    if (!changing && !asked_back && carplay_camera_return_ready()) {
+      syncLayout();
+      if (!changing && carplay_camera_return_ready()) {
+        asked_back = true;
+        armWatch();
+        sysui->requestFullScreenView();
+      }
+    }
+    if (shown_key != pictureKey()) syncPicture();
+    if (!decoder_on_frame) onFrame();
+    if (beats++ % 20) return;
+    setProp("stopping", carplay_stopping());
+    setProp("requested", carplay_requested());
+    setProp("car", carplay_link);
+    setProp("size", carplay_size);
+    setProp("live", carplay_live);
+    setProp("cluster", cluster_status());
+    setProp("clusterMode", cluster_get_mode());
+    setProp("launching", auto_full_sent ? 1 : 0);
+  }
+
+  void armWatch()
+  {
+    watch_ticks = 24;
+    if (!watch_timer) watch_timer = startTimer(250, Qt::CoarseTimer);
+  }
+
+  QIVIBuiltInSystemUI *sysui;
+  int watch_timer, watch_ticks, beat_timer;
+  bool changing, window_visible, loaded, awaiting_frame, asked_back;
+  bool auto_launch, auto_full_sent, rearm_on_open;
+  unsigned frames, blank_ticks;
+  int described;
+  unsigned beats, seen_frames;
+  int shown_key, frame_pending, covered;
+  unsigned prev_state;
+  u32 auto_full_at;
+  SystemUI_LayoutInfo last;
+};
+
+static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
+{
+  Shell *s = static_cast<Shell *>(o);
+  if (c != QMetaObject::InvokeMetaMethod) return;
+  if (id == 0) QMetaObject::activate(o, &shell_meta, 0, 0);
+  else if (id == 1) s->onWill();
+  else if (id == 2) s->onDid();
+  else if (id == 3) s->onSwapped();
+  else if (id == 4) s->onFull();
+  else if (id == 5) s->onCommand(a);
+  else if (id == 6) gl_view_draw();
+  else if (id == 7) s->onFrame();
+}
+
+static Shell *active_shell;
+static void dispatch_frame(void) { active_shell->notifyFrame(); }
+
+static bool connect_sig(QObject *src, const char *sig, QObject *dst, const char *slot,
+                        Qt::ConnectionType type = Qt::AutoConnection)
+{
+  QMetaObject::Connection c = QObject::connect(src, sig, dst, slot, type);
+  return c.d_ptr != 0;
+}
+
+struct LateImport {
+  void **slot;
+  const char *name;
+};
+
+extern "C" LateImport late_IVIExtension[];
+
+static bool load_ivi(void)
+{
+  HANDLE m = LoadLibraryW(L"IVIExtension.dll");
+  if (!m) return false;
+  for (LateImport *f = late_IVIExtension; f->slot; f++) {
+    *f->slot = sys_sym(m, f->name);
+    if (!*f->slot) return false;
+  }
+  register_app_desc = (register_app_fn)GetProcAddressW(m, L"?registerAppDescriptions@QIVIBuiltInSystemUI@@QAAXVQString@@00W4SliderType@1@III_N@Z");
+  wsprintfW(tile_icon_path, L"%sapp\\tile_icon.png", g_base_dir);
+  return true;
+}
+
+Shell *shell_create(QQuickView *view)
+{
+  QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
+  shell_meta.d.superdata = qobject_meta_import;
+  Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui);
+  active_shell = s;
+  if (connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection)) decoder_on_frame = dispatch_frame;
+  bool ok = connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
+  ok &= gl_view_init() && connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
+  if (sysui) {
+    ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
+    ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
+    sysui->requestGetStartUpInformation();
+    sysui->requestSwitchImageOperationOnTile(true);
+  }
+  return (sysui && ok) ? s : 0;
+}
+
+bool shell_attach_qml(Shell *shell)
+{
+  QObject *root = reinterpret_cast<QObject *>(shell->view->rootObject());
+  if (!root) return false;
+  bool ok = connect_sig(root, "2fullScreenAsked()", shell, "1onFull()");
+  ok &= connect_sig(root, "2command(int,int)", shell, "1onCommand()");
+  if (!ok) return false;
+  shell->begin();
+  return true;
+}

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PIL import Image
+
+from ihu import manifest, toolchain
+
+HERE = Path(__file__).resolve().parent
+SDK = HERE / "ihu" / "openihu"
+SRC = HERE / "src"
+APP = HERE / "app"
+ICON_SRC = HERE / "assets" / "icon.png"
+OUT = HERE / "build" / "iplayview"
+PKG = OUT / "pkg"
+CONF = manifest.read_conf(APP / "app.conf")
+
+SOURCES = (
+    "sys.c",
+    "h264.c",
+    "nv12.c",
+    "decoder.c",
+    "gl_view.c",
+    "cluster.c",
+    "dipo.c",
+    "ring.c",
+    "touch.c",
+    "carplay.c",
+    "shell.cpp",
+    "main.cpp",
+)
+
+
+def build_binary():
+    tc = toolchain.Ihu(str(SDK), str(OUT))
+    tc.cflags += ["-ffunction-sections", "-fdata-sections"]
+    tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
+    tc.cxx_imports("qt", SRC / "qt.imports")
+    flags = tc.cflags + [
+        "-Wall", "-Wextra", "-Wframe-larger-than=3900",
+        "-ffile-prefix-map=%s=." % HERE,
+        '-DAPP_NAME="%s"' % CONF["ApplicationName"],
+        '-DAPP_VERSION="%s"' % CONF["VersionName"],
+    ]
+    objdir = OUT / "obj"
+    shutil.rmtree(objdir, ignore_errors=True)
+    objdir.mkdir(parents=True, exist_ok=True)
+
+    def compile_one(name):
+        src = SRC / name
+        obj = objdir / (src.stem + ".o")
+        compiler = tc.cxx + ["-nostdinc++", "-Wno-unused-command-line-argument"] + tc.cxxflags if src.suffix == ".cpp" else tc.cc
+        extra = ["-mfpu=neon"] if name == "nv12.c" else []
+        subprocess.run(compiler + flags + extra + ["-c", "-o", obj, src], check=True)
+        return str(obj)
+
+    with ThreadPoolExecutor() as pool:
+        objects = list(pool.map(compile_one, SOURCES))
+    return tc.link(CONF["ViewProcess"], objects, ["coredll", "qt"])
+
+
+def render_icon(side, share):
+    with Image.open(ICON_SRC).convert("RGBA") as raw:
+        alpha = raw.getchannel("A")
+    inner = round(side * share)
+    mask = alpha.resize((inner, inner), Image.Resampling.LANCZOS)
+    canvas_a = Image.new("L", (side, side), 0)
+    canvas_a.paste(mask, ((side - inner) // 2, (side - inner) // 2))
+    canvas = Image.new("RGBA", (side, side), (255, 255, 255, 0))
+    canvas.putalpha(canvas_a)
+    return canvas
+
+
+def package():
+    exe = build_binary()
+    if PKG.exists():
+        shutil.rmtree(PKG)
+    (PKG / "qml").mkdir(parents=True)
+    shutil.copy(APP / "qml" / "main.qml", PKG / "qml")
+    for name, side, share in (("app_pane", 84, 0.72), ("icon", 84, 0.72), ("mini", 80, 0.80), ("tile_icon", 176, 0.80)):
+        render_icon(side, share).save(PKG / (name + ".png"))
+    shutil.copy(exe, PKG)
+    licenses = PKG / "licenses"
+    licenses.mkdir()
+    shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")
+    shutil.copy(SDK / "LICENSE", licenses / "openihu.txt")
+    shutil.copy(HERE / "NOTICE.txt", licenses / "NOTICE.txt")
+    manifest.write_manifest(CONF, PKG / "ManifestFile.ini")
+    size = sum(f.stat().st_size for f in PKG.rglob("*") if f.is_file())
+    print(f"{CONF['ApplicationName']} package: {PKG} ({size:,} bytes)")
+
+
+def build_usb(letters):
+    out = OUT / "usb"
+    if out.exists():
+        shutil.rmtree(out)
+    subprocess.check_call([
+        sys.executable, HERE / "ihu" / "vbf.py", "pack", PKG, out,
+        "--sw-version", letters, "--app-version", CONF["VersionName"],
+    ])
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if not args:
+        package()
+    elif len(args) == 2 and args[0] == "usb" and re.fullmatch("[A-Z]{2}", args[1]):
+        package()
+        build_usb(args[1])
+    else:
+        sys.exit("Usage: python build.py [usb <AA-ZZ>]")
