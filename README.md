@@ -7,7 +7,7 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 ## Features
 
 - **Zero-click launch**: Opening iPlayView automatically expands to full screen (`748 x 856` at up to 60 fps) and starts CarPlay with no extra tap.
-- **Driver display map mirroring**: Automatically mirrors CarPlay onto the 12.3-inch driver cluster display (safely skipped on 8-inch clusters). Tap the subtle top-center settings pill over live CarPlay to open the **iPlayView Settings** modal and tune bottom trim (`0–140 px`), Full HUD presets, and framing (`Full`, `Mid`, `1:1`, `Tall`) live while watching the cluster update in real time. All preferences persist across runs.
+- **Driver display map mirroring**: Automatically mirrors CarPlay onto the 12.3-inch driver cluster display in 1:1 framing with a 38 px bottom trim (safely skipped on 8-inch clusters). Tap the subtle top-center settings pill over live CarPlay (or use the launcher toggle) to turn the driver display map on or off; the preference persists across runs.
 - **Clean Sensus handoff**: Yields cleanly to the reversing camera, calls, popups, and Home, resuming automatically after camera takeover and restoring stock display, touch, and cluster state on exit.
 - **Bare-metal native binary**: Compiled with Zig's Clang/LLVM at `-O2 -nostdlib` for Windows CE 7 ARMv7 Thumb-2.
 
