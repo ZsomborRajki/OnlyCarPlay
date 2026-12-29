@@ -31,6 +31,8 @@ STORIES = [
     "readcovered", "readidle", "readfinish", "readstatus", "readclientrace", "readthreadrace",
     "readsettingsrace", "readtoldrace", "readownerrace",
     "readnewclient", "readlateclient", "readcamerarace", "readcallrace", "readfinishgeometry", "readfinishverify",
+    "readcamerasize", "readcameratouch", "readcamerasizeguard", "readcamerasyncguard", "readcameratouchguard",
+    "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -3200,25 +3202,60 @@ def readcamerarace():
     advance(2000)
     before = len(Car.written)
     owner = Car.SCREEN + 0x1C
+    status = 0xC2ADC
+    trigger, count, view = {
+        "readcamerarace": (owner, 3, 0), "readcamerasize": (owner, 4, 0), "readcameratouch": (owner, 5, 0),
+        "readcamerasizeguard": (status, 3, 0), "readcamerasyncguard": (status, 5, 0), "readcameratouchguard": (status, 6, 0),
+        "readcameraenable": (status, 8, 0),
+        "readcallrace": (owner, 3, 1), "readcalltouch": (owner, 5, 1),
+        "readpopuprace": (owner, 3, 5), "readpopupsize": (owner, 4, 5), "readpopuptouch": (owner, 5, 5),
+    }[STORY]
     reads = 0
 
     def cover(address):
         nonlocal reads
-        if address == owner:
+        if address == trigger:
             reads += 1
-            if reads == 3:
+            if reads == count:
                 Car.on_read = None
-                Car.said(0 if STORY == "readcamerarace" else 1)
+                Car.said(view)
 
     Car.blocked_read, Car.failed_reads = owner, 1
+    if STORY == "readcameraenable":
+        Car.put(Car.INPUT + 0x38, 0)
     Car.on_read = cover
     advance(1000)
     check("a system view arriving during confirmation keeps the request covered",
           not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
           and now_is("car", "live", "requested", "covered", "pictureHeight") == (2, 3, 1, 1, 0), props)
+    if view == 1:
+        return
+    frames = drawn["n"]
+    if view == 0:
+        place(2)
+        advance(600)
+        check("hiding during camera cover retains the request without drawing or claiming the display",
+              now_is("live", "requested", "covered") == (3, 1, 1) and not requests and drawn["n"] == frames
+              and len(Car.written) == before, props)
+        Car.car_takes(0)
+    Car.menu(3)
+    if view == 0:
+        check("camera clear requests exactly one full-screen grant",
+              until(lambda: requests, 1800) and len(requests) == 1 and props["requested"]
+              and Car.says == [3] and len(Car.written) == before, props)
+        place(4)
+    check("fresh frames resume the covered session without a restart",
+          until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and not Decoder.freed
+          and Car.says == [3] and len(requests) == int(view == 0), props)
+    press(2, 0)
+    advance(1500)
+    check("stop after cover restores both geometries", now_is("car", "live", "requested") == (2, 0, 0)
+          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
 
 
-readcallrace = readcamerarace
+readcallrace = readcalltouch = readcamerasize = readcameratouch = readcamerarace
+readcamerasizeguard = readcamerasyncguard = readcameratouchguard = readcameraenable = readcamerarace
+readpopuprace = readpopupsize = readpopuptouch = readcamerarace
 
 
 def readresize():

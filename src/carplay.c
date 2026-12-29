@@ -187,16 +187,16 @@ static int try_resume_after_pause(int *lent, u32 changed, u32 *since, u32 *decod
 static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
 {
   const u32 rect[4] = { (u32)carplay_x, (u32)carplay_y, (u32)carplay_w, (u32)carplay_h };
-  u32 status;
-  if (!dipo_read(DIPO_STATUS, &status, 4)) return DIPO_UNAVAILABLE;
-  if (status != dipo_prev_status) {
+  int status = dipo_check_status(dipo_prev_status, recheck);
+  if (status < 0) return status;
+  if (!status) {
     carplay_live = CARPLAY_LIVE_PAUSED;
     *looked = now - 250;
     return 0;
   }
   if (carplay_size != (carplay_h == FULL_H ? 2 : 1)) {
     int sz = dipo_apply_sizes(1, is_requested(), recheck);
-    if (sz == DIPO_UNAVAILABLE) return DIPO_UNAVAILABLE;
+    if (sz == DIPO_UNAVAILABLE || sz == DIPO_COVERED) return sz;
     if (sz == DIPO_SIZE_RETRY) {
       if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
       *looked = now - 250;
@@ -211,7 +211,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
     carplay_size = sz;
   }
   int placed = dipo_place_touch_rects(rect, is_requested(), recheck);
-  if (placed == DIPO_UNAVAILABLE) return DIPO_UNAVAILABLE;
+  if (placed == DIPO_UNAVAILABLE || placed == DIPO_COVERED) return placed;
   if (placed == -1) {
     if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
     *looked = now - 250;
@@ -319,8 +319,9 @@ poll_again:
       if (!recheck) before_poll = dipo_st;
       if (!dipo_poll(refused, recheck)) goto unavailable;
       polled = 1;
-      ring_on_poll(active, dipo_st.stream);
     }
+observed:
+    if (polled) ring_on_poll(active, dipo_st.stream);
     if (!ready || !active || !wanted || ending || draining) continue;
     if (polled) update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
     if (away && (!cam_state || (!displaced && cam_state == CAM_ACTIVE && !dipo_display_released()))) {
@@ -359,6 +360,7 @@ poll_again:
     if (carplay_live == CARPLAY_LIVE_PAUSED) carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
     if (polled) {
       int sz = dipo_apply_sizes(1, is_requested(), recheck);
+      if (sz == DIPO_COVERED) goto observed;
       if (sz == DIPO_UNAVAILABLE) goto unavailable;
       if (sz == DIPO_SIZE_RETRY) {
         looked = now - 250;
@@ -456,6 +458,7 @@ poll_again:
     int fresh = have_picture && (resuming && ts ? (int)(ts - covered_at) > 0 : seq != decoded);
     if (carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
       int synced = sync_touch_and_size(now, &looked, recheck);
+      if (synced == DIPO_COVERED) goto observed;
       if (synced == DIPO_UNAVAILABLE) goto unavailable;
       if (!synced) continue;
       if (resume_picture && have_picture && dipo_st.stream && !ring_needs_sps() && !ring_was_lost() && !decoder_failed)
