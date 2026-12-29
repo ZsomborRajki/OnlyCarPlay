@@ -194,10 +194,7 @@ static u32 find_dipo_pid(int *rival_out)
 static int acquire_owner_mutex(void)
 {
   if (owner_mutex) return 1;
-  HANDLE core = sys_load_dll("coredll.dll");
-  void (*set_err)(DWORD) = sys_sym(core, "SetLastError");
-  if (!set_err) return 1;
-  set_err(0);
+  SetLastError(0);
   HANDLE h = CreateMutexW(0, 0, L"CarPlayCoreOwner");
   if (!h) return 0;
   if (GetLastError() == 183) {
@@ -243,12 +240,27 @@ static int verify_code_hash(void)
   return CARPLAY_LINK_READY;
 }
 
+int dipo_rival_running(void)
+{
+  int rival;
+  find_dipo_pid(&rival);
+  return rival;
+}
+
 int dipo_attach(void)
 {
-  int rival = 0;
-  dipo_pid = find_dipo_pid(&rival);
-  if (!dipo_pid) return CARPLAY_LINK_NONE;
-  if (rival || !acquire_owner_mutex()) return CARPLAY_LINK_RIVAL;
+  int rival;
+  u32 pid = find_dipo_pid(&rival);
+  if (rival) return CARPLAY_LINK_RIVAL;
+  if (!pid) return CARPLAY_LINK_NONE;
+  if (!acquire_owner_mutex()) return CARPLAY_LINK_RIVAL;
+  if (dipo_is_alive()) {
+    if (pid == dipo_pid) return CARPLAY_LINK_READY;
+    dipo_close();
+    dipo_release_owner();
+    return CARPLAY_LINK_CLOSED;
+  }
+  dipo_pid = pid;
   HANDLE h = fn_open_proc(0, 0, dipo_pid);
   if (!h) h = fn_open_proc(0x1F0FFF, 0, dipo_pid);
   sys_lock_enter(&dipo_lock);

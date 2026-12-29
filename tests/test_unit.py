@@ -49,6 +49,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
+    "first_poll_loss", "rival_lookup", "rival_gone", "rival_activation", "rival_claim", "rival_live", "rival_restore",
 ]
 
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
@@ -232,6 +233,7 @@ def call(fn, *args):
 
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
 owned_mutexes = {}
+process_scans = []
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -559,6 +561,8 @@ def on_call(_uc, at, _size, _):
         symbol = wstr(arg(1))
         if touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
+        if STORY == "rival_lookup" and symbol == "SetLastError":
+            r = 0
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
         w32(arg(0) + 8, 2)
         w32(arg(0) + 32, Cluster.CARS[0], Cluster.CARS[1])
@@ -610,6 +614,7 @@ def on_call(_uc, at, _size, _):
     elif n == "?GetInstance@IPI_ExternalInterface@@KAPAV1@XZ":
         r = Car.interface
     elif n == "CreateToolhelp32Snapshot":
+        process_scans.append(now)
         r = handle([list(enumerate(running)), 0])
     elif n in ("Process32First", "Process32Next"):
         have, i = s = files[arg(0)]
@@ -1784,6 +1789,8 @@ def idleloss():
     Car.lives = False
     running.remove("DiPO.exe")
     advance(3000)
+    check("idle process loss releases the process and owner handles",
+          "DiPO.exe" not in files.values() and owned_mutexes.get("CarPlayCoreOwner") == 0, owned_mutexes)
     check("an idle loss needs no rollback", now_is("car", "live") == (0, 0) and not Car.written, props)
     Car.lives = True
     running.insert(2, "DiPO.exe")
@@ -3526,6 +3533,11 @@ def rival_mutex():
     check("existing CarPlayCoreOwner mutex reports rival without touching DiPO.exe",
           now_is("car", "size", "live") == (-3, 0, 0) and not Car.written and not Car.says and not requests,
           (props, Car.written, Car.says, requests))
+    refs = list(files.values()).count("coredll.dll")
+    advance(9000)
+    check("mutex retries keep the rival blocked without accumulating coredll references",
+          props["car"] == -3 and "DiPO.exe" not in files.values() and not requests and
+          list(files.values()).count("coredll.dll") == refs and owned_mutexes["CarPlayCoreOwner"] == 1, props)
     owned_mutexes["CarPlayCoreOwner"] = 0
     check("releasing rival mutex allows automatic attachment",
           until(lambda: props.get("car") == 1, 3500) and owned_mutexes.get("CarPlayCoreOwner", 0) == 1,
@@ -3535,6 +3547,97 @@ def rival_mutex():
     Car.connect()
     live()
     check("CarPlay runs cleanly after rival exits", tap())
+
+
+def first_poll_loss():
+    Car.blocked_read, Car.failed_reads = Car.CLIENT_PTR, 1
+    start(initial_state=2)
+    check("a failed first poll leaves no owner or process handle",
+          props["car"] == 0 and not Car.written and "DiPO.exe" not in files.values() and
+          owned_mutexes.get("CarPlayCoreOwner") == 0, (props, owned_mutexes))
+    check("the next attachment acquires ownership again",
+          until(lambda: props["car"] == 1, 3000) and owned_mutexes["CarPlayCoreOwner"] == 1, props)
+
+
+def rival_lookup():
+    owned_mutexes["CarPlayCoreOwner"] = 1
+    start()
+    check("a missing dynamic SetLastError lookup cannot bypass the owner mutex",
+          props["car"] == -3 and not requests and "DiPO.exe" not in files.values(), props)
+
+
+def rival_gone():
+    owned_mutexes["CarPlayCoreOwner"] = 1
+    start()
+    check("a held mutex blocks attachment", props["car"] == -3, props)
+    owned_mutexes["CarPlayCoreOwner"] = 0
+    running.remove("DiPO.exe")
+    advance(2500)
+    check("losing both processes clears the rival message", props["car"] == 0, props)
+    running.append("Lysview.exe")
+    advance(2500)
+    check("a running rival is reported even without DiPO", props["car"] == -3, props)
+
+
+def rival_activation():
+    start(initial_state=2)
+    check("attached before rival starts", props["car"] == 1 and not Car.written, props)
+    running.append("Lysview.exe")
+    place(4)
+    advance(500)
+    check("activation rechecks for a rival before resizing",
+          now_is("car", "size", "live", "requested") == (-3, 0, 0, 0) and not Car.written and
+          not Car.says and owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.written))
+
+
+def rival_claim():
+    start(initial_state=4)
+    check("waiting at full size", picture_size() == Car.OURS, props)
+    running.append("Lysview.exe")
+    Car.connect()
+    advance(700)
+    check("a rival starting before phone connection prevents a display claim",
+          props["car"] == -3 and not Car.says and picture_size() == Car.UNIT, (props, Car.says))
+
+
+def rival_live():
+    connected()
+    live()
+    press(8, 1)
+    advance(300)
+    check("settings opened during playback", props["settingsOpen"] == 1, props)
+    scans = len(process_scans)
+    advance(4300)
+    check("steady playback checks for rivals at two second intervals",
+          2 <= len(process_scans) - scans <= 3 and
+          all(b - a >= 2000 for a, b in zip(process_scans[scans:], process_scans[scans + 1:])), process_scans)
+    scans = len(process_scans)
+    Car.release_delay = 450
+    running.append("Lysview.exe")
+    check("ownership is maintained through display restoration",
+          until(lambda: props["stopping"], 2500) and props["car"] != -3 and
+          owned_mutexes["CarPlayCoreOwner"] == 1, (props, owned_mutexes))
+    check("the rival message replaces Settings after controlled shutdown",
+          until(lambda: props["car"] == -3, 2500) and
+          now_is("size", "live", "requested", "stopping", "settingsOpen") == (0, 0, 0, 0, 0) and
+          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream and Decoder.freed == 1 and
+          owned_mutexes["CarPlayCoreOwner"] == 0 and len(process_scans) == scans + 1, (props, process_scans))
+    running.remove("Lysview.exe")
+    check("ownership is reacquired after rival exit",
+          until(lambda: props["car"] == 2, 3500) and owned_mutexes["CarPlayCoreOwner"] == 1, props)
+    live()
+    check("playback and touch recover", tap())
+
+
+def rival_restore():
+    connected()
+    live()
+    Car.blocked_write = Car.TOLD + 0x18
+    running.append("Lysview.exe")
+    advance(4000)
+    check("a failed restore retains ownership and recovery controls",
+          now_is("car", "live", "canRestart") == (-1, -6, 1) and
+          owned_mutexes["CarPlayCoreOwner"] == 1, (props, owned_mutexes))
 
 
 def rival_process():

@@ -9,6 +9,7 @@ volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 enum {
   SETTLE_MS = 60000,
+  SEARCH_MS = 2000,
   CAM_NONE = 0,
   CAM_ACTIVE = 1,
   CAM_CLEARED = 2,
@@ -126,6 +127,7 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displac
   ring_set_all_policy();
   decoder_set_cover_ts(0);
   if (uncertain || used_ipc) refused = 1;
+  if (!uncertain && !draining && !*live_open && carplay_live != CARPLAY_LIVE_RESTORE_FAILED) dipo_release_owner();
   carplay_link = refused ? CARPLAY_LINK_CLOSED : CARPLAY_LINK_NONE;
   carplay_size = 0;
   if (*live_open) {
@@ -209,6 +211,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
+  int rival = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -224,6 +227,12 @@ static DWORD carplay_worker(void *unused)
         dipo_poll(0);
       }
     }
+    int activating = ready && !refused && !draining && !active && is_requested();
+    if (ready && !refused && !rival && !ending && !draining && (activating || now - searched >= SEARCH_MS)) {
+      searched = now;
+      rival = dipo_rival_running();
+    }
+    if (rival) wanted = 0;
     if (active && gl_view_state < 0) {
       refused = 1;
       carplay_link = CARPLAY_LINK_CLOSED;
@@ -259,7 +268,22 @@ static DWORD carplay_worker(void *unused)
       ending = 2;
       return 0;
     }
-    if (ready && !refused && !draining && is_requested() && !active) {
+    if (rival) {
+      if (draining) continue;
+      rival = 0;
+      if (!refused) {
+        ready = 0;
+        if (!ring_is_open() && !dipo_ipc_used()) dipo_close();
+        dipo_release_owner();
+        carplay_busy = 0;
+        carplay_live = CARPLAY_LIVE_IDLE;
+        carplay_link = CARPLAY_LINK_RIVAL;
+        wanted = 0;
+        searched = GetTickCount();
+        continue;
+      }
+    }
+    if (activating && is_requested()) {
       if (!touch_prepare()) {
         wanted = 0;
         carplay_live = CARPLAY_LIVE_NO_TOUCH;
@@ -278,20 +302,16 @@ static DWORD carplay_worker(void *unused)
     if (away != displaced || now - looked >= ((active || !ready) ? 40u : 250u)) {
       looked = now;
       if (!ready) {
-        if (searched && now - searched < 2000) continue;
+        if (searched && now - searched < SEARCH_MS) continue;
         searched = now | 1u;
         if (carplay_link < 0 && carplay_link != CARPLAY_LINK_RIVAL) continue;
         int link = dipo_attach();
-        if (link == CARPLAY_LINK_NONE) continue;
-        if (link < 0) {
+        if (link <= 0) {
           carplay_link = link;
           continue;
         }
         ready = dipo_poll(refused);
-        if (!ready) {
-          carplay_link = CARPLAY_LINK_NONE;
-          dipo_close();
-        }
+        if (!ready) handle_dipo_lost(&ready, &live_open, &lent, &displaced);
         continue;
       }
       if (!dipo_poll(refused)) {
@@ -385,6 +405,12 @@ static DWORD carplay_worker(void *unused)
                   ? (now - changed > 500)
                   : (dipo_st.status == SAID_CARPLAY && now - changed > 3000);
     if (!dipo_taken && due) {
+      if (searched != now && dipo_rival_running()) {
+        rival = 1;
+        wanted = 0;
+        continue;
+      }
+      searched = now;
       if (dipo_st.status == SAID_CARPLAY && dipo_st.stream) {
         lent = 0;
         changed = now;

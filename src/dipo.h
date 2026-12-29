@@ -61,6 +61,7 @@ extern int dipo_taken, dipo_release_pending, dipo_own_status, dipo_resized;
 
 void dipo_init(void);
 int dipo_attach(void);
+int dipo_rival_running(void);
 int dipo_is_alive(void);
 void dipo_close(void);
 void dipo_release_owner(void);
