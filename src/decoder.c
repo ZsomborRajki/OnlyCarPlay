@@ -275,25 +275,26 @@ static int open_omx(int w, int h)
   return 1;
 }
 
-static omx_buf *take_input_buf(void)
+static omx_buf *take_input_buf(int gen)
 {
   for (u32 t = GetTickCount(); GetTickCount() - t < 1000; ) {
     omx_buf *b = 0;
     sys_lock_enter(&dec_lock);
-    if (in_got != in_put) b = in_free[in_got++ % MAX_BUFS];
+    int active = running && gen == gen_asked;
+    if (active && in_got != in_put) b = in_free[in_got++ % MAX_BUFS];
     sys_lock_leave(&dec_lock);
-    if (b) return b;
+    if (!active || b) return b;
     WaitForSingleObject(ev_room, 50);
   }
   return 0;
 }
 
-static int feed_omx(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
+static int feed_omx(int gen, const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
 {
   u32 at = 0, total = an + bn;
   u64 us = (u64)ts * 1000u;
   while (at < total) {
-    omx_buf *buf = take_input_buf();
+    omx_buf *buf = take_input_buf(gen);
     if (!buf) return 0;
     u32 n = 0;
     while (n < buf->room && at < total) {
@@ -310,8 +311,16 @@ static int feed_omx(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
     buf->ts_lo = (u32)us;
     buf->ts_hi = (u32)(us >> 32);
     buf->flags = at == total ? OMX_FLAG_EOF : 0;
-    int err;
-    for (int i = 0; (err = comp->empty_buf(comp, buf)) == OMX_ERR_RETRY && i < 500; i++) Sleep(1);
+    int err = OMX_ERR_RETRY;
+    for (int i = 0; ; i++) {
+      sys_lock_enter(&dec_lock);
+      int active = running && gen == gen_asked;
+      sys_lock_leave(&dec_lock);
+      if (!active) break;
+      err = comp->empty_buf(comp, buf);
+      if (err != OMX_ERR_RETRY || i == 500) break;
+      Sleep(1);
+    }
     if (err) {
       sys_lock_enter(&dec_lock);
       in_free[in_put++ % MAX_BUFS] = buf;
@@ -374,7 +383,9 @@ static DWORD decoder_thread(void *unused)
         }
       } else if (opened > 0) {
         if (queue[idx].kind == 2) cfg_len = 0;
-        if (feed_omx(cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts)) {
+        int fed = feed_omx(seen_gen, cfg, cfg_len, queue[idx].buf, queue[idx].len, queue[idx].ts);
+        if (seen_gen != gen_asked) break;
+        if (fed) {
           cfg_len = 0;
           bad = 0;
         } else {
@@ -641,6 +652,7 @@ void decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   running = 1;
   gen_asked++;
   sys_lock_leave(&dec_lock);
+  SetEvent(ev_room);
   SetEvent(ev_work);
 }
 
@@ -822,6 +834,7 @@ void decoder_stop(void)
   running = 0;
   gen_asked++;
   sys_lock_leave(&dec_lock);
+  SetEvent(ev_room);
   SetEvent(ev_work);
 }
 

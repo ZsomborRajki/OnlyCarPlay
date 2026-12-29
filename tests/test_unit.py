@@ -34,6 +34,7 @@ STORIES = [
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "framebuffergrow",
+    "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "clusterrestoreonce", "clusterrestorefails",
     "slowcopy", "longcopy", "stuckcopy", "slowdecoder", "combinedexit", "decodertimeout",
@@ -258,6 +259,7 @@ class Decoder:
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
                "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
+    submit = None
     event_count = 0
     copy_delay, copying, transition_delay = 0, None, 0
 
@@ -700,9 +702,14 @@ def on_call(_uc, at, _size, _):
         dec.free_out.append(arg(1))
     elif n == "omx.empty":
         b = arg(1)
-        assert dec.state == 3
-        dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
-        assert u32(b + 0x40) == 0x10
+        assert dec.state == 3 and b in dec.buffers[0] and all(x != b for _, x in dec.inputs)
+        assert not any(lock and lock[0] is current for lock in locks.values())
+        if dec.submit:
+            r = dec.submit(b)
+        else:
+            assert u32(b + 0x40) == 0x10
+        if not r:
+            dec.inputs.append((bytes(uc.mem_read(u32(b + 8), u32(b + 0x10))), b))
     elif n == "?fromWCharArray@QString@@SA?AV1@PBGH@Z":
         t = wstr(arg(1), arg(2))
         a = alloc(2 * len(t) + 2)
@@ -2217,6 +2224,62 @@ def starttimeout():
 
 
 bufferfail = handlefail = deinitfail = starttimeout
+
+
+def inputstop():
+    connected()
+    live()
+    advance(600)
+    comp, calls = Decoder.comp, []
+    retry = STORY.startswith("retry")
+    resize = STORY.endswith("resize")
+    stuck = STORY == "inputstuck"
+
+    def inject(b):
+        if Decoder.comp != comp:
+            assert u32(b + 0x40) == 0x10
+            return 0
+        calls.append((b, current))
+        if stuck:
+            return 0x80001011
+        assert u32(b + 0x40) == 0
+        return 0x80001011 if retry and len(calls) > 1 else 0
+
+    Decoder.submit = inject
+    if stuck:
+        advance(600)
+        check("a busy component still receives 500 retries before the next input",
+              len(calls) > 501 and len(set(b for b, _ in calls[:501])) == 1
+              and calls[501][0] != calls[0][0] and not Decoder.freed)
+        return
+    assert not Decoder.inputs
+    for b in Decoder.buffers[0]:
+        w32(b + 12, 32)
+    Decoder.ready = now + 2500
+    advance(50)
+    worker = calls[0][1]
+    check("a split frame stalls with distinct buffers owned by OMX",
+          len(Decoder.inputs) == (1 if retry else 4) and
+          (len(calls) > 10 if retry else len(calls) == 4 and worker.on))
+    attempts = len(calls)
+    worker.wake = now + (30 if retry else 500)
+    if resize:
+        units = settings(748, 480) + [b"\x25" + bytes(200)]
+        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
+    else:
+        press(2, 0)
+    advance(60)
+    check("the old component closes promptly without further submissions",
+          Decoder.freed == 1 and len(calls) == attempts, (Decoder.freed, attempts, len(calls)))
+    Decoder.ready = now
+    advance(600)
+    if resize:
+        check("replacement playback resumes", Decoder.comp != comp and now_is("live", "pictureHeight") == (2, 480), props)
+    else:
+        check("cancellation releases the pool without a decoder error", not Decoder.buffers[0] and props["live"] == 0, props)
+
+
+inputresize = retrystop = retryresize = inputstuck = inputstop
 
 
 def slowcopy():
