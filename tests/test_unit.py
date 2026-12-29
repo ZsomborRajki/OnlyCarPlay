@@ -1,4 +1,3 @@
-    "autolaunch_late_grant",
 #!/usr/bin/env python3
 """Runs iPlayView.exe in an ARM Unicorn emulator against simulated Sensus, DiPO, OMX, GLES2, and DTD1 interfaces."""
 import os
@@ -13,6 +12,7 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
+    "autolaunch_late_grant",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
