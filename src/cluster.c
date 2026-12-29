@@ -63,6 +63,7 @@ static u8 *buf_virt[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
+static int surfaces_in_use;
 static volatile int enabled = 1, crop_mode = 0, crop_trim = 32;
 static volatile u32 cfg_rev;
 static volatile int dev_state, held, worker_started, worker_done;
@@ -311,6 +312,12 @@ static void release_surface(void)
     buf_phys[i] = 0;
   }
   uncovered = 0;
+  __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
+}
+
+int cluster_released(void)
+{
+  return !__atomic_load_n(&surfaces_in_use, __ATOMIC_ACQUIRE);
 }
 
 static int supported_cluster(void)
@@ -478,7 +485,13 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   }
   if (w < DISP_W || h < DISP_H) return 0;
   if (!dev_state) {
+    __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
+    if (!carplay_is_showing()) {
+      __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
+      return 0;
+    }
     if (!open_cluster()) {
+      __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
       set_try_marker(0);
       if (enabled && !stopping) dev_state = -1;
       return 0;

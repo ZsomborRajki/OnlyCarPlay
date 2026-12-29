@@ -21,7 +21,7 @@ enum {
 static volatile int wanted, in_full, active, ending, draining, reset_pending;
 static volatile int cam_state, layout_pending;
 static volatile u32 live_since;
-static int refused;
+static int refused, release_after_loss;
 static u32 drain_started, cam_cleared_at, try_started_at;
 static wchar_t try_marker_path[300];
 
@@ -127,7 +127,6 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displac
   ring_set_all_policy();
   decoder_set_cover_ts(0);
   if (uncertain || used_ipc) refused = 1;
-  if (!uncertain && !draining && !*live_open && carplay_live != CARPLAY_LIVE_RESTORE_FAILED) dipo_release_owner();
   carplay_link = refused ? CARPLAY_LINK_CLOSED : CARPLAY_LINK_NONE;
   carplay_size = 0;
   if (*live_open) {
@@ -135,6 +134,10 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displac
     end_session(CARPLAY_LIVE_IDLE);
   }
   if (uncertain) carplay_live = CARPLAY_LIVE_RESTORE_FAILED;
+  if (carplay_live != CARPLAY_LIVE_RESTORE_FAILED) {
+    if (draining || !cluster_released()) release_after_loss = 1;
+    else dipo_release_owner();
+  }
 }
 
 static int can_pump_popup(int live_open, int away)
@@ -211,7 +214,7 @@ static int sync_touch_and_size(u32 now, u32 *looked)
 static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
-  int rival = 0;
+  int rival = 0, resume_checked = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -248,14 +251,25 @@ static DWORD carplay_worker(void *unused)
       covered_at = 0;
       finish_request(ready);
     }
+    int wait_cluster = (rival || release_after_loss) && !cluster_released();
+    if (wait_cluster && !draining) {
+      draining = 1;
+      drain_started = GetTickCount();
+    }
     if (draining) {
       int done = decoder_stopped();
+      if (done > 0 && wait_cluster) done = 0;
       if (done < 0 || (!done && GetTickCount() - drain_started >= DECODER_STOP_MS)) {
         mark_restore_failed();
         draining = 0;
       } else if (done) {
         draining = 0;
       }
+    }
+    if (release_after_loss) {
+      if (draining) continue;
+      release_after_loss = 0;
+      if (carplay_live != CARPLAY_LIVE_RESTORE_FAILED) dipo_release_owner();
     }
     if (try_started_at && !draining && (!active || (int)(now - try_started_at) > SETTLE_MS)) {
       try_started_at = 0;
@@ -273,9 +287,8 @@ static DWORD carplay_worker(void *unused)
       rival = 0;
       if (!refused) {
         ready = 0;
-        if (!ring_is_open() && !dipo_ipc_used()) dipo_close();
+        if (!carplay_busy && !ring_is_open() && !dipo_ipc_used()) dipo_close();
         dipo_release_owner();
-        carplay_busy = 0;
         carplay_live = CARPLAY_LIVE_IDLE;
         carplay_link = CARPLAY_LINK_RIVAL;
         wanted = 0;
@@ -302,6 +315,7 @@ static DWORD carplay_worker(void *unused)
     if (away != displaced || now - looked >= ((active || !ready) ? 40u : 250u)) {
       looked = now;
       if (!ready) {
+        if (dipo_is_alive()) dipo_poll_cover(1);
         if (searched && now - searched < SEARCH_MS) continue;
         searched = now | 1u;
         if (carplay_link < 0 && carplay_link != CARPLAY_LINK_RIVAL) continue;
@@ -341,6 +355,7 @@ static DWORD carplay_worker(void *unused)
       if (live_open && covered_at) ring_mark_covered(covered_at);
     }
     if (carplay_busy || away || (lent && layout_pending)) {
+      resume_checked = 0;
       if (live_open) lent = 1;
       dipo_taken = 0;
       changed = now;
@@ -400,17 +415,22 @@ static DWORD carplay_worker(void *unused)
       changed = now;
       carplay_live = CARPLAY_LIVE_ASKING;
     }
-    int resumed = try_resume_after_pause(&lent, changed, covered_at, &since, &decoded, &decoded_at, &given);
+    int resuming = lent && dipo_st.status == SAID_CARPLAY;
+    if (!resuming) resume_checked = 0;
     int due = (dipo_st.status == SAID_MEDIA || dipo_st.status == SAID_OTHER)
                   ? (now - changed > 500)
                   : (dipo_st.status == SAID_CARPLAY && now - changed > 3000);
-    if (!dipo_taken && due) {
+    if (!dipo_taken && (due || (resuming && !resume_checked))) {
       if (searched != now && dipo_rival_running()) {
         rival = 1;
         wanted = 0;
         continue;
       }
       searched = now;
+      resume_checked = resuming;
+    }
+    int resumed = try_resume_after_pause(&lent, changed, covered_at, &since, &decoded, &decoded_at, &given);
+    if (!dipo_taken && due) {
       if (dipo_st.status == SAID_CARPLAY && dipo_st.stream) {
         lent = 0;
         changed = now;
@@ -533,7 +553,7 @@ void carplay_set_layout(int full_view, int tile_or_hidden)
 int carplay_can_reset(void)
 {
   return carplay_live == CARPLAY_LIVE_RESTORE_FAILED && !active && !draining && !ending &&
-         decoder_stopped() == 1 && dipo_is_alive();
+         decoder_stopped() == 1 && cluster_released() && dipo_is_alive();
 }
 
 int carplay_resetting(void)

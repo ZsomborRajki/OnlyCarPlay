@@ -114,6 +114,7 @@ void cluster_init(void);
 void cluster_emergency_restore(void);
 void cluster_set_enabled(int on);
 int cluster_status(void);
+int cluster_released(void);
 void cluster_set_mode(int mode);
 int cluster_get_mode(void);
 void cluster_set_trim(int trim);

@@ -398,6 +398,21 @@ static u32 resolve_told_screen(u32 client_told)
   return first ? first : client_told;
 }
 
+void dipo_poll_cover(int preserve_on_failure)
+{
+  u32 status;
+  if (!dipo_read(DIPO_STATUS, &status, 4)) {
+    if (preserve_on_failure) return;
+    status = ~0u;
+  }
+  dipo_st.status = status;
+  if (dipo_pending_echo) {
+    if (dipo_status_available(dipo_st.status) && dipo_st.status != (u32)dipo_pending_echo) dipo_pending_echo = 0;
+    else if (!dipo_status_available(dipo_st.status) && GetTickCount() - pending_echo_at >= 3000) dipo_pending_echo = 0;
+  }
+  carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo;
+}
+
 int dipo_poll(int refused)
 {
   u32 globals[25];
@@ -416,12 +431,7 @@ int dipo_poll(int refused)
   dipo_st.session = globals[1];
   dipo_st.screen = globals[7];
   dipo_st.input = globals[8];
-  if (!dipo_read(DIPO_STATUS, &dipo_st.status, 4)) dipo_st.status = ~0u;
-  if (dipo_pending_echo) {
-    if (dipo_status_available(dipo_st.status) && dipo_st.status != (u32)dipo_pending_echo) dipo_pending_echo = 0;
-    else if (!dipo_status_available(dipo_st.status) && GetTickCount() - pending_echo_at >= 3000) dipo_pending_echo = 0;
-  }
-  carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo;
+  dipo_poll_cover(0);
   __sync_synchronize();
   dipo_st.owner = dipo_st.screen ? dipo_u32(dipo_st.screen + 0x1C) : 0;
   dipo_st.stream = ((const u8 *)globals)[0x61];

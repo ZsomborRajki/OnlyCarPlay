@@ -49,6 +49,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupcopy", "popupunread",
     "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
+    "loss_drain", "loss_drain_failed", "rival_camera", "rival_popup", "rival_cluster", "rival_cluster_retry", "rival_cluster_stuck",
     "first_poll_loss", "rival_lookup", "rival_gone", "rival_activation", "rival_claim", "rival_live", "rival_restore",
 ]
 
@@ -233,6 +234,7 @@ def call(fn, *args):
 
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
 owned_mutexes = {}
+owner_handoffs = []
 process_scans = []
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
@@ -489,6 +491,8 @@ def on_call(_uc, at, _size, _):
             mname = f[6:]
             if owned_mutexes.get(mname, 0) > 0:
                 owned_mutexes[mname] -= 1
+                if mname == "CarPlayCoreOwner" and not owned_mutexes[mname]:
+                    owner_handoffs.append((tuple(Cluster.regs[a] for a in (0x1B6, 0x1B7)), set(Cluster.reserved)))
         if hasattr(f, "close"):
             f.close()
     elif n in ("DeleteFileW", "MoveFileW", "CreateDirectoryW"):
@@ -1770,6 +1774,7 @@ def gone():
     Car.lives = False
     running.remove("DiPO.exe")
     advance(3000)
+    check("unconfirmed display restoration retains the lease", owned_mutexes["CarPlayCoreOwner"] == 1, owned_mutexes)
     check("losing the active process surfaces an unconfirmed restore", now_is("car", "live", "requested") == (-1, -6, 0)
           and Decoder.freed == 1, props)
     changes_before = list(Car.written)
@@ -3627,6 +3632,89 @@ def rival_live():
           until(lambda: props["car"] == 2, 3500) and owned_mutexes["CarPlayCoreOwner"] == 1, props)
     live()
     check("playback and touch recover", tap())
+
+
+def loss_drain():
+    connected()
+    live()
+    Decoder.transition_delay = 4000 if STORY == "loss_drain_failed" else 1500
+    press(2, 0)
+    check("display restoration precedes decoder shutdown",
+          until(lambda: props["stopping"] and picture_size() == Car.UNIT and not Car.stream, 1000)
+          and not Decoder.freed and not owner_handoffs, props)
+    Car.lives = False
+    running.remove("DiPO.exe")
+    advance(500)
+    check("loss during decoder shutdown keeps the lease", not Decoder.freed and not owner_handoffs, props)
+    if STORY == "loss_drain_failed":
+        advance(5000)
+        check("failed decoder shutdown preserves ownership after loss",
+              now_is("car", "live", "stopping") == (-1, -6, 0) and not owner_handoffs and
+              owned_mutexes["CarPlayCoreOwner"] == 1, (props, owned_mutexes))
+        return
+    advance(2500)
+    check("successful drain releases ownership without reopening stale IPC",
+          Decoder.freed == 1 and now_is("car", "size", "live", "stopping") == (-1, 0, 0, 0) and
+          owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
+
+
+loss_drain_failed = loss_drain
+
+
+def rival_camera():
+    connected()
+    live()
+    Car.menu(0)
+    check("camera covers playback", until(lambda: now_is("covered", "live") == (1, 3), 500), props)
+    place(2)
+    baseline = len(activations)
+    running.append("Lysview.exe")
+    check("camera stays covered during handoff",
+          until(lambda: props["car"] == -3, 3500) and props["covered"], props)
+    writes = len(Car.written)
+    place(3)
+    advance(400)
+    check("tile layout cannot activate the launcher over the camera",
+          Car.get(Car.STATUS) == 0 and len(activations) == baseline and props["covered"], props)
+    Car.menu(6)
+    check("camera dismissal updates cover without resuming or writing",
+          until(lambda: not props["covered"], 700) and props["car"] == -3 and len(Car.written) == writes, props)
+
+
+def rival_popup():
+    connected()
+    live()
+    Car.menu(5)
+    check("popup covers playback", until(lambda: now_is("covered", "live") == (1, 3), 500), props)
+    check("popup spans a periodic check", until(lambda: now - process_scans[-1] < 100, 2200), process_scans)
+    running.append("Lysview.exe")
+    Car.put(Car.SCREEN + 0x1C, 0)
+    Car.menu(3)
+    before, frames, scans = len(Car.written), drawn["n"], len(process_scans)
+    advance(360)
+    check("one resume check blocks ownership writes and new frames",
+          len(process_scans) == scans + 1 and drawn["n"] == frames and
+          (Car.SCREEN + 0x1C, 4) not in Car.written[before:], (process_scans, Car.written[before:]))
+
+
+def rival_cluster():
+    connected()
+    live()
+    check("driver display mirror is active", until(lambda: props["cluster"] == 2, 1000), props)
+    Cluster.restore_failures = {"rival_cluster_retry": 15, "rival_cluster_stuck": 1000}.get(STORY, 0)
+    running.append("Lysview.exe")
+    if STORY == "rival_cluster_stuck":
+        advance(12000)
+        check("failed mirror cleanup ends the drain and retains ownership",
+              now_is("car", "live", "stopping", "canRestart") == (-1, -6, 0, 0) and
+              not owner_handoffs and owned_mutexes["CarPlayCoreOwner"] == 1, (props, owner_handoffs))
+    else:
+        check("handoff waits for both driver display registers and both surface releases",
+              until(lambda: props["car"] == -3, 3500) and owner_handoffs == [(Cluster.CARS, set())],
+              (props, owner_handoffs))
+
+
+rival_cluster_retry = rival_cluster_stuck = rival_cluster
 
 
 def rival_restore():

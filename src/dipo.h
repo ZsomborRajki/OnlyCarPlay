@@ -71,6 +71,7 @@ int dipo_write(u32 addr, const void *src, u32 n);
 int dipo_write_u32(u32 addr, u32 v);
 int dipo_status_available(u32 s);
 int dipo_poll(int refused);
+void dipo_poll_cover(int preserve_on_failure);
 void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);
 int dipo_wait_mutex(HANDLE h, DWORD ms);
 int dipo_ipc_used(void);
