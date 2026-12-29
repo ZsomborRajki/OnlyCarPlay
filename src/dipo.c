@@ -678,9 +678,14 @@ void dipo_confirm_start(void)
 
 static int classify_geom(const u32 *v, int n)
 {
-  if (!memcmp(v, stock_geom, 4u * (u32)n)) return 0;
-  if (!memcmp(v, full_geom, 4u * (u32)(n < 5 ? n : 5)) && (n < 6 || v[5] == FRAME_RATE || v[5] == 30)) return 1;
-  return -1;
+  int full = v[1] == FULL_H;
+  const u32 *expected = full ? full_geom : stock_geom;
+  for (int i = 0; i < n; i++) {
+    if (v[i] == expected[i]) continue;
+    if (full && i == 5 && v[i] == 30) continue;
+    return -1;
+  }
+  return full;
 }
 
 int dipo_apply_sizes(int on, int allow_now, int recheck)
@@ -703,7 +708,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
   const u32 *future = on ? full_geom : stock_geom;
   const u32 *visible = visible_full ? full_geom : stock_geom;
   int update_told = dipo_st.told && (next != on || rate != FRAME_RATE);
-  int update_settings = memcmp(cur, visible, sizeof cur) != 0;
+  int update_settings = has != visible_full || cur[5] != FRAME_RATE;
   if (on && (recheck || !dipo_taken || dipo_st.status != dipo_prev_status || update_told || update_settings)) {
     int status = dipo_check_status(dipo_st.status, recheck);
     if (status != 1) return status ? status : DIPO_SIZE_RETRY;

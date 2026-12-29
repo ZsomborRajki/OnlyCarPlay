@@ -1,6 +1,6 @@
 {
   "waiting": {
-    "code": 392232,
+    "code": 311680,
     "written": 704,
     "uploaded": 0,
     "gl": 0,
@@ -11,7 +11,7 @@
     "cluster_writes": 0
   },
   "full view": {
-    "code": 70169672,
+    "code": 70109104,
     "written": 38901260,
     "uploaded": 0,
     "gl": 4800,
@@ -33,7 +33,7 @@
     "cluster_writes": 0
   },
   "full view (8-inch cluster)": {
-    "code": 2335994,
+    "code": 2275702,
     "written": 2037292,
     "uploaded": 0,
     "gl": 4800,

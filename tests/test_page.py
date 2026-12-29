@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
+import json
 import os
 import sys
 import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -150,6 +153,102 @@ tell(size=2, requested=1)
 look("waiting")
 check("waiting full screen shows USB hint and Cancel",
       "USB" in says() and label() == "Cancel")
+
+
+def test_startup():
+    button = part("startup")
+    label_item = part("startupLabel")
+    calls = []
+    state = {"storeId": "0x000000C1", "autostart": "0x00000000"}
+    post_reply = {"status": 200, "body": {"ok": True}}
+
+    class Homebrew(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, obj, status=200):
+            calls.append((self.command, self.path))
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(obj).encode())
+
+        def do_GET(self):
+            self.respond(state if self.path == "/api/state" else {})
+
+        def do_POST(self):
+            self.respond(post_reply["body"], post_reply["status"])
+
+    def choose(expected):
+        tap("startup")
+        for _ in range(100):
+            if expected in button.property("prompt"):
+                break
+            QTest.qWait(10)
+        check(expected, expected in button.property("prompt"), (button.property("prompt"), calls))
+
+    with HTTPServer(("127.0.0.1", 0), Homebrew) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        button.setProperty("homebrew", f"http://127.0.0.1:{server.server_port}/api/")
+        choose("Tap to start")
+        check("no change before confirmation", calls == [("GET", "/api/state")])
+        state["autostart"] = "0x00000023"
+        choose("Another app")
+        check("respects another selection made before confirmation", len(calls) == 2 and calls[-1][0] == "GET")
+        state["autostart"] = "0x00000000"
+        choose("Tap to start")
+        tell(covered=1)
+        tell(covered=0)
+        choose("Tap to start")
+        check("hiding the launcher cancels confirmation", all(method == "GET" for method, _ in calls))
+        choose("is on")
+        state["autostart"] = "0x000000E5"
+        choose("Tap to turn off")
+        choose("is off")
+        check("only the confirmed choices were posted", [path for method, path in calls if method == "POST"] ==
+              ["/api/autostart?id=0x000000E5", "/api/autostart?id=0"])
+        stick_error = "Homebrew's recovery stick is plugged in: nothing of Homebrew starts by itself now. Take it out first."
+        post_reply["body"] = {"ok": False, "error": stick_error}
+        choose("Tap to turn off")
+        choose(stick_error)
+        QTest.qWait(30)
+        look("startup-error")
+        btn_rect = button.mapRectToScene(button.boundingRect())
+        txt_rect = label_item.mapRectToScene(label_item.boundingRect())
+        check("long Homebrew error wraps cleanly inside startup button",
+              label_item.property("lineCount") > 1 and
+              not label_item.property("truncated") and
+              btn_rect.contains(txt_rect) and
+              button.height() > 82,
+              (label_item.property("lineCount"), btn_rect, txt_rect))
+        markup_error = "<b>Only installed apps</b><br>next"
+        post_reply["body"] = {"ok": False, "error": markup_error}
+        choose("Tap to turn off")
+        choose(markup_error)
+        QTest.qWait(30)
+        check("HTML-like Homebrew error stays plain text",
+              label_item.property("text") == markup_error and
+              label_item.property("lineCount") == 1,
+              (label_item.property("text"), label_item.property("lineCount")))
+        post_reply["body"] = {"ok": False}
+        choose("Tap to turn off")
+        choose("Could not confirm")
+        post_reply["body"] = {"ok": False, "error": "   "}
+        choose("Tap to turn off")
+        choose("Could not confirm")
+        post_reply["status"] = 500
+        post_reply["body"] = {"ok": False, "error": "Out of memory."}
+        choose("Tap to turn off")
+        choose("Could not confirm")
+        post_reply["status"] = 200
+        state.clear()
+        choose("Open Homebrew")
+        server.shutdown()
+    choose("Open Homebrew")
+    did("startup settings do not start or cancel CarPlay")
+
+
+test_startup()
 tap("action")
 did("Cancel stops waiting", (2, 0))
 
