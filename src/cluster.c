@@ -401,6 +401,10 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   static u8 scaled_uv[DISP_W] __attribute__((aligned(64)));
   static u16 map_y[DISP_W], map_uv[DISP_W / 2];
   static int map_src_w;
+#if IPLAYVIEW_NEON_SCALE
+  static nv12_lookup lookup_y[DISP_W / 16], lookup_uv[DISP_W / 16];
+  static int use_lookups;
+#endif
   int mode = crop_mode & 3;
   int src_w = mode_w[mode];
   int src_h = mode_h[mode];
@@ -423,6 +427,9 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   if (map_src_w != src_w) {
     for (int x = 0; x < DISP_W; x++) map_y[x] = (u16)((x * src_w) / DISP_W);
     for (int x = 0; x < DISP_W / 2; x++) map_uv[x] = (u16)((x * (src_w / 2)) / (DISP_W / 2));
+#if IPLAYVIEW_NEON_SCALE
+    use_lookups = nv12_build_lookups(lookup_y, lookup_uv, map_y, map_uv, src_w, DISP_W);
+#endif
     map_src_w = src_w;
   }
   int prev_uv = -1;
@@ -430,10 +437,18 @@ static void render_nv12(u8 *dst, const u8 *y, const u8 *uv, int w, int h)
   for (int r = 0; r < DISP_H; r++, dst += DISP_W * 4) {
     int sy = top + (r * src_h) / DISP_H;
     const u8 *yr = y + sy * w + left;
+#if IPLAYVIEW_NEON_SCALE
+    if (use_lookups) nv12_scale_row(scaled_y, yr, lookup_y, DISP_W);
+    else
+#endif
     for (int x = 0; x < DISP_W; x++) scaled_y[x] = yr[map_y[x]];
     int uv_row = sy >> 1;
     if (uv_row != prev_uv) {
       const u8 *uvr = uv + uv_row * w + left;
+#if IPLAYVIEW_NEON_SCALE
+      if (use_lookups) nv12_scale_row(scaled_uv, uvr, lookup_uv, DISP_W);
+      else
+#endif
       if (!((size_t)uvr & 1u)) {
         const u16 *uvr16 = (const u16 *)(const void *)uvr;
         for (int x = 0; x < DISP_W / 2; x++) scaled_uv16[x] = uvr16[map_uv[x]];
@@ -468,16 +483,14 @@ static int fail_cluster(void)
   return 0;
 }
 
-static int push_frame(const u8 *y, const u8 *uv, int w, int h)
+static int mirror_visible(int w, int h)
+{
+  return !stopping && enabled && carplay_is_showing() && w == carplay_w && h == carplay_h;
+}
+
+static int submit_frame(mirror_generation generation, int w, int h)
 {
   u32 a = 0, b = 0, order = 0;
-  if (held || dev_state <= 0) return 0;
-  if (stopping || !enabled) {
-    close_cluster();
-    return 0;
-  }
-  if (w < DISP_W || h < DISP_H) return 0;
-  render_nv12(buf_virt[buf_idx], y, uv, w, h);
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
   if (owning && !(is_our_addr(a) && is_our_addr(b))) {
     u32 cur[2] = { 0, 0 };
@@ -487,13 +500,13 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
     car_phys[1] = b;
   }
   if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
-  if (!decoder_begin_mirror_flip()) {
+  if (!mirror_visible(w, h) || !decoder_begin_mirror_flip(generation, buf_virt[buf_idx], DISP_BYTES)) {
     close_cluster();
     return 0;
   }
   writing_regs = 1;
   __sync_synchronize();
-  if (stopping || !enabled || !carplay_is_showing() || w != carplay_w || h != carplay_h) {
+  if (!mirror_visible(w, h)) {
     writing_regs = 0;
     decoder_end_mirror_flip();
     close_cluster();
@@ -503,8 +516,12 @@ static int push_frame(const u8 *y, const u8 *uv, int w, int h)
   int ok = reg_write_pair(buf_phys[buf_idx], buf_phys[buf_idx]);
   __sync_synchronize();
   writing_regs = 0;
-  decoder_end_mirror_flip();
+  int current = decoder_end_mirror_flip();
   if (!ok) return fail_cluster();
+  if (!current || !mirror_visible(w, h)) {
+    close_cluster();
+    return 0;
+  }
   last_flip_at = GetTickCount();
   buf_idx ^= 1;
   if ((order & ORDER_MASK) != ORDER_OURS) {
@@ -571,8 +588,11 @@ static DWORD cluster_thread(void *unused)
     }
     seq = next_seq;
     if (y) {
-      if (!push_frame(y, uv, w, h) && dev_state < 0) enabled = 0;
-      decoder_release_mirror();
+      int render = !held && dev_state > 0 && !stopping && enabled && w >= DISP_W && h >= DISP_H;
+      if (render) render_nv12(buf_virt[buf_idx], y, uv, w, h);
+      mirror_generation generation = decoder_release_mirror();
+      if (stopping || !enabled) close_cluster();
+      else if (render && !submit_frame(generation, w, h) && dev_state < 0) enabled = 0;
       u32 end = GetTickCount();
       deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
       if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;

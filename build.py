@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import re
 import shutil
 import subprocess
@@ -46,6 +47,9 @@ def build_binary():
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
+    for option in ("IPLAYVIEW_NEON_SCALE",):
+        if os.environ.get(option) == "1":
+            flags.append("-D" + option + "=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
     objdir.mkdir(parents=True, exist_ok=True)
