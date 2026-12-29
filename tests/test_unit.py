@@ -16,6 +16,7 @@ STORIES = [
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "touchorder",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -1201,7 +1202,7 @@ class Car:
             c.put(t + 0x100, finger)
         for at in range(c.get(t + 0x108), c.get(t + 0x10C), 20):
             f, when, down, x, y = struct.unpack_from("<5I", c.mem, at)
-            if f == finger and when >= since:
+            if f == finger and ((when - since) & 0xffff) < 0x8000:
                 c.record(down, x - ax, y - ay)
                 if not down:
                     c.put(t + 0x100, 0)
@@ -3177,6 +3178,192 @@ def backlog_inline_cfg_trim():
           idx1 >= 0 and idx2 > idx1 and dropped_mid and
           props["live"] == 2 and Car.says == [3] and Car.lost == 0,
           (idx1, idx2, dropped_mid, props["live"], Car.says, Car.lost))
+
+
+def touchorder():
+    global now
+    connected()
+    live()
+    advance(300)
+    point = (291 << 16) | 344
+
+    def delivered(finger):
+        check("only the new tap arrives once", Car.fingers == [finger] and
+              Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for age, delay, command in ((200, 3, 1), (1000, 2, 1), (22, 3, point)):
+        Car.touch(9, (500, 300), (500, 300))
+        advance(age)
+        check("a system tap stays with the unit", not Car.fingers, Car.fingers)
+        press(3, command)
+        advance(delay)
+        Car.touch(7, (300, 400), (300, 400))
+        advance(600)
+        delivered(7)
+
+    for age, delay in ((22, 3), (22, 5), (22, 8), (10, 3), (6, 3)):
+        Car.touch(9, (319, 400), (319, 400))
+        advance(age)
+        press(3, point)
+        advance(delay)
+        Car.touch(7, (300, 400), (300, 400))
+        advance(500)
+        delivered(7)
+
+    Car.touch(9, (301, 400), (301, 400))
+    advance(6)
+    press(3, point)
+    advance(3)
+    Car.touch(7, (300, 400), (300, 400))
+    advance(500)
+    delivered(7)
+
+    Car.touch(7, (300, 400), (300, 400))
+    advance(22)
+    press(3, (310 << 16) | 344)
+    advance(16)
+    delivered(7)
+
+    for offset, delay in ((19, 1), (3, 5), (-8, 8)):
+        Car.touch(3, (300, 400), (300, 400))
+        advance(22)
+        press(3, point)
+        advance(delay)
+        Car.touch(4, (300 + offset, 400), (300 + offset, 400))
+        advance(500)
+        delivered(3)
+
+    for dx, dy, delay in ((0, 0, 5), (1, 0, 1), (1, 0, 5), (-1, 1, 8), (0, -2, 3), (2, 2, 9),
+                          (0, 0, -5), (1, 0, -1), (1, 0, -5), (2, 0, -8), (0, -2, -3), (-2, 2, -9)):
+        way = [(300 + dx + 10 * i, 400 + dy) for i in range(20)]
+        Car.touch(8, (300, 400), (300, 400))
+        if delay < 0:
+            advance(22 + delay)
+            Car.touch(6, *way)
+            advance(-delay)
+            press(3, point)
+        else:
+            advance(22)
+            press(3, point)
+            advance(delay)
+            Car.touch(6, *way)
+        advance(4)
+        if delay < 0 and (dx or dy):
+            check("a slightly offset pre-press down stays provisional", not Car.fingers and not Car.touches,
+                  (dx, dy, delay, Car.fingers, Car.touches))
+            advance(8)
+            check("the newer swipe wins within the publication grace", Car.fingers == [6] and
+                  Car.touches[:1] == [(1, 290 + dx, 344 + dy)], (dx, dy, delay, Car.fingers, Car.touches))
+        else:
+            check("a precise live swipe supersedes a buffered tap on the next poll",
+                  Car.fingers == [6] and Car.touches == [(1, 290 + dx, 344 + dy)],
+                  (dx, dy, delay, Car.fingers, Car.touches))
+        advance(500)
+        check("the swipe reaches the phone once without a preceding click", Car.fingers == [6] and
+              Car.touches == [(int(i < len(way) - 1), x - 10, y - 56) for i, (x, y) in enumerate(way)],
+              (dx, dy, delay, Car.fingers, Car.touches))
+        Car.fingers.clear()
+        Car.touches.clear()
+
+    for other in ((550, 590), (319, 400)):
+        Car.touch(3, (300, 400), (300, 400))
+        advance(11)
+        Car.touch(4, other, other)
+        advance(11)
+        press(3, point)
+        advance(500)
+        delivered(3)
+
+    Car.touch(3, (300, 400), (300, 400))
+    advance(10)
+    Car.touch(4, (319, 400), (319, 400))
+    advance(10)
+    Car.touch(4, (550, 590), (550, 590))
+    advance(10)
+    press(3, point)
+    advance(500)
+    delivered(3)
+
+    Car.touch(5, (300, 400), (300, 400))
+    advance(11)
+    Car.touch(5, (550, 590), (550, 590))
+    advance(11)
+    press(3, point)
+    advance(500)
+    check("reused finger cannot replay an unrelated tap", not Car.fingers and not Car.touches,
+          (Car.fingers, Car.touches))
+
+    press(3, point)
+    Car.touch(1, *[(300, 400)] * 4)
+    advance(2)
+    check("a matching down is forwarded immediately", Car.fingers == [1], Car.fingers)
+    advance(25)
+    press(3, (391 << 16) | 344)
+    advance(5)
+    Car.touch(2, (400, 400), (400, 400))
+    advance(500)
+    check("a press while the previous finger is named survives its release", Car.fingers == [1, 2] and
+          Car.touches == [(1, 290, 344)] * 3 + [(0, 290, 344), (1, 390, 344), (0, 390, 344)],
+          (Car.fingers, Car.touches))
+    Car.fingers.clear()
+    Car.touches.clear()
+
+    Car.touch(8, (300, 400), (300, 400))
+    advance(22)
+    now += 65536
+    press(3, point)
+    advance(12)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(500)
+    delivered(6)
+
+    Car.touch(2, (300, 400), (300, 400))
+    advance(25)
+    press(3, point)
+    advance(8)
+    check("a completed tap waits for late samples", not Car.fingers and not Car.touches,
+          (Car.fingers, Car.touches))
+    advance(4)
+    delivered(2)
+    press(3, point)
+    advance(3)
+    Car.touch(2, (300, 400), (300, 400))
+    advance(30)
+    delivered(2)
+
+    now += 65536 - (int(now) & 0xffff) - 100
+    Car.touch(4, (300, 400), (300, 400))
+    advance(102)
+    press(3, point)
+    advance(3)
+    Car.touch(6, (300, 400), (300, 400))
+    advance(50)
+    delivered(6)
+
+    now += 65536 - (int(now) & 0xffff) - 2
+    Car.touch(3, (300, 400), (300, 400))
+    advance(3)
+    press(3, point)
+    advance(40)
+    delivered(3)
+
+    now += 65536 - (int(now) & 0xffff) - 5
+    Car.touch(3, (300, 400), (300, 400))
+    advance(15)
+    press(3, point)
+    advance(40)
+    delivered(3)
+
+    press(3, point)
+    advance(3)
+    press(8, 1)
+    press(8, 0)
+    advance(11)
+    Car.touch(8, (300, 400), (300, 400))
+    advance(500)
+    check("closing Settings cancels the pending press", not Car.fingers and not Car.touches, Car.fingers)
 
 
 def swipes():

@@ -39,7 +39,7 @@ void carplay_set_overlay(int open)
   if (carplay_overlay && !next) touch_on_overlay_closed();
   __atomic_store_n(&carplay_overlay, next, __ATOMIC_RELEASE);
 }
-void carplay_touch_press(void) { touch_on_press(); }
+void carplay_touch_press(u32 point) { touch_on_press(point); }
 
 static int acquire_try_marker(void)
 {
