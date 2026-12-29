@@ -524,7 +524,7 @@ Item {
 
             MouseArea {
                 anchors.fill: parent
-                onPressed: view.command(3, 1)
+                onPressed: view.command(3, ((mouseX + 1) << 16) | mouseY)
             }
         }
 
