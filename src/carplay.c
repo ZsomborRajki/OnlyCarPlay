@@ -195,13 +195,13 @@ static int restore_sizes(int *rival)
 {
   dipo_state before = dipo_st;
   if (dipo_poll(refused, 0)) {
-    int result = dipo_apply_sizes(0, 0, 0);
+    int result = dipo_apply_sizes(DIPO_SIZES_OFF, 0, 0);
     if (result != DIPO_UNAVAILABLE) return result == 0;
     if (!same_identity(&before)) return 0;
   }
   int result = dipo_poll(refused, 1);
   if (result == DIPO_POLL_RIVAL) *rival = 1;
-  return result != DIPO_POLL_FAILED && dipo_apply_sizes(0, 0, 1) == 0;
+  return result != DIPO_POLL_FAILED && dipo_apply_sizes(DIPO_SIZES_OFF, 0, 1) == 0;
 }
 
 static int allow_factory(void)
@@ -251,12 +251,23 @@ static void leave_adapter(void)
   adapter = 0;
 }
 
-static void release_request(int ready, int *rival)
+static void give_back_sizes(int ready, int *rival)
 {
-  if (!adapter || ending || carplay_h != FULL_H) ring_set_all_policy();
-  dipo_clear_connect();
-  if (dipo_resized && !(ready && restore_sizes(rival))) mark_restore_failed();
+  if (!ready || !restore_sizes(rival)) mark_restore_failed();
   else carplay_size = dipo_resized = 0;
+}
+
+static void offer_sizes(const dipo_state *before)
+{
+  if ((carplay_size == 2 || (carplay_size && dipo_st.session > 2)) &&
+      before->settings == dipo_st.settings && before->told == dipo_st.told) return;
+  int size = dipo_apply_sizes(DIPO_SIZES_OFFERED, 0, 0);
+  if (size > 0) carplay_size = size;
+  else if (size == DIPO_SIZE_ERR) {
+    refused = 1;
+    carplay_link = CARPLAY_LINK_CLOSED;
+    try_later();
+  }
 }
 
 static void handle_dipo_lost(int *ready, int *live_open, int *lent)
@@ -276,7 +287,6 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent)
     camera_back = CAMERA_NONE;
     ring_set_all_policy();
     decoder_set_cover_ts(0);
-    carplay_size = 0;
     if (*live_open) end_session(CARPLAY_LIVE_IDLE);
     *live_open = 0;
   } else dipo_close();
@@ -324,7 +334,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
     return 0;
   }
   if (carplay_size != (carplay_h == FULL_H ? 2 : 1)) {
-    int sz = dipo_apply_sizes(1, is_requested(), recheck);
+    int sz = dipo_apply_sizes(DIPO_SIZES_ON, is_requested(), recheck);
     if (sz == DIPO_UNAVAILABLE || sz == DIPO_COVERED) return sz;
     if (sz == DIPO_SIZE_RETRY) {
       if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
@@ -466,10 +476,12 @@ static DWORD carplay_worker(void *unused)
       if (carplay_live > 0) carplay_live = CARPLAY_LIVE_IDLE;
       lent = was_busy = resuming = 0;
       covered_at = 0;
-      release_request(ready, &rival);
+      if (!adapter || ending || carplay_h != FULL_H) ring_set_all_policy();
+      dipo_clear_connect();
       active = 0;
       adapter_held = now | 1u;
     }
+    if (dipo_resized && (ending || rival || (!active && carplay_fault()))) give_back_sizes(ready, &rival);
     if (factory_until && !active) {
       if (!ready || rival || refused || ending || wanted || carplay_busy || (int)(factory_until - now) <= 0)
         factory_until = 0;
@@ -604,6 +616,7 @@ observed:
       }
     }
     if (polled) {
+      if ((!active || carplay_busy) && !refused && !ending && !carplay_fault()) offer_sizes(&before_poll);
       if (adapter) hold_adapter(now);
       if (camera_back || shown || is_requested() || retry_ms) track_camera(now);
       if (live_open) ring_on_poll(active, dipo_st.stream);
@@ -657,7 +670,7 @@ observed:
       carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
     }
     if (polled) {
-      int sz = dipo_apply_sizes(1, is_requested(), recheck);
+      int sz = dipo_apply_sizes(DIPO_SIZES_ON, is_requested(), recheck);
       if (sz == DIPO_COVERED) goto observed;
       if (sz == DIPO_UNAVAILABLE) goto unavailable;
       if (sz == DIPO_SIZE_RETRY) {

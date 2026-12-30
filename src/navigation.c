@@ -38,7 +38,7 @@ static volatile int key_missing;
 
 static u32 there;
 static counters was;
-static int off, armed, told, phone_was;
+static int off, told, phone_was;
 static u32 stale, stale_put;
 static u32 told_at, told_came, held;
 static int failures, drops, crashes;
@@ -191,7 +191,7 @@ void map_poll(u32 now)
       dipo_write(into_at + OFFSET(on), NONE, 4)) silenced = into_at;
   if (off || !display || (carplay_link <= 0 && !there)) return;
   u32 pause = (told_at && !phone) || dipo_st.session == 2 ? 100 : map_stream ? 250 : phone ? 1000 : 500;
-  if (phone == phone_was && now - looked < pause && (armed || !carplay_requested())) return;
+  if (phone == phone_was && now - looked < pause) return;
   looked = now;
   if (display < 0) {
     if (trying) mark(TRY, 0);
@@ -201,8 +201,7 @@ void map_poll(u32 now)
   }
   if (!there) {
     phone_was = phone;
-    armed |= carplay_requested();
-    if (!armed || !prepare(now)) return;
+    if (!prepare(now)) return;
   }
   if (carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 2 && !told) told = tell(1);
   if (!dipo_read(AT(infos), &is, sizeof is)) return;
@@ -248,7 +247,7 @@ void map_gone(void)
 {
   int unseen = told && !held;
   publish(0);
-  there = told = armed = phone_was = 0;
+  there = told = phone_was = 0;
   if (off < 0) off = 0;
   if (told_at) failed(2);
   else if (unseen && (failures += 2) >= MOST_FAILURES) give_up(0);

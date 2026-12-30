@@ -61,7 +61,7 @@ STORIES = [
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
     "pinch_leftover", "pinch_leftover_ended",
-    "faster", "clock", "swipes", "broken", "early", "layout", "cancel",
+    "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
@@ -122,7 +122,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
     "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
-    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_library", "map_restore_retry", "map_allocation",
+    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_adapter", "map_adapter_early", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -2783,11 +2783,24 @@ picture_size = lambda: struct.unpack_from("<6I", Car.mem, Car.CLIENT + 0x160)
 told = lambda: struct.unpack_from("<4I", Car.mem, Car.TOLD + 0x18)
 
 
+def sizes_right():
+    client = Car.get(Car.CLIENT_PTR)
+    ours = "rc" not in exit_state and props.get("car") != -3 and not props.get("fault")
+    there = Car.get(Car.SESSION) > 2 and Car.size[1] == 480
+    return ((not Car.get(client + 0x2C) or
+             struct.unpack_from("<4I", Car.mem, Car.get(client + 0x2C) + 0x18) == (Car.OURS if ours else Car.UNIT)[:4]) and
+            struct.unpack_from("<6I", Car.mem, Car.get(client + 0x3C) + 0x60) == (Car.OURS if ours and not there else Car.UNIT))
+
+
+def apart():
+    return [(hex(a), n) for a, n in Car.written if not (Car.CLIENT + 0x160 <= a < Car.CLIENT + 0x178 or Car.TOLD + 0x10 <= a < Car.TOLD + 0x28)]
+
+
 def connected(first_size=True):
     start(before=(lambda: None) if first_size else Car.connect, initial_state=3, wait_ms=900)
     check("launching in tile automatically requests full screen without resizing DiPO",
           len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400 and
-          not Car.written and not Car.says and picture_size() == Car.UNIT,
+          not apart() and not Car.says and sizes_right(),
           (requests, shows, props))
     requests.clear()
     place(4)
@@ -2854,7 +2867,7 @@ def boot_phone():
           any(addr == Car.CLIENT_PTR for addr, _ in reads) and not any(addr == 0x1E000 for addr, _ in reads))
     if STORY in ("boot_camera", "boot_call"):
         check("the current camera or call blocks activation", props["covered"] and not props["requested"] and
-              not Car.written and not Car.says and not requests, props)
+              not apart() and not Car.says and not requests, props)
     elif STORY in ("boot_empty", "boot_unplug"):
         check("an absent phone waits at the full size without a display claim",
               now_is("car", "size", "requested") == (1, 2, 1) and not Car.says, props)
@@ -2931,7 +2944,7 @@ def plays_in_full():
 
 def stays_out(what, ms=20000):
     advance(ms)
-    check(what, not requests and not props["requested"] and not Car.says and not Car.written, (requests, props))
+    check(what, not requests and not props["requested"] and not Car.says and not apart(), (requests, props))
 
 
 def resumed_there():
@@ -3117,7 +3130,7 @@ def usb_preconnected_gap():
     Car.first_burst = 4
     start(before=Car.connect, initial_state=2, wait_ms=2500)
     check("the hidden app leaves the connected adapter alone",
-          Car.get(Car.SESSION) == 4 and Car.get(owner) == 0 and not Car.written and not requests, props)
+          Car.get(Car.SESSION) == 4 and Car.get(owner) == 0 and not apart() and not requests, props)
     place(4)
     press(2, 1)
     check("Show CarPlay starts the adapter splash", until(lambda: props["live"] == 2, 4500), props)
@@ -3186,10 +3199,10 @@ def usb_native_first():
     elif kind != "after":
         place(7)
     advance(2500)
-    black = kind not in ("home", "cancel", "camera", "call")
-    check("the app hands back stock size without a hidden claim, and asks for the screen where the page is black",
+    black = kind not in ("home", "cancel", "camera", "call", "staged")
+    check("the app lets go without a hidden claim, and asks for the screen where the page is black",
           not props["requested"] and not Decoder.given and len(requests) in ((1, 2, 3) if black else (0,)) and
-          picture_size() == Car.UNIT and
+          sizes_right() and
           not any(a in (Car.ASK, Car.ASK_KIND, Car.ASK_NOT) for a, _ in Car.written), (requests, props))
     if kind in ("first", "transition", "slow", "will", "after", "stream"):
         check("the native page receives exactly one stream without restarting an existing one",
@@ -3300,11 +3313,11 @@ def usb_firstdraw():
     Car.connect()
     advance(600)
     check("no guard or display change before the first full render",
-          props["requested"] and not Car.written and not Car.says and "DIPOQUEUEMEM" not in files.values())
+          props["requested"] and not apart() and not Car.says and "DIPOQUEUEMEM" not in files.values())
     check("a phone taking the unprepared display still opens the native menu", not usb_spontaneous())
     advance(800)
-    check("the native page stays open without an automatic return",
-          now_is("layoutState", "requested") == (7, 0) and not requests and not Car.says, props)
+    check("the native page would be black, so the app asks for the screen",
+          now_is("layoutState", "requested") == (7, 0) and requests and not Car.says, props)
 
 
 def usb_early():
@@ -3341,8 +3354,8 @@ def usb_early():
     if kind in ("hidden", "tile", "partial", "silent", "factory", "will", "shutdown", "rival", "gl"):
         usb_interruption(kind)
         advance(2300 if kind == "rival" else 700)
-        check("leaving before a request releases the temporary owner and sizes",
-              not Car.get(owner) and picture_size() == Car.UNIT and not Car.says and not Car.asked_phone and
+        check("leaving before a request releases the temporary owner",
+              not Car.get(owner) and sizes_right() and not Car.says and not Car.asked_phone and
               not requests, (props, Car.get(owner), Car.says))
         if kind == "shutdown":
             check("shutdown does not wait for an unrequested stream", exit_state.get("rc") == 0, exit_state)
@@ -3366,7 +3379,7 @@ def usb_early():
     place(3)
     advance(1200)
     check("Home releases an adopted stream exactly once", not Car.stream and not Car.get(owner) and
-          not props["requested"] and Car.says == [3, 6] and picture_size() == Car.UNIT and not requests, props)
+          not props["requested"] and Car.says == [3, 6] and sizes_right() and not requests, props)
 
 
 usb_early_stage = usb_early_manual = usb_early_stock = usb_early_second_word = usb_early
@@ -3551,7 +3564,7 @@ def usb_gap():
         advance(5300 if kind == "timeout" else 2300 if kind == "rival" else 700)
         check("the idle marker is withdrawn while another owner's screen stays intact",
               Car.get(owner) == (2 if kind in ("camera", "call") else int(kind == "lent")) and
-              not requests and Car.says == [3] and len(Car.asked_phone) == count and picture_size() == Car.UNIT,
+              not requests and Car.says == [3] and len(Car.asked_phone) == count and sizes_right(),
               (props, Car.get(owner), Car.says))
         if kind == "shutdown":
             check("the process exits cleanly while waiting for the real stream", exit_state.get("rc") == 0, exit_state)
@@ -3605,9 +3618,9 @@ def usb_gap():
             check("the new stream keeps draining without loss", not Car.lost and Decoder.made > 200, Decoder.made)
         place(3)
         advance(1200)
-        check("Home releases the real stream and restores stock sizing",
+        check("Home releases the real stream and keeps the sizes for the next iPhone",
               not props["requested"] and not requests and not Car.stream and not Car.get(owner) and
-              Car.says[-1] == 6 and picture_size() == Car.UNIT and centre_only(), props)
+              Car.says[-1] == 6 and sizes_right() and centre_only(), props)
 
 
 usb_gap_spontaneous = usb_gap_stock = usb_gap_fast = usb_gap_repeat = usb_gap
@@ -3752,7 +3765,7 @@ def adapter_leave():
         Car.menu(0)
     advance(2600)
     check("the car has its screen back", Car.get(owner) == (2 if kind == "camera" else 0) and not Car.stream and
-          picture_size() == Car.UNIT, (Car.get(owner), props))
+          sizes_right(), (Car.get(owner), props))
     if kind == "quit":
         check("the app ends", exit_state.get("rc") == 0, exit_state)
 
@@ -3840,7 +3853,7 @@ def autolaunch_no_swap():
     check("the fast path requires a swap and a validated ES 3 context", not requests, requests)
     advance(100)
     check("the fallback keeps the original startup window without taking over DiPO",
-          len(requests) == 1 and 700 <= requests[0] - did <= 750 and not Car.written and not Car.says, requests)
+          len(requests) == 1 and 700 <= requests[0] - did <= 750 and not apart() and not Car.says, requests)
 
 
 autolaunch_stale_render = autolaunch_no_sync = autolaunch_no_swap
@@ -3884,7 +3897,7 @@ def autolaunch_silent_hide():
     advance(500)
     check("silent hide before retry suppresses further requests and keeps CarPlay idle",
           len(requests) == 1 and props.get("layoutState") == 2 and props.get("launching") == 0 and
-          not Car.written and not Car.says, (requests, props))
+          not apart() and not Car.says, (requests, props))
     place(3)
     advance(900)
     check("reopening after silent hide requests full screen once", len(requests) == 2, requests)
@@ -3912,7 +3925,7 @@ def autolaunch_slow_transition():
           (requests, did_reports, props))
     advance(3100)
     check("the pauses run from the first actual send", [round((b - a) / 1000) for a, b in zip(requests, requests[1:])] == [1, 2] and
-          props.get("launching") == 1 and not Car.written and not Car.says, (requests, props))
+          props.get("launching") == 1 and not apart() and not Car.says, (requests, props))
 
 
 def autolaunch_slow_expand():
@@ -3947,7 +3960,7 @@ def autolaunch_reopen_after_did():
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
     place(3)
     check("Home stops CarPlay cleanly",
-          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000), props)
+          until(lambda: now_is("live", "stopping", "requested") == (0, 0, 0), 4000), props)
     place(2)
     advance(400)
     requests.clear()
@@ -3978,7 +3991,7 @@ def autolaunch_reopen():
     live()
     place(3)
     check("Home cleanly stops CarPlay and stays on tile without bouncing back",
-          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000), props)
+          until(lambda: now_is("live", "stopping", "requested") == (0, 0, 0), 4000), props)
     advance(1500)
     check("no automatic full-screen bounce after Home", not requests and not props.get("requested"), requests)
     place(2)
@@ -4012,7 +4025,7 @@ def autolaunch_timeout():
     check("an unanswered full-screen request is repeated with growing pauses, without DiPO writes",
           len(pauses) == 9 and all(ms <= pause < ms + 400 for pause, ms in
                                    zip(pauses, (1000, 2000, 4000, 8000, 16000, 32000, 64000, 64000, 64000))) and
-          props.get("launching") == 0 and not Car.written and not Car.says, (pauses, props))
+          props.get("launching") == 0 and not apart() and not Car.says, (pauses, props))
 
 
 def manual_full_retry():
@@ -4076,7 +4089,7 @@ def show():
     check("the touches' place and cluster display are restored",
           struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480) and Decoder.freed == 1 and
           props["live"] == 0 and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and not Cluster.reserved)
-    check("Home restores the stock size", picture_size() == Car.UNIT and told() == Car.UNIT[:4] and props["requested"] == 0, props)
+    check("Home keeps the full size for the next iPhone", sizes_right() and props["requested"] == 0, props)
     place(4)
     check("re-entering full view resumes automatically", until(lambda: props["live"] == 2, 5000) and Car.says == [3, 6, 3], Car.says)
     check("full size restored after resuming from Home", picture_size() == Car.OURS and told() == Car.OURS[:4])
@@ -4172,7 +4185,7 @@ def audio():
         Car.menu(6)
         advance(4000)
         check("no request to regain the display after losing the layout in a call",
-              not requests and not props["requested"] and not Car.stream and picture_size() == Car.UNIT, props)
+              not requests and not props["requested"] and not Car.stream and sizes_right(), props)
         return
     if STORY == "audio":
         Car.car_takes(0)
@@ -4314,9 +4327,8 @@ def camerahidden():
         freed += 1
     place(3)
     advance(1200)
-    check("Home after a return restores the normal launcher and sizing",
-          now_is("requested", "live", "size") == (0, 0, 0) and picture_size() == Car.UNIT
-          and told() == Car.UNIT[:4] and Decoder.freed == freed + 1, (props, Decoder.freed))
+    check("Home after a return leads to the normal launcher and keeps the sizes",
+          now_is("requested", "live") == (0, 0) and sizes_right() and Decoder.freed == freed + 1, (props, Decoder.freed))
 
 
 cameratile = cameragrant = cameraquick = camerakey = cameraslowgrant = camerabounce = camerahidden
@@ -4371,8 +4383,7 @@ def camera_dismiss_usb():
     advance(6200)
     check("a subsequent Home stops the protected stream without reopening iPlayView",
           len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
-          Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and picture_size() == Car.UNIT and
-          told() == Car.UNIT[:4] and centre_only(), (props, Car.says))
+          Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and sizes_right() and centre_only(), (props, Car.says))
 
 
 camera_dismiss_fast = camera_dismiss_mid = camera_dismiss_usb
@@ -4408,8 +4419,8 @@ def camera_hold_cancel():
     if kind == "quit":
         check("the app ends", exit_state.get("rc") == 0, exit_state)
     else:
-        check("the request ends and stock geometry returns", now_is("live", "requested", "size") == (0, 0, 0)
-              and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
+        check("the request ends and the sizes are right", now_is("live", "requested") == (0, 0)
+              and sizes_right(), props)
 
 
 camera_hold_quit = camera_hold_timeout = camera_hold_cancel
@@ -4474,7 +4485,7 @@ def camera_grant_nogl():
     check("a late or unusable grant shows no picture", len(requests) == asked and drawn["n"] == before and not Car.stream and
           not Cluster.active() and not props["pictureHeight"] and not Car.asked_menu, (requests, props, Car.says, Car.asked_menu))
     if kind not in ("nogl", "silent"):
-        check("and nothing is claimed", not Car.get(owner) and now_is("live", "requested", "size") == (0, 0, 0), props)
+        check("and nothing is claimed", not Car.get(owner) and now_is("live", "requested") == (0, 0), props)
 
 
 camera_grant_ipc = camera_grant_media = camera_grant_replaced = camera_grant_nogl
@@ -4514,8 +4525,8 @@ def home_exits():
     place(3)
     advance(7000)
     check("Home during normal playback exits and stays out", len(requests) == asked and
-          now_is("requested", "live", "pictureHeight", "size") == (0, 0, 0, 0) and not Car.stream and
-          not Car.get(Car.SCREEN + 0x1C) and picture_size() == Car.UNIT and told() == Car.UNIT[:4], (requests, props))
+          now_is("requested", "live", "pictureHeight") == (0, 0, 0) and not Car.stream and
+          not Car.get(Car.SCREEN + 0x1C) and sizes_right(), (requests, props))
 
 
 def camera_home_carplay():
@@ -5216,12 +5227,12 @@ def cameradenied():
         until(lambda: requests, 1800)
         layout = (10, 56, 748, 480, 10, 56, 4)
         emit("notifyDidSetWidgetState()")
-    says = {"cameranewinput": [3, 3], "cameraother": [3], "cameraunplug": [3], "cameraread": [3]}.get(STORY, [3, 6])
+    says = {"cameranewinput": [3, 3], "cameraother": [3], "cameraread": [3]}.get(STORY, [3, 6])
     count = int(STORY in ("cameradenied", "cameraagain", "camerabadlayout"))
     advance(7500)
     check("the bar asks at most once and the session is cleaned up",
           len(requests) == count and not props["requested"] and not props["pictureHeight"] and props["live"] == 0
-          and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+          and sizes_right()
           and Car.says == says and not props["covered"] and Decoder.freed == 1, (props, Car.says, requests))
     check("nothing was drawn meanwhile", drawn["n"] == before)
     if STORY != "camerabadlayout":
@@ -5411,11 +5422,11 @@ def idleloss():
     advance(3000)
     check("idle process loss releases the process and owner handles",
           ENDED not in files.values() and owned_mutexes.get("CarPlayCoreOwner") == 0, owned_mutexes)
-    check("an idle loss needs no rollback", now_is("car", "live") == (0, 0) and not Car.written, props)
+    check("an idle loss needs no rollback", now_is("car", "live") == (0, 0) and not apart(), props)
     Car.starts()
     Car.connect()
     check("idle discovery can recover without changing CarPlay", until(lambda: props["car"] == 2 and props["size"] == 0, 5000)
-          and not Car.written and not Car.says, props)
+          and not apart() and not Car.says, props)
 
 
 def stale():
@@ -5435,7 +5446,7 @@ def back():
     Car.put(Car.CLIENT + 0x160, *Car.OURS)
     Car.connect()
     advance(700)
-    check("a previous full size is left alone while hidden", props["car"] == 2 and not Car.written, props)
+    check("a previous full size is left alone while hidden", props["car"] == 2 and not apart(), props)
     place(4)
     live()
     check("the menu does not switch to the unit's own CarPlay", len(Car.asked_phone) == 1 and not Car.asked_menu)
@@ -5453,8 +5464,8 @@ def unaccepted():
     connected()
     Car.busy = now + 9000
     check("an unaccepted request reports a timeout", until(lambda: props["live"] == -2, 8000) and not Car.says, props)
-    check("a timeout restores ownership and both display sizes", Car.get(Car.SCREEN + 0x1C) == 0 and
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    check("a timeout gives the screen back and keeps the sizes", Car.get(Car.SCREEN + 0x1C) == 0 and
+          sizes_right())
     comes_back("a time in which the unit took no request", 60000)
 
 
@@ -5472,7 +5483,7 @@ def autolaunch_direct_hide():
     live()
     place(2)
     check("going directly from full screen to hidden cleans up",
-          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000), props)
+          until(lambda: now_is("live", "stopping", "requested") == (0, 0, 0), 4000), props)
     check("the hidden application stays idle", not requests, requests)
     place(3)
     check("reopening a directly hidden app requests full screen automatically",
@@ -5487,7 +5498,7 @@ def reopen():
     check("no app signal can quit the event loop", "closeAsked()" not in links)
     for i in range(3):
         place(3)
-        check("Home drains the previous session", until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000), props)
+        check("Home drains the previous session", until(lambda: now_is("live", "stopping", "requested") == (0, 0, 0), 4000), props)
         check("decoder released and input restored", Decoder.freed == i + 1 and Car.get(Car.INPUT + 0x10) == 424, Decoder.freed)
         place(2)
         advance(500)
@@ -5545,7 +5556,7 @@ def redraw():
     advance(3000)
     check("remaining redraw retries run once the camera clears", len(activations) > before, activations)
     emit("frameSwapped()")
-    check("window recovery never starts CarPlay", not Car.says and not Car.written)
+    check("window recovery never starts CarPlay", not Car.says and not apart())
 
 
 def remove():
@@ -5554,15 +5565,16 @@ def remove():
     place(3)
     Car.unplug()
     advance(1600)
-    check("Home finishes cleanup before closing", now_is("stopping", "requested", "size", "live") == (0, 0, 0, 0), props)
-    check("both display sizes are stock", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    check("Home finishes cleanup before closing", now_is("stopping", "requested", "live") == (0, 0, 0), props)
+    check("both display sizes are ready for the next iPhone", sizes_right())
     area = (10, 424, 748, 480)
     check("both touch rectangles are stock", all(struct.unpack_from("<4I", Car.mem, a) == area
           for a in (Car.INPUT + 0xC, Car.THREAD + 0xF0)))
-    changes_before = list(Car.written)
+    said, written = list(Car.says), apart()
     host_quit()
     advance(3000)
-    check("Host shutdown exits without another CarPlay request", gui not in threads and changes_before == Car.written)
+    check("Host shutdown exits without another CarPlay request", gui not in threads and said == Car.says and written == apart())
+    check("and both display sizes are the unit's own", sizes_right())
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
     check("no recovery markers remain", os.listdir(real(HOME + "data")) == ["out"], os.listdir(real(HOME + "data")))
@@ -5571,12 +5583,19 @@ def remove():
 def restorefail():
     connected()
     live()
-    Car.blocked_write = Car.TOLD + 0x18 if STORY == "restorefail" else Car.THREAD + 0xF0
+    if STORY == "restorefail":
+        Car.blocked_write = Car.TOLD + 0x18
+        host_quit()
+        advance(3000)
+        check("a size that cannot be put back does not hold up the end, nor the other one",
+              exit_state.get("rc") == 0 and (picture_size(), told()) == (Car.UNIT, Car.OURS[:4]) and gui not in threads, (exit_state, told()))
+        return
+    Car.blocked_write = Car.THREAD + 0xF0
     place(3)
     advance(1800)
     check("unconfirmed cleanup is visible", now_is("car", "live", "requested", "stopping") == (-1, -6, 0, 0), props)
     check("failed cleanup releases the decoder and hides the picture", Decoder.freed == 1 and not props["pictureHeight"])
-    check("a failure in one record does not prevent independent cleanup", picture_size() == Car.UNIT
+    check("a failure in one record does not prevent independent cleanup", sizes_right()
           and struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480))
     before = len(Car.written)
     place(4)
@@ -5600,7 +5619,7 @@ def lostexit():
     check("the launcher waits while the display release is outstanding", now_is("requested", "stopping") == (0, 1), props)
     advance(3000)
     check("unanswered release cannot report success", now_is("stopping", "live", "car") == (0, -6, -1), props)
-    check("size and touch cleanup still ran", picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+    check("size and touch cleanup still ran", sizes_right()
           and struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480))
     check("the original status is restored after a timeout", Car.get(0xC2ADC) == 6 and u32(Car.QUEUE + 16) == 0)
 
@@ -5634,7 +5653,7 @@ def quietcamera():
     place(4)
     advance(2600)
     check("the idle launcher yields to the camera without any CarPlay changes", props["covered"] == 1
-          and not Car.says and not Car.written and not props["requested"] and not requests)
+          and not Car.says and not apart() and not props["requested"] and not requests)
     check("layout changes cannot request focus over the camera", len(activations) == before, activations)
     Car.menu(6)
     advance(700)
@@ -5650,8 +5669,8 @@ def touchfail():
           props["live"] <= 1, props)
     check("partial touch placement is undone", all(struct.unpack_from("<4I", Car.mem, a) == (10, 424, 748, 480)
           for a in (Car.INPUT + 0xC, Car.THREAD + 0xF0)))
-    check("size restored after failed touch placement", until(lambda: not props["requested"] and
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4], 9000))
+    check("the sizes are right after a failed touch placement", until(lambda: not props["requested"] and
+          sizes_right(), 9000))
     Car.blocked_write = None
     comes_back("a touch area that could not be set", 70000)
 
@@ -5661,15 +5680,14 @@ def nosettings():
     Car.put(Car.CLIENT + 0x3C, 0)
     place(4)
     advance(1500)
-    check("a missing settings record stops the request without writes", props["car"] == -1 and not Car.written and not Car.says, props)
+    check("a missing settings record stops the request without writes", props["car"] == -1 and not apart() and not Car.says, props)
 
 
 def noguard():
     connected()
     advance(2000)
     check("no screen request without a running frame guard", props["live"] == -1 and not Car.says, props)
-    check("stock geometry restored after a guard failure", until(lambda: not props["requested"] and picture_size() == Car.UNIT and
-          told() == Car.UNIT[:4], 3000))
+    check("the sizes stay right after a guard failure", until(lambda: not props["requested"] and sizes_right(), 3000))
     guard_works[0] = True
     comes_back("a guard that could not start", 30000)
 
@@ -5681,8 +5699,7 @@ def noshader():
     advance(500)
     check("failure to draw the first picture ends playback", now_is("car", "requested", "live") == (-1, 0, 0)
           and "at" not in drawn and not Car.fingers, props)
-    check("a graphics failure releases the display and restores sizing", picture_size() == Car.UNIT
-          and told() == Car.UNIT[:4] and not Car.stream and Decoder.freed == 1)
+    check("a graphics failure releases the display and gives the unit its own sizes back", sizes_right() and not Car.stream and Decoder.freed == 1)
 
 
 def handoff():
@@ -5729,7 +5746,7 @@ def cameragive():
     advance(1800)
     check("camera during Home cleanup is not a restore failure", now_is("car", "live", "requested") == (2, 0, 0)
           and Car.word() == 0 and Car.says == [3, 6]
-          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], (props, Car.says, Car.word()))
+          and sizes_right(), (props, Car.says, Car.word()))
     Car.menu(6)
     place(4)
     live()
@@ -5746,7 +5763,7 @@ def cancelrace():
     advance(1500)
     check("cancel before acknowledgement leaves no phone request", not Car.says and not Car.asked_phone and not Car.stream)
     check("cancel during take() exits cleanly with no error", now_is("car", "live", "requested") == (2, 0, 0)
-          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
+          and sizes_right(), props)
     live()
 
 
@@ -5962,7 +5979,7 @@ def pendingcancel():
         return
     check("the late start is stopped before handing back the display",
           Car.says == [3, 6] and not Car.asked_menu and not Car.stream and Car.player == "none"
-          and Car.get(Car.SCREEN + 0x1C) == 0 and picture_size() == Car.UNIT and told() == Car.UNIT[:4],
+          and Car.get(Car.SCREEN + 0x1C) == 0 and sizes_right(),
           (Car.says, Car.asked_menu, Car.player, props))
     if exiting:
         check("exit waits for a verified stop", exit_state.get("rc") == 0 and not exit_state["stream"]
@@ -6187,8 +6204,8 @@ def unpluginput():
           until(lambda: props["pictureHeight"] == 856, 6000) and tap(), props)
     place(3)
     advance(1000)
-    check("Home restores factory geometry and ownership after reconnect",
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream and props["live"] == 0, props)
+    check("Home gives the screen back after a reconnect and keeps the sizes",
+          sizes_right() and not Car.stream and props["live"] == 0, props)
 
 
 unplugscreen = unplugboth = unplugprevious = unplugpending = unpluginput
@@ -6201,7 +6218,7 @@ def abandoned():
     advance(1000)
     place(3)
     advance(1500)
-    check("abandoned IPC mutexes are released cleanly", not held and picture_size() == Car.UNIT and props["live"] == 0, (held, props))
+    check("abandoned IPC mutexes are released cleanly", not held and sizes_right() and props["live"] == 0, (held, props))
 
 
 def slowexit():
@@ -6282,7 +6299,7 @@ def starttimeout():
     if STORY == "starttimeout":
         check("no buffers freed during an unconfirmed state change",
               not Decoder.freed and len(Decoder.buffers[1]) == Decoder.ports[1][4])
-    check("decoder failure still restores both display sizes", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    check("a decoder failure leaves both display sizes right", sizes_right())
     before = len(Car.says)
     place(4)
     press(2, 1)
@@ -6648,7 +6665,7 @@ def decoderretry():
     connected()
     check("the one-off initialization error is visible", until(lambda: now_is("live", "requested", "stopping") == (-4, 0, 0), 3500) and
           Decoder.failing is None, props)
-    check("the failed attempt leaves factory sizing", until(lambda: picture_size() == Car.UNIT and told() == Car.UNIT[:4], 500))
+    check("the failed attempt leaves both sizes right", until(sizes_right, 500))
     comes_back("a decoder that failed once", 9000)
     check("only one decoder and picture worker run", Decoder.starts == {"decoder": 1, "pictures": 1}, Decoder.starts)
     host_quit()
@@ -6665,7 +6682,7 @@ def missingtouch():
     place(4)
     check("missing touch support stops launch before changing DiPO",
           until(lambda: now_is("live", "requested") == (-7, 0), 1500) and
-          not Car.written and not Car.says and "at" not in drawn, props)
+          not apart() and not Car.says and "at" not in drawn, props)
     touch_import_available = True
     check("playback starts by itself once the import is available",
           until(lambda: now_is("live", "pictureHeight") == (2, 480), 9000), props)
@@ -6709,7 +6726,7 @@ def unplugstop():
     advance(1500)
     expected = {"unplugstop": (1, 0, 0), "connectedthread": (2, 0, 0)}.get(STORY, (-1, -6, 0))
     check("a missing thread leaves nothing to put back", now_is("car", "live", "requested") == expected, props)
-    check("the independent display size was restored", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    check("both display sizes are right", sizes_right())
 
 
 sessionread = connectedthread = unplugstop
@@ -6760,7 +6777,7 @@ def popuprelease():
               and now_is("live", "car") == (-6, -1), props)
         Car.menu(6)
         check("the screen is given back once the message is over", until(lambda: now_is("live", "car") == (0, 2), 9000) and
-              not Car.stream and not Car.get(Car.SCREEN + 0x1C) and picture_size() == Car.UNIT and
+              not Car.stream and not Car.get(Car.SCREEN + 0x1C) and sizes_right() and
               not props["requested"], (props, Car.says))
         place(4)
         comes_back("a stop during a message", 6000)
@@ -6835,8 +6852,8 @@ def statuswrite():
     advance(3500)
     check("own status cannot be mistaken for the factory CarPlay page",
           now_is("live", "car", "requested") == (-6, -1, 0) and not props.get("covered") and Car.says == [3], (props, Car.says))
-    check("failed menu restore still restores sizing and suppresses video",
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and "at" not in drawn)
+    check("a failed menu restore leaves the sizes right and suppresses video",
+          sizes_right() and "at" not in drawn)
     Car.blocked_write = None
     comes_back("a status that could not be written", 15000)
 
@@ -6906,7 +6923,7 @@ def livecheck():
     press(2, 0)
     advance(1500)
     check("restoration survives interrupted observations", now_is("car", "live", "requested") == (2, 0, 0)
-          and not Car.stream and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+          and not Car.stream and sizes_right()
           and struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480), props)
 
 
@@ -6959,14 +6976,17 @@ def readidle():
 
         if STORY in finish:
             Car.on_read = miss_finish
+        if STORY in ("readfinishgeometry", "readfinishverify"):
+            host_quit()
+            advance(3000)
+            check("a missed observation at the end still restores both sizes", exit_state.get("rc") == 0 and
+                  not Car.on_read and not Car.failed_reads and sizes_right() and Car.says == [3, 6], exit_state)
+            return
         press(2, 0)
     advance(1500)
-    if STORY == "readfinishverify":
-        check("a size that was not seen to arrive is not taken as put back", now_is("car", "live") == (-1, -6), props)
-        advance(2500)
     if STORY in finish:
-        check("a missed observation during finish still restores both sizes",
-              not Car.on_read and not Car.failed_reads and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
+        check("a missed observation at Home leaves both sizes right",
+              not Car.on_read and not Car.failed_reads and sizes_right()
               and now_is("car", "live", "requested") == (2, 0, 0) and Car.says == [3, 6], props)
         return
     before = len(Car.written)
@@ -7173,8 +7193,8 @@ def readcamerarace():
           and Car.says == ([3, 6, 3] if view == 0 else [3]) and len(requests) == int(view == 0), props)
     press(2, 0)
     advance(1500)
-    check("stop after cover restores both geometries", now_is("car", "live", "requested") == (2, 0, 0)
-          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
+    check("a stop after the cover leaves both sizes right", now_is("car", "live", "requested") == (2, 0, 0)
+          and sizes_right(), props)
 
 
 readcallrace = readcalltouch = readcamerasize = readcameratouch = readcamerarace
@@ -7311,7 +7331,7 @@ def waitingpoll():
     check("the next uncovered poll prepares full size again", picture_size() == Car.OURS)
     place(3)
     advance(200)
-    check("Home restores stock size while disconnected", picture_size() == Car.UNIT and not props["requested"], props)
+    check("Home keeps the full size while disconnected", sizes_right() and not props["requested"], props)
 
 
 def inactivewait():
@@ -7336,7 +7356,7 @@ def inactivewait():
     measure("waiting for a phone")
     press(2, 0)
     advance(1)
-    check("cancel wakes the waiting worker immediately", picture_size() == Car.UNIT)
+    check("cancel wakes the waiting worker immediately", sizes_right())
     press(2, 1)
     advance(200)
     Car.connect()
@@ -7493,7 +7513,7 @@ def own():
     Car.menu(3)
     advance(3000)
     check("stock CarPlay still gets its pictures while iPlayView is hidden",
-          Car.stream and Car.played > 50 and not Car.written and not Car.says and not requests, (Car.stream, Car.played, Car.player))
+          Car.stream and Car.played > 50 and not apart() and not Car.says and not requests, (Car.stream, Car.played, Car.player))
 
 
 def faster():
@@ -8023,6 +8043,17 @@ def map_early():
     advance(1000)
     Car.connect()
     check("connected again, it has", Map.offered() and map_shown(6000))
+
+
+def map_bar():
+    start(initial_state=2, wait_ms=3000)
+    Car.connect()
+    advance(900)
+    check("the iPhone hears of the driver display while the app is only the small bar",
+          Car.size == Car.OURS[:2] and Map.offered(), Car.size)
+    place(4)
+    live()
+    check("and its map comes", map_shown(6000))
 
 
 def map_adapter():
@@ -9303,6 +9334,7 @@ def pinch_stock():
     check("the iPhone may come while the app is in its tile", until(Library.hooked, 1000))
     Library.connect()
     Car.connect()
+    Car.size = Car.UNIT[:2]
     advance(900)
     place(4)
     advance(300)
@@ -9829,12 +9861,65 @@ def early():
     begin = Car.begin
     Car.begin = lambda: (begin(), Car.put(0xD0390, 2))
     start(initial_state=2)
-    check("no size change while hidden, even while connecting", not Car.written)
+    check("nothing but the sizes is written while hidden, even while connecting", not apart())
     place(4)
     advance(500)
     Car.connect()
     live()
     check("the first iPhone after full view has the full size", Car.size == (748, 856) and now_is("car", "size") == (2, 2), (Car.size, props))
+
+
+def early_bar():
+    how = {"early_tile": 3}.get(STORY, 2)
+    first = STORY in ("early_again", "early_adapter")
+    start(before=Car.connect if first else lambda: Car.put(Car.STATUS, 0 if STORY == "early_camera" else 6), initial_state=how, wait_ms=3000)
+    if first:
+        check("an iPhone that was there before the app has the car's size", Car.size == Car.UNIT[:2] and sizes_right() and
+              now_is("car", "size") == (2, 1), props)
+        Car.unplug(2 if STORY == "early_adapter" else 1)
+        advance(700)
+    check("the full size waits for the next iPhone while the app is not open", sizes_right() and not apart() and not Car.says, Car.written)
+    if STORY == "early_rival":
+        running.append("Lysview.exe")
+        check("another CarPlay app finds the car's sizes", until(lambda: props["car"] == -3, 3000) and
+              picture_size() == Car.UNIT, props)
+        running.remove("Lysview.exe")
+        check("and once it has gone they are ours again", until(lambda: picture_size() == Car.OURS, 3000), props)
+    requests.clear()
+    Car.connect()
+    advance(900)
+    check("the iPhone has the full height", Car.size == Car.OURS[:2] and now_is("car", "size") == (2, 2), props)
+    if STORY == "early_camera":
+        Car.menu(6)
+        advance(600)
+    if STORY == "early_adapter":
+        advance(300)
+        Car.phone_takes()
+        place(7)
+        Car.said(3)
+        check("the car's own page would be black, so the app asks for the screen", until(lambda: requests, 1500), props)
+    place(4)
+    comes_back("an early iPhone", 9000)
+    host_quit()
+    advance(3000)
+    check("at the end the car has its own sizes again", exit_state.get("size") == Car.UNIT and exit_state.get("told") == Car.UNIT[:4], exit_state)
+
+
+early_tile = early_camera = early_again = early_adapter = early_rival = early_bar
+
+
+def early_other():
+    start(initial_state=2, wait_ms=3000)
+    Car.connect()
+    advance(900)
+    place(7)
+    Car.said(3)
+    Car.phone_takes()
+    advance(9000)
+    check("the car's own page asks for the screen three times at most", len(requests) == 3, requests)
+    Car.unplug()
+    advance(1000)
+    check("the sizes stay for the next one", sizes_right() and not props["requested"], props)
 
 
 def layout():
@@ -9844,12 +9929,12 @@ def layout():
     press(2, 1)
     press(3, 1)
     advance(500)
-    check("compact view never starts a session before full layout", not Car.written and not Car.says)
+    check("compact view never starts a session before full layout", not apart() and not Car.says)
     layout = (10, 56, 748, 480, 10, 56, 4)
     emit("notifyDidSetWidgetState()")
     press(2, 1)
     advance(600)
-    check("unexpected full-screen geometry is rejected", not Car.written and not Car.says and not props["requested"])
+    check("unexpected full-screen geometry is rejected", not apart() and not Car.says and not props["requested"])
 
 
 def cancel():
@@ -9859,15 +9944,15 @@ def cancel():
     check("waiting with the full size prepared", picture_size() == Car.OURS and props["requested"])
     press(2, 0)
     advance(700)
-    check("Cancel restores the stock size without a phone", picture_size() == Car.UNIT and not props["requested"])
+    check("Cancel keeps the full size for the next iPhone", sizes_right() and not props["requested"])
     Car.connect()
     advance(2500)
-    check("late phone stays on stock CarPlay", Car.size == Car.UNIT[:2] and not Car.says and not Car.asked_phone)
+    check("a late phone gets it, and is not asked for its picture", Car.size == Car.OURS[:2] and not Car.says and not Car.asked_phone)
     press(2, 1)
     advance(1200)
     press(2, 0)
     advance(1200)
-    check("Cancel restores the next connection too", picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not props["requested"])
+    check("and so after the next Cancel", sizes_right() and not props["requested"])
 
 
 def blocked():
@@ -9877,7 +9962,7 @@ def blocked():
     place(4)
     press(2, 1)
     advance(2500)
-    check("no resize or screen request while the camera is active", not Car.written and not Car.says and props["live"] == 3, props)
+    check("no resize or screen request while the camera is active", not apart() and not Car.says and props["live"] == 3, props)
     Car.menu(6)
     advance(600)
     check("size prepared when the camera is done", picture_size() == Car.OURS, props)
@@ -9888,7 +9973,7 @@ def badsize():
     Car.put(Car.CLIENT + 0x160, 999, 888)
     place(4)
     advance(700)
-    check("unrecognized dimensions are left alone", props["car"] == -1 and not Car.written and not Car.says, props)
+    check("unrecognized dimensions are left alone", props["car"] == -1 and not apart() and not Car.says, props)
 
 
 noivi = noqml = nogl = nocommand = start
@@ -9924,7 +10009,7 @@ def slowrelease():
     advance(1500)
     check("delayed iPhone AirPlay stop on Home succeeds cleanly without restore failure",
           now_is("live", "car", "requested", "stopping") == (0, 2, 0, 0) and
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream, props)
+          sizes_right() and not Car.stream, props)
     place(4)
     check("reopening after delayed Home release starts CarPlay immediately",
           until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
@@ -9933,13 +10018,13 @@ def slowrelease():
 def restore_tile():
     connected()
     live()
-    Car.blocked_write = Car.TOLD + 0x18
+    Car.blocked_write = Car.THREAD + 0xF0
     place(3)
     advance(9000)
-    check("a size that cannot be put back is tried again and again", now_is("car", "live") == (-1, -6), props)
+    check("a touch area that cannot be put back is tried again and again", now_is("car", "live") == (-1, -6), props)
     Car.blocked_write = None
-    check("until it is back", until(lambda: now_is("car", "live") == (2, 0), 9000) and told() == Car.UNIT[:4] and
-          not requests, (requests, props))
+    check("until it is back", until(lambda: now_is("car", "live") == (2, 0), 9000) and sizes_right() and
+          struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480) and not requests, (requests, props))
     emit("fullScreenAsked()")
     place(4)
     comes_back("a restore that failed for a time", 5000)
@@ -10211,16 +10296,16 @@ def glfirstdraw():
     Car.connect()
     advance(1200)
     check("requested playback waits for Qt before taking over DiPO",
-          props["requested"] and not Car.written and not Car.says and picture_size() == Car.UNIT, props)
+          props["requested"] and not apart() and not Car.says and sizes_right(), props)
     Direct.delay_render_until = 0
     if STORY == "glfirstloss":
         Direct.gl_error = 0x507
         emit("afterRendering()")
         advance(600)
-        check("a lost ES 3 context cannot authorize takeover", not Car.written and not Car.says and props["requested"], props)
+        check("a lost ES 3 context cannot authorize takeover", not apart() and not Car.says and props["requested"], props)
         emit("sceneGraphInvalidated()")
     emit("afterRendering()")
-    live((10, 244, 748, 480))
+    live()
 
 
 glfirstloss = glfirstdraw
@@ -10313,12 +10398,12 @@ def es2():
     Car.connect()
     press(2, 1)
     advance(1200)
-    check("no takeover before the first render", not gl_calls and not Car.written and not Car.says)
+    check("no takeover before the first render", not gl_calls and not apart() and not Car.says)
     Direct.delay_render_until = 0
     emit("afterRendering()")
     advance(500)
     check("ES 2 refuses playback before touching factory CarPlay",
-          now_is("car", "requested") == (-1, 0) and not Car.written and not Car.says and not Direct.images, props)
+          now_is("car", "requested") == (-1, 0) and not apart() and not Car.says and not Direct.images, props)
     check("ES 2 never enters an ES 3 probe or a fallback renderer", set(gl_calls) <= {"glGetString", "glGetError"}, gl_calls)
 
 
@@ -10366,9 +10451,8 @@ def popupshort():
           tap() and until(Cluster.active, 1500), (Car.touches, Cluster.regs))
     place(3)
     advance(1200)
-    check("Home after popup resume restores normal launcher and sizing",
-          now_is("requested", "live", "size") == (0, 0, 0) and picture_size() == Car.UNIT and
-          told() == Car.UNIT[:4] and Decoder.freed == 1, props)
+    check("Home after a message leads to the normal launcher and keeps the sizes",
+          now_is("requested", "live") == (0, 0) and sizes_right() and Decoder.freed == 1, props)
 
 
 def popupwrap():
@@ -10469,7 +10553,7 @@ def popupcamera():
     advance(1200)
     check("popup-to-camera displacement exits cleanly",
           now_is("live", "car", "requested") == (0, 2, 0) and Decoder.freed == 1 and
-          picture_size() == Car.UNIT, props)
+          sizes_right(), props)
 
 
 def popupunplug():
@@ -11333,12 +11417,12 @@ def rival_gone():
 
 def rival_activation():
     start(initial_state=2)
-    check("attached before rival starts", props["car"] == 1 and not Car.written, props)
+    check("attached before rival starts", props["car"] == 1 and not apart(), props)
     running.append("Lysview.exe")
     place(4)
     advance(500)
     check("activation rechecks for a rival before resizing",
-          now_is("car", "size", "live", "requested") == (-3, 0, 0, 0) and not Car.written and
+          now_is("car", "size", "live", "requested") == (-3, 0, 0, 0) and not apart() and
           not Car.says and owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.written))
 
 
@@ -11414,9 +11498,9 @@ def rival_poll_read():
               owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
         return
     check("a verified retry yields promptly after a missed read",
-          until(lambda: props["car"] == -3, 3100 if STORY == "rival_restore_read" else 1100) and
+          until(lambda: props["car"] == -3, 3100 if restoring else 1100) and
           not Car.on_read and not Car.failed_reads and now_is("size", "live", "requested") == (0, 0, 0) and
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream and
+          sizes_right() and not Car.stream and
           owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says, owned_mutexes))
     writes = len(Car.written)
     press(2, 1)
@@ -11441,7 +11525,7 @@ def loss_drain():
     Decoder.transition_delay = 4000 if STORY == "loss_drain_failed" else 1500
     press(2, 0)
     check("display restoration precedes decoder shutdown",
-          until(lambda: props["stopping"] and picture_size() == Car.UNIT and not Car.stream, 1000)
+          until(lambda: props["stopping"] and sizes_right() and not Car.stream, 1000)
           and not Decoder.freed and not owner_handoffs, props)
     Car.ends()
     advance(500)
@@ -11525,7 +11609,7 @@ def rival_late_grant():
 
 def rival_idle_camera():
     start(initial_state=2)
-    check("attached before playback", props["car"] == 1 and not Car.written, props)
+    check("attached before playback", props["car"] == 1 and not apart(), props)
     running.append("Lysview.exe")
     check("idle handoff releases the lease",
           until(lambda: props["car"] == -3, 3000) and owned_mutexes["CarPlayCoreOwner"] == 0, props)
@@ -11535,10 +11619,10 @@ def rival_idle_camera():
     place(3)
     advance(400)
     check("a camera starting after handoff blocks tile activation",
-          props["covered"] and len(activations) == baseline and not Car.written, props)
+          props["covered"] and len(activations) == baseline and not apart(), props)
     Car.menu(6)
     check("the idle observer tracks camera dismissal without writes",
-          until(lambda: not props["covered"], 700) and props["car"] == -3 and not Car.written, props)
+          until(lambda: not props["covered"], 700) and props["car"] == -3 and not apart(), props)
 
 
 def rival_idle_restart():
@@ -11564,7 +11648,7 @@ def rival_idle_restart():
     else:
         check("an idle observer reconnects to the replacement without writing",
               until(lambda: props["car"] == 1 and not props["covered"], 3500) and old not in files and
-              "DiPO.exe" in files.values() and owned_mutexes["CarPlayCoreOwner"] == 1 and not Car.written, props)
+              "DiPO.exe" in files.values() and owned_mutexes["CarPlayCoreOwner"] == 1 and not apart(), props)
 
 
 rival_used_restart = rival_idle_restart
@@ -11805,7 +11889,7 @@ def rival_reply():
           not props["requested"] and Car.get(0xC2ADC) == 6 and picture_size() == Car.OURS and
           owned_mutexes["CarPlayCoreOwner"] == 1, props)
     check("the rival gets a clean stop without playback",
-          until(lambda: props["car"] == -3, 1800) and now_is("live", "requested", "size") == (0, 0, 0) and
+          until(lambda: props["car"] == -3, 1800) and now_is("live", "requested") == (0, 0) and
           not Decoder.given and not drawn.get("n") and Car.says == [3, 6] and not Car.stream and
           Car.get(Car.SCREEN + 0x1C) == 0 and Car.get(0xC2ADC) == 6 and picture_size() == Car.UNIT and
           told() == Car.UNIT[:4] and owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says))

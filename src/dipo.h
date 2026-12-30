@@ -43,6 +43,12 @@ enum {
 };
 
 enum {
+  DIPO_SIZES_OFF,
+  DIPO_SIZES_ON,
+  DIPO_SIZES_OFFERED
+};
+
+enum {
   DIPO_CLAIM_RIVAL = 2,
   DIPO_SIZE_ERR = -1,
   DIPO_SIZE_RETRY = -2,
