@@ -40,7 +40,7 @@ STORIES = [
     "usb_gap_input", "usb_gap_screen", "usb_gap_client", "usb_gap_settings", "usb_gap_told", "usb_gap_session",
     "usb_gap_owner_race", "usb_gap_menu_race", "usb_gap_no_key", "usb_gap_touch",
     "adapter_home", "adapter_camera", "adapter_camera_home", "adapter_return", "adapter_started", "adapter_icon", "adapter_leave_quit", "adapter_leave_rival",
-    "adapter_leave_unplug", "adapter_leave_camera",
+    "adapter_leave_unplug", "adapter_leave_camera", "adapter_leave_ring", "adapter_late", "adapter_call",
     "allocations", "allocations8", "allocation_failures", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
     "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
@@ -1576,6 +1576,7 @@ class Car:
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
     grant_delay = 300
+    load_delay, turn = 0, None
     first_burst = 0
     picture_delay = 200
     interface, event_set, player, played = 0, False, "none", 0
@@ -1749,6 +1750,13 @@ class Car:
         if c.get(c.SCREEN + 0x1C) in ((0, 1, 2) if STORY == "callreturn" else (0, 1)):
             c.asked_menu.append(True)
             c.put(c.SCREEN + 0x1C, 3)
+        if c.load_delay:
+            soon_done.append((now + c.load_delay, lambda turn=c.turn: c.turn is turn and c.phone() and c.phone_streams()))
+        else:
+            c.phone_streams()
+
+    def phone_streams():
+        c = Car
         if not c.phone_sends or c.stream:
             return
         c.stream, c.mem[c.STREAM], c.player = True, 1, "waits"
@@ -3446,6 +3454,11 @@ def adapter_return():
         advance(4000)
         check("without its iPhone the app waits at the full height", props["requested"] and not props["pictureHeight"] and
               told() == Car.OURS[:4], props)
+        if time == 1:
+            advance(9000)
+            calls = work["calls"]
+            advance(2000)
+            check("and looks less often after a while", work["calls"] - calls < 1000, work["calls"] - calls)
         if fails:
             return
 
@@ -3457,6 +3470,14 @@ def adapter_leave():
     adapter_live()
     owner, kind = Car.SCREEN + 0x1C, STORY.removeprefix("adapter_leave_")
     advance(3000)
+    if kind == "ring":
+        place(3)
+        advance(3000)
+        played = Car.played
+        running.append("Lysview.exe")
+        advance(3000)
+        check("another app gets the pictures", props["car"] == -3 and Car.stream and (Car.played > played or Car.player == "failed"), (props, Car.player, Car.played))
+        return
     Car.back_delay, Car.told_delay = None, None
     place(3)
     advance(300)
@@ -3476,21 +3497,23 @@ def adapter_leave():
         check("the app ends", exit_state.get("rc") == 0, exit_state)
 
 
-adapter_leave_quit = adapter_leave_rival = adapter_leave_unplug = adapter_leave_camera = adapter_leave
+adapter_leave_quit = adapter_leave_rival = adapter_leave_unplug = adapter_leave_camera = adapter_leave_ring = adapter_leave
 
 
 def adapter_icon():
     adapter_live()
-    for after in (30, 300, 700, 1300):
+    for after, load in ((30, 0), (300, 0), (700, 0), (1300, 0), (2000, 900)):
         advance(3000)
-        Car.back_delay, Car.told_delay, Car.grant_delay = None, 100, 300
+        Car.back_delay, Car.told_delay, Car.grant_delay, Car.load_delay = None, 100, 300, load
         place(3)
         advance(after)
         asked = len(Car.asked_phone)
         place(7)
         Car.menu(3)
         check("the car's own CarPlay page still asks the phone %d ms after Home" % after,
-              until(lambda: len(Car.asked_phone) > asked, 600) and until(lambda: Car.stream, 600), (Car.asked_phone, props))
+              until(lambda: len(Car.asked_phone) > asked, 600) and until(lambda: Car.stream, 600 + load), (Car.asked_phone, props))
+        check("only once, and it keeps the screen", len(Car.asked_phone) == asked + 1 and Car.get(Car.SCREEN + 0x1C) == 3,
+              (Car.asked_phone, Car.get(Car.SCREEN + 0x1C)))
         advance(1500)
         Car.menu(6)
         place(3)
@@ -3501,6 +3524,42 @@ def adapter_icon():
         check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 4500), props)
         if fails:
             return
+
+
+def adapter_late():
+    adapter_live()
+    for back in (1500, 800):
+        advance(3000)
+        Car.back_delay, Car.load_delay = back, 400
+        place(3)
+        advance(4000)
+        check("the app leaves the screen to a phone that took it after %d ms" % back, Car.stream and
+              (back < 1000 or Car.get(Car.SCREEN + 0x1C) == 3), Car.get(Car.SCREEN + 0x1C))
+        emit("fullScreenAsked()")
+        place(4)
+        requests.clear()
+        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6500), props)
+        if fails:
+            return
+
+
+def adapter_call():
+    adapter_live()
+    advance(3000)
+    Car.back_delay, Car.told_delay = None, None
+    place(3)
+    slowest = 0
+    for time in range(20):
+        advance(1500 + 7 * time)
+        Car.menu(1)
+        advance(700 + 3 * time)
+        Car.menu(6)
+        since = now
+        check("the screen is noted as the phone's after a call", until(lambda: Car.get(Car.SCREEN + 0x1C) == 3, 900))
+        slowest = max(slowest, now - since)
+        if fails:
+            return
+    check("at the first look", slowest <= 310, slowest)
 
 
 def full_rate():
