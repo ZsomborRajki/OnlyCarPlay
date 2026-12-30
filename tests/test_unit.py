@@ -61,7 +61,7 @@ STORIES = [
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
     "pinch_leftover", "pinch_leftover_ended",
-    "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "layout", "cancel",
+    "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
@@ -9937,6 +9937,15 @@ def early_init():
 
 
 early_init_full = early_init
+
+
+def early_killed():
+    start(initial_state=2, wait_ms=3000)
+    relaunch(killed=True, initial_state=2, wait_ms=3000)
+    check("an app that was ended from outside leaves its sizes", picture_size() == Car.OURS)
+    host_quit()
+    advance(3000)
+    check("the next one gives them back at its end", exit_state.get("size") == Car.UNIT, exit_state)
 
 
 def layout():

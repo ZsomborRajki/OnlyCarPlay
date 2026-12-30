@@ -822,6 +822,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
     next = classify_geom(told_blk + 2, 4);
   }
   if (has < 0 || next < 0 || (rate != FRAME_RATE && rate != 30)) return DIPO_SIZE_ERR;
+  if (has || next) dipo_resized = 1;
   if (on == DIPO_SIZES_ON && (!allow_now || carplay_busy)) return DIPO_SIZE_RETRY;
   int full = on != DIPO_SIZES_OFF, visible_full = full;
   if (on && dipo_st.session > 2 && dipo_st.told) {
