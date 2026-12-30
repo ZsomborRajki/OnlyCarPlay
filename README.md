@@ -6,7 +6,7 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 
 ## Features
 
-- **Zero-click launch**: Opening iPlayView automatically expands to full screen (`748 x 856` at up to 60 fps) and starts CarPlay with no extra tap.
+- **Full-screen launch**: Opening iPlayView requests full screen (`748 x 856` at up to 60 fps) and starts CarPlay when Sensus grants it.
 - **Driver display map mirroring**: Automatically mirrors CarPlay onto the 12.3-inch driver cluster display in 1:1 framing with a 38 px bottom trim (safely skipped on 8-inch clusters).
 - **Clean Sensus handoff**: Yields cleanly to the reversing camera, calls, popups, and Home, resuming automatically after camera takeover and restoring stock display, touch, and cluster state on exit.
 - **Bare-metal native binary**: Compiled with Zig's Clang/LLVM at `-O2 -nostdlib` for Windows CE 7 ARMv7 Thumb-2.
@@ -44,6 +44,12 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 4. Select `iPlayView_v1.2.0.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
+
+## Connect your iPhone
+
+While parked, open **iPlayView** with your iPhone unplugged. If the launcher stays in the tile, tap **Open full screen**. Wait for the USB prompt, then connect your iPhone.
+
+If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. This has been tested in the emulator only. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
 
 ## Start with the car through Homebrew (experimental)
 
