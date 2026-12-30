@@ -40,6 +40,7 @@ SOURCES = (
     "dipo.c",
     "into.c",
     "ring.c",
+    "pinch.c",
     "touch.c",
     "carplay.c",
     "shell.cpp",

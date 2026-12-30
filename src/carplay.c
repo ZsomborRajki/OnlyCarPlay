@@ -1,4 +1,5 @@
 #include "dipo.h"
+#include "pinch.h"
 
 volatile int carplay_link;
 volatile int carplay_size;
@@ -104,6 +105,7 @@ int carplay_is_connecting(void)
          (carplay_live == CARPLAY_LIVE_IDLE || carplay_live == CARPLAY_LIVE_ASKING);
 }
 int carplay_is_showing(void) { return is_requested() && !draining && !carplay_busy && !touch_pending && carplay_live == CARPLAY_LIVE_ACTIVE; }
+int carplay_touch_ready(void) { return !layout_pending && carplay_link == CARPLAY_LINK_PHONE && carplay_is_showing() && gl_view_state > 0; }
 int carplay_requested(void) { return wanted; }
 int carplay_stopping(void) { return draining || (active && !wanted); }
 void carplay_set_layout_pending(int covered, int changing)
@@ -265,6 +267,7 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displac
   int uncertain = dipo_reset_after_loss(active);
   if (uncertain) diag_restore_issue(RESTORE_DIPO_LOST);
   wanted = 0;
+  pinch_close();
   *ready = 0;
   active = 0;
   *lent = 0;
@@ -535,6 +538,7 @@ static DWORD carplay_worker(void *unused)
     }
     if (ending) {
       if (active || draining) continue;
+      pinch_close();
       dipo_close();
       dipo_release_owner();
       ending = 2;
@@ -542,6 +546,7 @@ static DWORD carplay_worker(void *unused)
     }
     if (rival) {
       if (draining) continue;
+      pinch_close();
       rival = 0;
       if (!refused) {
         ready = 0;
@@ -642,6 +647,7 @@ observed:
       }
     }
     if (polled) {
+      if (multitouch.offer) pinch_poll(active && carplay_is_connecting());
       if (live_open) ring_on_poll(active, dipo_st.stream);
       if (active && gl_view_context_ready() && !dipo_track_connect(now, usb_phase == USB_PROMPT || usb_phase == USB_EARLY)) {
         diag_restore_issue(RESTORE_CONNECT_MARK);

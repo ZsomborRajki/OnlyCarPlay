@@ -47,6 +47,7 @@ STORIES = [
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
     "touchhistory",
+    "pinch", "pinch_history", "pinch_cancel", "pinch_fallback", "pinch_failure", "pinch_incomplete", "pinch_stock",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -621,6 +622,48 @@ class Direct:
         return bytes(out)
 
 
+class TouchLink:
+    offers, accepted, closed, reports = [], [], [], []
+    allow = True
+    fail = 0
+
+    @classmethod
+    def install(cls):
+        symbols = (OUT / (EXE + ".map")).read_text()
+        address = int(re.search(r"\s+multitouch\s+([0-9a-f]+)\s", symbols)[1], 16)
+        w32(address, stub("pinch.offer"), stub("pinch.accepted"),
+            0 if STORY == "pinch_incomplete" else stub("pinch.report"), stub("pinch.close"))
+
+    @classmethod
+    def exchange(cls, name):
+        if name == "pinch.offer":
+            assert Car.get(Car.SESSION) <= 1 and Car.SUM == 0x4971FD1F
+            desc = bytes(uc.mem_read(arg(0), arg(1)))
+            assert len(desc) == 119 and desc[:6] == bytes.fromhex("05 0d 09 04 a1 01")
+            assert desc[6:62] == desc[62:118] and desc[-1] == 0xc0
+            assert bytes.fromhex("09 38") in desc and bytes.fromhex("26 ff 7f") in desc
+            cls.offers.append(now)
+            return len(cls.offers)
+        token = arg(0)
+        assert token == len(cls.offers) and token not in cls.closed
+        if name == "pinch.accepted":
+            assert Car.phone()
+            cls.accepted.append(token)
+            return cls.allow
+        if name == "pinch.close":
+            cls.closed.append(token)
+            return 0
+        assert name == "pinch.report" and token in cls.accepted and arg(2) == 12
+        if cls.fail:
+            cls.fail -= 1
+            return 0
+        a, b = struct.iter_unpack("<BBHH", uc.mem_read(arg(1), arg(2)))
+        assert (a[0], b[0]) == (0, 1)
+        assert all(d in (0, 1) and x <= 32767 and y <= 32767 for _, d, x, y in (a, b))
+        cls.reports.append((a[1:], b[1:]))
+        return 1
+
+
 class Feed:
     data = OUT.parents[1] / "third_party/carplay-core/tests/data"
     opens, drawn = [], []
@@ -824,7 +867,9 @@ def on_call(_uc, at, _size, _):
             Car.yield_after_read = False
             return pause("let the ring guard handle the resolution change", now + 1)
         return
-    if n == "map.open":
+    if n.startswith("pinch."):
+        r = TouchLink.exchange(n)
+    elif n == "map.open":
         assert (arg(0), arg(1), arg(2)) == (640, 384, 15)
         Feed.opens.append((now, len(Car.sent)))
         Feed.event = arg(3)
@@ -1262,7 +1307,7 @@ def on_call(_uc, at, _size, _):
             Car.poll_reads.append(now)
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
             Car.put(0xD03AC, Car.INPUT + 0x400)
-        if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
+        if (STORY == "touchhistory" or STORY.startswith("pinch")) and Car.LIST <= a < Car.LIST + 2000:
             assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
             Car.touch_reads.append(a)
         if STORY == "steadypoll" and a in (0xD038C, 0xC2ADC, 0xD03AC):
@@ -2425,6 +2470,8 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None):
     cmd = alloc(256)
     wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
     Car.begin()
+    if STORY.startswith("pinch") or STORY in ("build_0f5d5c05", "other"):
+        TouchLink.install()
     if STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
         "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster", "build_0f5d5c05",
         "diag_matched_runs", "diag_cluster8", "frame_delay", "frame_delay8",
@@ -7348,6 +7395,210 @@ def backlog_inline_cfg_trim():
           (idx1, idx2, dropped_mid, props["live"], Car.says, Car.lost))
 
 
+def contacts(*points, pressed=False, limit=60, wait=20):
+    header = Car.THREAD + 0x10C
+    end = Car.get(header)
+    for finger, down, x, y in points:
+        assert Car.LIST <= end <= Car.LIST + limit * 20 <= Car.get(Car.THREAD + 0x110)
+        if end == Car.LIST + limit * 20:
+            Car.mem[Car.LIST:end - 20] = Car.mem[Car.LIST + 20:end]
+            end -= 20
+        Car.put(end, finger, int(now) & 0xffff, down, x, y)
+        end += 20
+    Car.put(header, end)
+    if pressed:
+        _, _, x, y = points[0]
+        press(3, ((x - 9) << 16) | (y - Car.get(Car.THREAD + 0xF4)))
+    advance(wait)
+
+
+def contact(down, x, y):
+    return down, (x - 10) * 32767 // 748, (y - 56) * 32767 // 856
+
+
+def pinch_tap(finger=9):
+    reports = TouchLink.reports
+    before = len(reports)
+    contacts((finger, 1, 300, 400), pressed=True, limit=100, wait=10)
+    contacts((finger, 0, 300, 400), limit=100, wait=40)
+    return (len(reports) == before + 2 and [a for a, _ in reports[before:]] == [
+        contact(1, 300, 400), contact(0, 300, 400)] and not any(b[0] for _, b in reports[before:]))
+
+
+def pinch():
+    connected()
+    live()
+    reports = TouchLink.reports
+    check("two contacts negotiated once before playback", len(TouchLink.offers) == 1 and TouchLink.accepted == [1])
+    check("one finger tap before zoom", pinch_tap(), reports)
+    contacts((9, 1, 200, 300), pressed=True)
+    contacts((8, 1, 400, 300))
+    check("landing leaves the first finger in place", reports[-1:] == [(contact(1, 200, 300), contact(1, 400, 300))], reports)
+    for x, y, radius in ((300, 300, 40), (300, 300, 170), (500, 300, 170), (510, 650, 200)):
+        before = len(reports)
+        contacts((8, 1, x + radius, y), (9, 1, x - radius, y))
+        check("both contacts travel together in one report at " + str((x, y, radius)),
+              reports[before:] == [(contact(1, x - radius, y), contact(1, x + radius, y))], reports[before:])
+    check("parallel motion stays in CarPlay", props["live"] == 2 and not requests and Car.says == [3])
+    contacts((9, 0, 310, 650), (8, 1, 711, 651))
+    check("first finger lifts without renumbering the second",
+          reports[-1] == (contact(0, 310, 650), contact(1, 711, 651)), reports)
+    contacts((8, 0, 711, 651))
+    check("last finger releases at its own position", reports[-1] == (contact(0, 310, 650), contact(0, 711, 651)))
+    contacts((9, 1, 10, 56), (8, 1, 757, 911), pressed=True)
+    check("simultaneous landing uses both edges of the picture", reports[-1] == (contact(1, 10, 56), contact(1, 757, 911)))
+    contacts((8, 0, 757, 911), (9, 1, 120, 420))
+    check("second finger lifts without interrupting a drag", reports[-1] == (contact(1, 120, 420), contact(0, 757, 911)))
+    contacts((9, 0, 130, 430))
+    check("one finger tap after zoom", pinch_tap(), reports)
+    advance(150)
+    before = len(reports)
+    Car.touch(3, (120, 400), (180, 400), (240, 400), (300, 400))
+    advance(200)
+    check("a swipe missed by Qt travels its whole path", [a for a, _ in reports[before:]] ==
+          [contact(int(x < 300), x, 400) for x in range(120, 301, 60)], reports[before:])
+    check("two-contact reports never duplicate factory events", not Car.fingers and not Car.touches)
+
+
+def pinch_history():
+    global now
+    connected()
+    live()
+    now += 65536 - (int(now) & 0xffff) - 100
+    contacts((7, 1, 120, 400), (6, 1, 510, 500), pressed=True)
+    reports = TouchLink.reports
+    before = len(reports)
+    for i in range(1, 51):
+        contacts((6, 1, 510 + i, 500), (7, 1, 120 - i, 400))
+    check("rolling history and timestamp wrap neither skip nor replay paired motion", reports[before:] == [
+        (contact(1, 120 - i, 400), contact(1, 510 + i, 500)) for i in range(1, 51)], reports[before:])
+    for i in range(1, 19):
+        contacts((7, 1, 70 + i, 400), (6, 1, 560 - i, 500), limit=100)
+    check("a bounded tail follows both fingers beyond 64 samples",
+          Car.touch_reads[-1] > Car.LIST and reports[-1] == (contact(1, 88, 400), contact(1, 542, 500)), reports[-3:])
+    contacts((4, 1, 301, 200), (7, 1, 91, 405), limit=100)
+    check("a third contact cannot replace the missing sample", reports[-1] == (contact(1, 91, 405), contact(1, 542, 500)))
+    for i in range(4):
+        contacts((7, 1, 100 + i, 405), limit=100, wait=40)
+    check("stale second contact releases independently", reports[-1] == (contact(1, 103, 405), contact(0, 542, 500)), reports[-3:])
+    advance(200)
+    check("loss of the remaining samples releases the primary", reports[-1] == (contact(0, 103, 405), contact(0, 542, 500)))
+    check("a confirmed tap can reuse the expired finger", pinch_tap(7), reports[-4:])
+
+
+def pinch_cancel():
+    connected()
+    live()
+    reports = TouchLink.reports
+    for cause in ("popup", "camera", "call", "Home", "disconnect"):
+        contacts((7, 1, 250, 305), (8, 1, 500, 600), pressed=True)
+        check("both down before " + cause, reports[-1:] == [(contact(1, 250, 305), contact(1, 500, 600))], reports[-3:])
+        before = len(reports)
+        if cause == "Home":
+            place(3)
+        elif cause == "disconnect":
+            Car.unplug()
+        else:
+            Car.menu({"popup": 5, "camera": 0, "call": 1}[cause])
+        advance(120)
+        check("both contacts clear on " + cause, reports[before:] == [(contact(0, 250, 305), contact(0, 500, 600))],
+              reports[before:])
+        if cause in ("popup", "disconnect"):
+            Car.put(Car.THREAD + 0x10C, Car.LIST)
+        else:
+            contacts((7, 1, 350, 305), (8, 1, 400, 600), pressed=True)
+            contacts((7, 0, 350, 305), (8, 0, 400, 600))
+        if cause == "Home":
+            advance(1500)
+            place(4)
+        elif cause == "disconnect":
+            advance(1300)
+            Car.connect()
+        else:
+            Car.menu(3 if cause == "popup" else 6)
+        check("live after " + cause, until(lambda: props["live"] == 2, 6000), props)
+        advance(250)
+        check("no replay after " + cause, len(reports) == before + 1, reports[before:])
+        check("fresh tap after " + cause, pinch_tap(7), reports[-3:])
+    check("only disconnect renegotiates", TouchLink.accepted == [1, 2] and TouchLink.closed == [1], TouchLink.accepted)
+
+
+def pinch_fallback():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    edge(748, 480)
+    check("preconnected phone keeps its original touch reports", not TouchLink.offers and Car.fingers == [9])
+    Car.unplug()
+    advance(1200)
+    TouchLink.allow = False
+    Car.connect()
+    live()
+    TouchLink.allow = True
+    check("declining two contacts preserves the original one-finger path", tap() and TouchLink.accepted == [1]
+          and TouchLink.closed == [1] and not TouchLink.reports)
+    place(3)
+    advance(1200)
+    place(4)
+    check("reopening cannot change the agreement", until(lambda: props["live"] == 2, 6000) and tap()
+          and len(TouchLink.offers) == 1 and not TouchLink.reports)
+    Car.unplug()
+    advance(1200)
+    Car.connect()
+    live()
+    check("reconnection can negotiate two contacts", pinch_tap() and TouchLink.accepted == [1, 2])
+
+
+def pinch_incomplete():
+    connected()
+    live()
+    check("partial provider leaves all negotiation and input to the car", not TouchLink.offers and tap())
+
+
+def pinch_stock():
+    connected()
+    Car.size = (748, 480)
+    live((10, 244, 748, 480))
+    contacts((7, 1, 384, 484), (8, 1, 757, 723), pressed=True)
+    reports = TouchLink.reports
+    check("both contacts use the smaller picture's center and edge", reports ==
+          [((1, 16383, 16383), (1, 747 * 32767 // 748, 479 * 32767 // 480))], reports)
+    contacts((8, 1, 250, 243))
+    check("leaving the picture lifts only the outside contact", reports[-1][0][0] and not reports[-1][1][0])
+    host_quit()
+    advance(3000)
+    check("exit releases input and retires its connection", not any(c[0] for c in reports[-1])
+          and TouchLink.closed == [1] and exit_state.get("rc") == 0)
+
+
+def pinch_failure():
+    connected()
+    live()
+    contacts((7, 1, 100, 400), (6, 1, 500, 500), pressed=True)
+    TouchLink.fail = 1
+    contacts((7, 1, 130, 400), (6, 1, 470, 500))
+    check("report failure cancels without sending a different format", TouchLink.reports[-1:] ==
+          [(contact(0, 130, 400), contact(0, 470, 500))] and not Car.fingers)
+    check("a fresh tap uses the same negotiated format", pinch_tap() and TouchLink.accepted == [1])
+    contacts((5, 1, 200, 300), pressed=True)
+    TouchLink.fail = 2
+    contacts((5, 0, 200, 300), wait=60)
+    check("failed release is retried even without new input", TouchLink.reports[-1][0] == contact(0, 200, 300)
+          and not TouchLink.fail and pinch_tap())
+    contacts((1, 1, 140, 320), (2, 1, 260, 320), pressed=True)
+    contacts((3, 1, 400, 440))
+    contacts((1, 0, 140, 320), (3, 1, 450, 440))
+    check("a held third finger cannot inherit a vacated slot", TouchLink.reports[-1] ==
+          (contact(0, 140, 320), contact(1, 260, 320)))
+    before = len(TouchLink.reports)
+    contacts((2, 0, 260, 320), wait=0)
+    contacts((9, 1, 300, 400), pressed=True)
+    contacts((9, 0, 300, 400))
+    check("a tap arriving with the last release is preserved", TouchLink.reports[before:] == [
+        (contact(0, 140, 320), contact(0, 260, 320)),
+        (contact(1, 300, 400), contact(0, 260, 320)),
+        (contact(0, 300, 400), contact(0, 260, 320))], TouchLink.reports[before:])
+
+
 def touchorder():
     global now
     connected()
@@ -7825,6 +8076,7 @@ def other():
     press(2, 1)
     advance(3000)
     check("another DiPO.exe is not touched and never asks full screen", now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and not requests, (props, Car.written, requests))
+    check("unknown firmware receives no touch offer", not TouchLink.offers)
 
 
 def closed():
@@ -9219,6 +9471,7 @@ def build_0f5d5c05():
     advance(1500)
     check_unrepaired()
     check("unsupported build cannot request or draw a map", not Feed.opens and not Cluster.opened_dtd)
+    check("this build keeps its original touch capability", not TouchLink.offers and not TouchLink.reports)
     check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
           now_is("car", "size", "live") == (2, 2, 2) and drawn["n"] > 60 and tap(),
           (props, drawn["n"]))
