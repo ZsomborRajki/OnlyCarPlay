@@ -20,7 +20,7 @@ KEPT = HOME + "data\\meter.txt"
 TRY = HOME + "data\\meter.try"
 SAMPLE = HOME + "data\\meter.sample"
 APP, DIPO, SHELL = 0x501, 0x502, 0x800000
-CLIENT, SERVER, SCREEN, HOOK, BLOCK = 0x80000, 0x81000, 0x82000, 0x83000, 0x84000
+CLIENT = 0x80000
 
 
 def defined(name):
@@ -41,6 +41,7 @@ class Unit:
         self.set("active_shell", SHELL)
         self.set("direct_order", -1)
         self.busy = {0x601: 0.0, 0x611: 0.0, 0x612: 0.0, 0x613: 0.0}
+        self.libraries, self.idlers = [(0x40000000, 0x100000, "coredll.dll"), (0x41000000, 0x80000, "Qt5Quick.dll")], []
 
     def set(self, name, value, i=0): struct.pack_into("<I", self.image, defined("AT_" + name) + 4 * i - self.base, value & 0xFFFFFFFF)
     def get(self, name): return struct.unpack_from("<I", self.image, defined("AT_" + name) - self.base)[0]
@@ -51,12 +52,12 @@ class Unit:
         if self.app:
             found.append((APP, "iPlayView.exe", [(0x611, 251, self.busy[0x611]), (0x612, 246, self.busy[0x612])]))
         if self.dipo:
-            found.append((DIPO, "DiPO.exe", [(0x613, 251, self.busy[0x613])]))
+            found.append((DIPO, "DiPO.exe", [(0x613, 251, self.busy[0x613])] + [(i, 251, 0) for i in self.idlers]))
         return found
 
     def modules(self, pid):
         assert pid == APP
-        return [(0x40000000, 0x100000, "coredll.dll"), (0x41000000, 0x80000, "Qt5Quick.dll")]
+        return list(self.libraries)
 
     def where(self, id_):
         places = [int(v[:-1], 0) for v in re.search(r"FUNCTION_AT\[\] = \{ (.*) \}", HEADER.read_text())[1].split(", ")]
@@ -292,6 +293,53 @@ class MeterTests(unittest.TestCase):
             if not left_behind:
                 self.assertRegex(got, r"\d\d\.\d%  Qt5Quick\.dll from \w+")
             self.leave(unit, meter)
+
+    def test_libraries_change_between_samples(self):
+        unit = Unit()
+        meter = Meter(unit)
+        unit.play()
+        for i in range(5000):
+            unit.picture(unit.now + 100 + 17 * i)
+        run(unit, meter, 42000)
+        unit.libraries.insert(0, (0x42000000, 0x10000, "late.dll"))
+        unit.events += [(unit.now + 66 * i, unit.flips) for i in range(1000)]
+        run(unit, meter, 43000)
+        got = self.plug(unit, meter)
+        for view in ("full", "full+map"):
+            self.assertRegex(got.split(f"time goes, {view},")[1], r"^.*\r\n +\d\d\.\d%  Qt5Quick\.dll from ")
+        self.assertNotIn("late.dll", got)
+        self.leave(unit, meter)
+
+    def test_many_threads(self):
+        unit = Unit(app=False)
+        meter = Meter(unit)
+        for start in range(3):
+            unit.idlers = [0x10000 * (start + 1) + i for i in range(80)]
+            run(unit, meter, 11000)
+        unit.app = True
+        unit.play()
+        run(unit, meter, 25000)
+        self.assertRegex(self.plug(unit, meter), r"iPlayView\.exe 251 +#1553 .* (7\.9|8\.0)")
+        self.leave(unit, meter)
+
+    def test_gives_the_queue_back(self):
+        unit = Unit()
+        table = bytearray(0x3000)
+        struct.pack_into("<I", table, 0x84, 1)
+        struct.pack_into("<I", table, 0x288C, DIPO)
+        unit.shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": lambda: table,
+                       "UI_FUNCDB_QUEUE_FUNCTION_00": lambda: struct.pack("<9I", 0, 0x10400, 0, 0, 0, 0, 3, 0, 0)}
+        meter = Meter(unit)
+        held = lambda: [what[1] for what in meter.handles.values() if isinstance(what, tuple) and what[0] == "map"]
+        unit.says("CLIENT", CLIENT)
+        run(unit, meter, 3000)
+        self.assertEqual(held(), ["UI_FUNCDB_QUEUE_FUNCTION_00"])
+        unit.dipo = False
+        run(unit, meter, 500)
+        self.assertEqual(held(), [])
+        self.assertFalse(meter.views)
+        self.assertIn("menu 3", self.plug(unit, meter))
+        self.leave(unit, meter)
 
     def test_missing_calls(self):
         unit = Unit()

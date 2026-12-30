@@ -14,7 +14,7 @@ enum { NO_APP, WAITING, HIDDEN, HIDDEN_MAP, FULL, FULL_MAP, MODES };
 enum { FROM_PHONE, FROM_DECODER, FROM_DRAWING, SOURCES };
 enum { BINS = 256, CORES = 4, SLOTS = DECODER_MAX_DIRECT };
 enum { EVENTS = 8192, EVENTS_KEPT = 1024, WORST = 12 };
-enum { THREADS = 2048, ROWS = 192, SPOTS = 384, LIBRARIES = 96, NAME = 24, TEXT = 384 * 1024 };
+enum { THREADS = 2048, ROWS = 1024, SPOTS = 384, LIBRARIES = 96, NAME = 24, TEXT = 384 * 1024 };
 
 static const char *const MODE_NAMES[MODES] = { "no app", "waiting", "hidden", "hid+map", "full", "full+map" };
 
@@ -449,7 +449,7 @@ static const volatile void *see_shared(const wchar_t *name, HANDLE *map)
   return p;
 }
 
-static void look_menu(u32 now)
+static void look_menu(u32 client, u32 now)
 {
   static const volatile menu_queue *queue;
   static HANDLE map;
@@ -462,6 +462,7 @@ static void look_menu(u32 now)
     queue = 0;
     of = dipo.pid;
   }
+  if (!client) return;
   if (!queue && now - tried >= 2000) {
     wchar_t name[40];
     HANDLE list_map;
@@ -529,7 +530,10 @@ static void look_dipo(u32 now)
   static u32 was[3], times[3];
   static const int CHANGED[3] = { S_client, S_screen, S_input };
   u32 all[25], word;
-  if (dipo.state != OURS) return;
+  if (dipo.state != OURS) {
+    look_menu(0, now);
+    return;
+  }
   if (!peek(&dipo, DIPO_CLIENT, all, DIPO_STREAM - DIPO_CLIENT + 1) || !peek(&dipo, DIPO_STATUS, &word, 4)) {
     drop(&dipo);
     return;
@@ -548,7 +552,7 @@ static void look_dipo(u32 now)
     was[i] = is[i];
     note(CHANGED[i], is[i] ? (int)times[i] : 0, now);
   }
-  if (is[0]) look_menu(now);
+  look_menu(is[0], now);
   look_inside(is[0], now);
 }
 
@@ -747,12 +751,15 @@ static void find_libraries(void)
   static module_entry m;
   HANDLE h = os.module_first && os.module_next ? os.snapshot(SNAP_MODULES | SNAP_NO_HEAPS, app.pid) : INVALID_HANDLE_VALUE;
   if (h == INVALID_HANDLE_VALUE) return;
-  library_count = 0;
   m.size = sizeof m;
-  for (BOOL ok = os.module_first(h, &m); ok && library_count < LIBRARIES; ok = os.module_next(h, &m)) {
-    libraries[library_count].base = m.base;
-    libraries[library_count].bytes = m.bytes;
-    ascii(libraries[library_count++].name, m.name);
+  for (BOOL ok = os.module_first(h, &m); ok; ok = os.module_next(h, &m)) {
+    u32 i = 0;
+    while (i < library_count && libraries[i].base != m.base) i++;
+    if (i == LIBRARIES) continue;
+    libraries[i].base = m.base;
+    libraries[i].bytes = m.bytes;
+    ascii(libraries[i].name, m.name);
+    if (i == library_count) library_count++;
   }
   os.snapshot_close(h);
 }
