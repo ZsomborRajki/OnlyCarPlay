@@ -129,6 +129,7 @@ void ring_reset_stream(void);
 void ring_pump(u32 now);
 int ring_needs_sps(void);
 int ring_was_lost(void);
+int ring_wakes_worker(void);
 void ring_mark_fresh_key(void);
 void ring_mark_covered(u32 covered_ts);
 u32 ring_frames_in(void);

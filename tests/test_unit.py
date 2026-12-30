@@ -72,7 +72,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
-    "inactivewait", "waitingpoll", "waitingconnect",
+    "inactivewait", "waitingpoll", "waitingconnect", "picturewait",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -955,7 +955,7 @@ def on_call(_uc, at, _size, _):
                 events[e] = False
                 return 0
             return 258
-        if STORY == "inactivewait" and current is Car.poll_worker:
+        if STORY in ("inactivewait", "picturewait") and current is Car.poll_worker:
             Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
         return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: events.get(e), end)
@@ -1307,7 +1307,7 @@ def on_call(_uc, at, _size, _):
         work["looks"] += 1
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
-        if STORY == "inactivewait" and a == 0xD038C:
+        if STORY in ("inactivewait", "picturewait") and a == 0xD038C:
             Car.poll_worker = current
             Car.poll_reads.append(now)
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
@@ -2686,6 +2686,10 @@ Library.CALLS.update({
 uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
 
 
+def can_decode(d_):
+    return d_.state == 3 and len(d_.inputs) >= max(1, len(d_.burst)) and d_.free_out and now >= d_.ready
+
+
 def decode(d_):
     if len(d_.inputs) < len(d_.burst):
         return
@@ -2828,7 +2832,7 @@ def advance(ms):
         if now >= end:
             return
         soon = [end] + [t.wake for t in threads if t.wake > now] + [t[1] for t in timers.values() if t[1] > now] + [x[0] for x in soon_done]
-        soon += [Decoder.ready] * (Decoder.ready > now)
+        soon += [Decoder.ready] * (Decoder.ready > now) + [now] * bool(can_decode(Decoder))
         soon += [Direct.delay_render_until] * (Direct.delay_render_until > now)
         now = max(now + .01, min(soon))
 
@@ -7001,6 +7005,43 @@ def inactivewait():
           until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and tap(), props)
 
 
+def picturewait():
+    connected()
+    live()
+    advance(4000)
+    waits, before, given = Car.worker_waits, len(Car.sent), len(Decoder.given)
+    waits.clear()
+    late = []
+    for _ in range(1000):
+        advance(1)
+        late.append(len(Car.sent) - len(Decoder.given))
+    sent = len(Car.sent) - before
+    check("each picture is fed on arrival without polling for it",
+          sent > 50 and len(Decoder.given) - given == sent and not any(late) and Car.lost == Car.played == 0 and
+          len(waits) <= sent + 26 and all(0 < ms <= 20 for _, ms, _ in waits), (sent, max(late), len(waits), waits[:4]))
+    Decoder.delay = 100
+    advance(1000)
+    waits.clear()
+    advance(200)
+    check("pictures left in a full queue keep the 4 ms fallback",
+          len(Car.sent) > len(Decoder.given) and sum(ms == 4 for _, ms, _ in waits) > 40, waits[:8])
+    Decoder.delay = 0
+    advance(1500)
+    check("a drained queue waits for pictures again", props["live"] == 2 and Car.lost == 0)
+    advance(Car.poll_worker.wake - now + 1)
+    Car.poll_reads.clear()
+    began = now
+    w32(Car.QUEUE + 24, 0)
+    Car.menu(0)
+    advance(40)
+    check("a camera request is seen within 20 ms, before the next status poll is due",
+          Car.poll_reads and Car.poll_reads[0] - began <= 20, (began, Car.poll_reads))
+    advance(450)
+    check("camera pauses the picture", props["live"] == 3, props)
+    Car.menu(6)
+    check("camera return restores video", until(lambda: props["live"] == 2, 5000), props)
+
+
 def cameratouch():
     connected()
     live()
@@ -7200,7 +7241,7 @@ def map_recovery_keyframe():
     check("disconnect closes the feed", until(lambda: Cluster.restored() and not Feed.event, 1500))
     Feed.frames = [idr]
     Car.connect()
-    check("a new connection opens the provider", until(lambda: Feed.event, 6000))
+    check("a new connection opens the provider", until(lambda: Feed.event and props["live"] == 2, 6000))
     advance(1000)
     check("the new provider cannot reuse headers from a closed feed", Cluster.restored() and props["live"] == 2, props)
     Feed.frames = [original]

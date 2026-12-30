@@ -235,6 +235,14 @@ static int close_core(void)
   return 1;
 }
 
+static u32 missing_outputs_locked(void)
+{
+  u32 held = direct_gpu_busy;
+  if (slot_newest >= 0) held |= 1u << (unsigned)slot_newest;
+  if (slot_gl >= 0) held |= 1u << (unsigned)slot_gl;
+  return (u32)__builtin_popcount(held) + rejected_outputs;
+}
+
 static void direct_maybe_return(int slot)
 {
   if (!capture_on || slot < 0 || slot >= MAX_BUFS) return;
@@ -662,7 +670,9 @@ static DWORD decoder_thread(void *unused)
         if (accepted_unsorted) unsorted_input = 1;
         q_out++;
       }
+      int more = q_out != q_in || rejected_outputs;
       sys_lock_leave(&dec_lock);
+      if (!more) break;
     }
   }
 fail:
@@ -864,6 +874,7 @@ static DWORD capture_thread(void *unused)
   for (;;) {
     WaitForSingleObject(ev_filled, wait);
     int polled = 0;
+    sys_lock_enter(&dec_lock);
     for (;;) {
       omx_buf *batch[MAX_BUFS];
 #if IPLAYVIEW_DIAG
@@ -872,7 +883,6 @@ static DWORD capture_thread(void *unused)
       u32 count = 0, pictures = 0;
       int need_poll = 0;
       wait = 250;
-      sys_lock_enter(&dec_lock);
       if (capture_active_locked()) {
         while (out_got != out_put && count < MAX_BUFS) {
           u32 idx = out_got++ % OUT_QUEUE;
@@ -886,25 +896,26 @@ static DWORD capture_thread(void *unused)
           int k = direct_back[direct_back_out++ % OUT_QUEUE];
           batch[count++] = out_all[k];
         }
-        if (!count && direct_gpu_busy) {
+        if (!count && direct_gpu_busy && missing_outputs_locked() >= DIRECT_EXTRA) {
           if (!polled) need_poll = 1;
           else wait = direct_gpu_busy == (~0u >> (MAX_BUFS - direct_count)) ? 4 : 16;
         }
-        copying = count != 0;
       }
+      copying = count != 0;
+      if (!count && !need_poll) break;
       sys_lock_leave(&dec_lock);
       if (need_poll) {
         polled = 1;
         gl_view_poll_direct();
+        sys_lock_enter(&dec_lock);
         continue;
       }
-      if (!count) break;
 #if IPLAYVIEW_DIAG
       if (pictures) publish_batch(batch, batch_t, pictures);
 #else
       if (pictures) publish_batch(batch, pictures);
 #endif
-      int rejected = 0;
+      sys_lock_enter(&dec_lock);
       for (u32 n = 0; n < count; n++) {
         omx_buf *b = batch[n];
         if (!b) continue;
@@ -912,34 +923,24 @@ static DWORD capture_thread(void *unused)
         b->filled = 0;
         b->offset = 0;
         b->flags = 0;
-        for (int i = 0; ; i++) {
-          sys_lock_enter(&dec_lock);
-          int active = capture_active_locked();
+        for (int i = 0; capture_active_locked(); i++) {
           sys_lock_leave(&dec_lock);
-          if (!active) break;
           err = comp->fill_buf(comp, b);
-          if (err != OMX_ERR_RETRY || i == REFILL_RETRIES) break;
-          Sleep(1);
+          int again = err == OMX_ERR_RETRY && i < REFILL_RETRIES;
+          if (again) Sleep(1);
+          sys_lock_enter(&dec_lock);
+          if (!again) break;
         }
-        int fail_refill = 0;
-        sys_lock_enter(&dec_lock);
-        if (err && capture_active_locked()) {
+        if (!err) recovering = 0;
+        if (!capture_active_locked()) break;
+        if (err) {
           rejected_outputs++;
-          rejected = 1;
-          fail_refill = 1;
-        } else if (!err) {
-          recovering = 0;
+          diag_fail_dec_refill();
+          SetEvent(ev_work);
         }
-        int more = capture_active_locked();
-        sys_lock_leave(&dec_lock);
-        if (fail_refill) diag_fail_dec_refill();
-        if (!more) break;
       }
-      sys_lock_enter(&dec_lock);
-      copying = 0;
-      sys_lock_leave(&dec_lock);
-      if (rejected) SetEvent(ev_work);
     }
+    sys_lock_leave(&dec_lock);
   }
   return 0;
 }

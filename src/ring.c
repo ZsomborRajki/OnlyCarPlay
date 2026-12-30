@@ -79,6 +79,7 @@ static DWORD guard_thread(void *unused)
     if (!dipo_wait_mutex(ring_mutex, 1000)) continue;
     int wake_other = 0, wake_worker = 0;
     if (ring_mem->used) {
+      wake_worker = 1;
       if (player_policy == PLAYER_FIRST) {
         int next = (!ring_mem->stop && first_is_full_height()) ? PLAYER_NONE : PLAYER_ALL;
         __sync_bool_compare_and_swap(&player_policy, PLAYER_FIRST, next);
@@ -89,7 +90,6 @@ static DWORD guard_thread(void *unused)
         ring_mem->used = 0;
         __atomic_store_n(&guard_put, p, __ATOMIC_RELEASE);
         __atomic_store_n(&guard_valid, 1, __ATOMIC_RELEASE);
-        wake_worker = 1;
       }
     }
     wake_other = ring_mem->used || ring_mem->stop;
@@ -169,6 +169,7 @@ int ring_is_open(void) { return ring_mem != 0; }
 void ring_set_all_policy(void) { player_policy = PLAYER_ALL; }
 int ring_needs_sps(void) { return need_sps; }
 int ring_was_lost(void) { return ring_lost; }
+int ring_wakes_worker(void) { return ev_ring && player_policy == PLAYER_NONE && !ring_behind && !ring_lost; }
 u32 ring_frames_in(void) { return frames_in; }
 
 void ring_mark_fresh_key(void)

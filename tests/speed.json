@@ -11,13 +11,13 @@
     "cluster_writes": 0
   },
   "full view": {
-    "code": 338780142,
+    "code": 337719034,
     "copied": 2030100,
     "uploaded": 0,
     "gl": 2760,
     "redraws": 120,
-    "calls": 9723,
-    "wakes": 1525,
+    "calls": 8795,
+    "wakes": 1065,
     "looks": 778,
     "cluster_writes": 30
   },
@@ -33,13 +33,13 @@
     "cluster_writes": 0
   },
   "full view (8-inch cluster)": {
-    "code": 2463608,
+    "code": 1394180,
     "copied": 2030100,
     "uploaded": 0,
     "gl": 2760,
     "redraws": 120,
-    "calls": 8860,
-    "wakes": 1466,
+    "calls": 7956,
+    "wakes": 1015,
     "looks": 778,
     "cluster_writes": 0
   }
