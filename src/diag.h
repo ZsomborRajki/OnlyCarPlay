@@ -32,6 +32,8 @@ enum {
   RESTORE_CLAIM, RESTORE_DECODER_FAILED, RESTORE_DECODER_TIMEOUT, RESTORE_CLUSTER_TIMEOUT
 };
 
+enum { DIAG_GL_WARMUP = 20 };
+
 #if IPLAYVIEW_DIAG
 
 typedef struct {
@@ -42,6 +44,7 @@ typedef struct {
 
 void diag_init(void);
 void diag_checkpoint(unsigned stage);
+void diag_handoff(unsigned event, unsigned from, unsigned to, unsigned reason);
 void diag_restore_issue(unsigned issue);
 void diag_disconnected(void);
 u64 diag_now(void);
@@ -92,6 +95,13 @@ void diag_fail_mirror_open(void);
 #else
 
 static inline void diag_init(void) {}
+static inline void diag_handoff(unsigned event, unsigned from, unsigned to, unsigned reason)
+{
+  (void)event;
+  (void)from;
+  (void)to;
+  (void)reason;
+}
 static inline void diag_checkpoint(unsigned stage) { (void)stage; }
 static inline void diag_restore_issue(unsigned issue) { (void)issue; }
 static inline void diag_disconnected(void) {}

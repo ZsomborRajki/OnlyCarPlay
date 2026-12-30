@@ -25,6 +25,15 @@ DIAG_STORIES = (
     "swapthreadrect",
     "lingeringowner",
     "lingeringstream",
+    "ownerstop",
+    "ownerstopinput",
+    "ownerstopscreen",
+    "ownerstopsession",
+    "ownerstopread",
+    "ownerstoprenew",
+    "ownerstopcamera",
+    "ownerstopcall",
+    "ownerstoppopup",
     "streamread",
     "unplugboth",
     "unplugread",
@@ -43,7 +52,7 @@ DIAG_STORIES = (
 def run(cmd, env=None):
     merged = os.environ.copy()
     for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_GRAPHICS_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR",
-                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_NV12_PIPELINED", "IPLAYVIEW_CROP_CHECK"):
+                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_UNCACHED_BGRA", "IPLAYVIEW_NV12_PIPELINED", "IPLAYVIEW_CROP_CHECK"):
         merged.pop(key, None)
     if env:
         merged.update(env)

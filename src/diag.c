@@ -10,7 +10,8 @@ enum {
   HIST_BUCKETS = HIST_SUB * (HIST_GROUPS + 1) + 1,
   DIAG_FILE_CAP = 16384,
   DIAG_ENTRY_CAP = 6144,
-  STARTUP_CAP = 1024
+  STARTUP_CAP = 1024,
+  HANDOFF_CAP = 8192
 };
 
 enum {
@@ -162,6 +163,10 @@ typedef struct {
 typedef BOOL (*qpc_fn)(u64 *);
 
 static sys_lock diag_lock, clock_lock, flush_lock;
+static char handoffs[HANDOFF_CAP];
+static u32 handoff_len, launch_tick;
+static int handoff_dirty;
+static const char handoff_header[] = "handoff v";
 static char startup[STARTUP_CAP], previous[STARTUP_CAP];
 static u32 startup_len, startup_written, previous_len, milestones;
 static int startup_writable;
@@ -350,6 +355,12 @@ void diag_init(void)
   sys_lock_init(&diag_lock);
   sys_lock_init(&clock_lock);
   sys_lock_init(&flush_lock);
+  launch_tick = GetTickCount();
+  if (g_data_dir) {
+    wchar_t path[320];
+    wsprintfW(path, L"%shandoff.txt", g_data_dir);
+    handoff_len = read_log(path, handoffs, sizeof handoffs, handoff_header, 0);
+  }
   diag_checkpoint(DIAG_LAUNCH);
   HANDLE core = sys_load_dll("coredll.dll");
   if (core) {
@@ -716,6 +727,45 @@ static void buf_u64(text_buf *b, u64 v)
   while (n > 0) buf_ch(b, tmp[--n]);
 }
 
+void diag_handoff(unsigned event, unsigned from, unsigned to, unsigned reason)
+{
+  if (!diag_ready || !g_data_dir) return;
+  sys_lock_enter(&flush_lock);
+  char line[192];
+  text_buf b = { line, 0, sizeof line };
+  buf_str(&b, "handoff v" APP_VERSION " launch=");
+  buf_u32(&b, launch_tick);
+  buf_str(&b, " tick_ms=");
+  buf_u32(&b, GetTickCount());
+  buf_str(&b, " event=");
+  buf_u32(&b, event);
+  buf_str(&b, " from=");
+  buf_u32(&b, from);
+  buf_str(&b, " to=");
+  buf_u32(&b, to);
+  buf_str(&b, " reason=");
+  buf_u32(&b, reason);
+  buf_ch(&b, '\n');
+  if (handoff_len + b.len > HANDOFF_CAP) {
+    u32 drop = handoff_len + b.len - HANDOFF_CAP;
+    while (drop < handoff_len && handoffs[drop - 1] != '\n') drop++;
+    handoff_len -= drop;
+    memmove(handoffs, handoffs + drop, handoff_len);
+  }
+  memcpy(handoffs + handoff_len, line, b.len);
+  handoff_len += b.len;
+  handoff_dirty = 1;
+  sys_lock_leave(&flush_lock);
+}
+
+static void save_handoffs(void)
+{
+  if (!handoff_dirty) return;
+  wchar_t path[320];
+  wsprintfW(path, L"%shandoff.txt", g_data_dir);
+  if (sys_write_file(path, handoffs, handoff_len)) handoff_dirty = 0;
+}
+
 void diag_checkpoint(unsigned stage)
 {
   static const char *const labels[] = {
@@ -769,6 +819,7 @@ void diag_checkpoint(unsigned stage)
     }
   }
   startup_len = b.len;
+  save_handoffs();
   sys_lock_leave(&flush_lock);
 }
 
@@ -1005,7 +1056,7 @@ static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header,
   } else if (readable) {
     *readable = GetLastError() == 2;
   }
-  if (header == startup_header) while (kept && buf[kept - 1] != '\n') kept--;
+  if (header == startup_header || header == handoff_header) while (kept && buf[kept - 1] != '\n') kept--;
   u32 len = strlen(header);
   return kept >= len && !memcmp(buf, header, len) && buf[kept - 1] == '\n' ? kept : 0;
 }
@@ -1013,11 +1064,14 @@ static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header,
 u32 report_snapshot(const char **data)
 {
   if (!diag_ready || !g_data_dir) return 0;
-  static char snapshot[DIAG_FILE_CAP + 2 * STARTUP_CAP + 128];
+  static char snapshot[DIAG_FILE_CAP + HANDOFF_CAP + 2 * STARTUP_CAP + 128];
   wchar_t path[320];
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
   sys_lock_enter(&flush_lock);
   text_buf b = { snapshot, read_log(path, snapshot, DIAG_FILE_CAP, "=== iPlayView diag ", 0), sizeof snapshot };
+  save_handoffs();
+  memcpy(snapshot + b.len, handoffs, handoff_len);
+  b.len += handoff_len;
   if (previous_len) {
     buf_str(&b, "previous startup\n");
     memcpy(snapshot + b.len, previous, previous_len);
@@ -1055,6 +1109,9 @@ void diag_flush(void)
 {
   diag_summary s;
   if (!diag_ready) return;
+  sys_lock_enter(&flush_lock);
+  save_handoffs();
+  sys_lock_leave(&flush_lock);
   u64 now = diag_now();
   sys_lock_enter(&diag_lock);
   if (!cur.active || (!cur.has_data && (!cur.ended || cur.end_reason == CARPLAY_LIVE_IDLE))) {

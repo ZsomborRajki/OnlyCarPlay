@@ -225,6 +225,9 @@ static int is_writable(const u8 *p, int index)
     int query_ok = queried == sizeof m;
     int mapping_ok = m.state == 0x1000 && available >= DISP_BYTES && (m.type == 0x20000 || m.type == 0x40000);
     int protection_ok = m.protect == 0x04;
+#if IPLAYVIEW_DIAG && IPLAYVIEW_UNCACHED_BGRA
+    protection_ok |= m.protect == 0x204;
+#endif
     direct_bgra[index] = IPLAYVIEW_DIRECT_BGRA && writable && alignment_ok && query_ok && mapping_ok && protection_ok;
 #if IPLAYVIEW_DIAG
     diag_bgra_probe probe = {

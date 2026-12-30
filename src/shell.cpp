@@ -96,7 +96,7 @@ public:
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), auto_full_tries(0),
       auto_full_at(0), auto_full_last_at(0), tile_ready_at(0),
-      usb_return(USB_RETURN_NONE), usb_left_at(0), usb_native_at(0), usb_sent_at(0), last()
+      usb_return(USB_RETURN_NONE), usb_stream_required(false), usb_left_at(0), usb_native_at(0), usb_sent_at(0), last()
   {
     for (int i = 0; i < P_COUNT; i++) cached[i] = 0x7FFFFFFF;
   }
@@ -142,8 +142,7 @@ public:
 
   void onWill()
   {
-    if (!changing && last.layoutState == 2 && usb_return == USB_RETURN_SENT && !usbGrantValid())
-      cancelUsbReturn(usbRequestExpired());
+    if (!changing && usb_return == USB_RETURN_SENT) validateUsbRequest();
     changing = true;
     carplay_set_layout_pending(1);
     described = 0;
@@ -153,8 +152,9 @@ public:
 
   void onDid()
   {
+    bool had_will = changing;
     changing = false;
-    syncLayout();
+    syncLayout(had_will);
     carplay_set_layout_pending(covered);
     if (window_visible && !carplay_busy) {
       if (!awaiting_frame) {
@@ -253,7 +253,7 @@ public:
     }
 #endif
     if (what == 2 && !val) {
-      cancelUsbReturn();
+      cancelUsbReturn(USB_CANCELLED);
       clearAutoFull(false);
       carplay_set_wanted(0);
       setProp(P_REQUESTED, "requested", carplay_requested());
@@ -277,7 +277,7 @@ public:
       auto_launch = false;
       manual_full = false;
       auto_full_tries = 0;
-      carplay_set_wanted(1);
+      requestPlayback();
     } else if (what == 3 && (val == 1 || val >= 65536) && carplay_live == CARPLAY_LIVE_ACTIVE) {
       carplay_touch_press((u32)val);
     }
@@ -318,6 +318,7 @@ private:
     TILE_READY_MS = 350,
     TILE_FALLBACK_MS = 700,
     USB_RETURN_SETTLE_MS = 700,
+    USB_PAGE_SETTLE_MS = 3000,
     USB_DISCOVERY_MS = 1000,
     USB_RETURN_TIMEOUT_MS = 12000,
     AUTO_FULL_RETRY_MS = 1000,
@@ -407,6 +408,13 @@ private:
     clearAutoFull(true);
   }
 
+  void requestPlayback()
+  {
+    if (carplay_requested()) return;
+    carplay_set_wanted(1);
+    if (carplay_requested()) view->quickWindow()->update();
+  }
+
   void tryAutoLaunch()
   {
     if (covered || carplay_busy) {
@@ -460,7 +468,7 @@ private:
     }
     if (fullView() && auto_launch) {
       clearAutoFull(false);
-      if (!carplay_requested()) carplay_set_wanted(1);
+      requestPlayback();
     }
   }
 
@@ -469,58 +477,82 @@ private:
     return usb_return == USB_RETURN_SENT || usb_return == USB_RETURN_STALE;
   }
 
-  bool usbRequestExpired() const
+  void setUsbReturn(int state, unsigned reason = USB_ALLOWED)
   {
-    return GetTickCount() - usb_sent_at >= AUTO_FULL_TIMEOUT_MS;
+    if (state == usb_return) return;
+    diag_handoff(USB_RECOVERY, usb_return, state, reason);
+    usb_return = state;
+    if (state == USB_RETURN_WAITING) diag_checkpoint(DIAG_USB_WAIT);
+    else if (state == USB_RETURN_CONNECTING) diag_checkpoint(DIAG_USB_CONNECTING);
+    else if (state == USB_RETURN_EARLY_LIVE) diag_checkpoint(DIAG_USB_EARLY_LIVE);
+    else if (state == USB_RETURN_NATIVE) diag_checkpoint(DIAG_USB_NATIVE);
+    else if (state == USB_RETURN_SENT) diag_checkpoint(DIAG_USB_REQUEST);
+    else if (reason) diag_checkpoint(reason == USB_EXPIRED ? DIAG_USB_EXPIRED : DIAG_USB_CANCEL);
   }
 
-  void cancelUsbReturn(bool expired = false)
+  void cancelUsbReturn(unsigned reason)
   {
     if (!usb_return || usb_return == USB_RETURN_STALE) return;
-    usb_return = usbRequestSent() ? USB_RETURN_STALE : USB_RETURN_NONE;
-    diag_checkpoint(expired ? DIAG_USB_EXPIRED : DIAG_USB_CANCEL);
+    setUsbReturn(usbRequestSent() ? USB_RETURN_STALE : USB_RETURN_NONE, reason);
   }
 
-  bool usbGrantValid() const
+  unsigned usbGrantBlock()
   {
-    return usb_return == USB_RETURN_SENT && !usbRequestExpired() && carplay_usb_grant_valid(last.layoutState == 2);
+    if (usb_return != USB_RETURN_SENT) return USB_STALE;
+    if (GetTickCount() - usb_sent_at >= AUTO_FULL_TIMEOUT_MS) return USB_EXPIRED;
+    if (fullView()) return carplay_usb_grant_valid() ? USB_ALLOWED : USB_UNAVAILABLE;
+    int state = carplay_usb_return_state(last.layoutState == 2);
+    if (state < 0) return -state;
+    if (state == USB_RETURN_NATIVE) usb_stream_required = true;
+    else if (state != USB_RETURN_PAGE || usb_stream_required) return USB_NATIVE_LOST;
+    return carplay_link == CARPLAY_LINK_PHONE ? USB_ALLOWED : USB_DISCONNECTED;
+  }
+
+  void validateUsbRequest()
+  {
+    unsigned reason = usbGrantBlock();
+    if (reason) cancelUsbReturn(reason);
   }
 
   void tryUsbReturn()
   {
     if (usbRequestSent()) {
-      if (!usbGrantValid()) cancelUsbReturn(usbRequestExpired());
+      validateUsbRequest();
       return;
     }
     u32 now = GetTickCount();
-    bool discovering = usb_return == USB_RETURN_WAITING || usb_return == USB_RETURN_EARLY_LIVE;
+    bool tile = last.layoutState == 3 && usb_return != USB_RETURN_NATIVE && usb_return != USB_RETURN_PAGE;
+    bool discovering = usb_return == USB_RETURN_WAITING || tile;
     if (now - usb_left_at >= (discovering ? USB_DISCOVERY_MS : USB_RETURN_TIMEOUT_MS)) {
-      cancelUsbReturn(true);
+      cancelUsbReturn(tile ? USB_HOME : USB_EXPIRED);
       return;
     }
     int state = carplay_usb_return_state(last.layoutState == 2);
-    if (state != USB_RETURN_NATIVE) {
-      if (usb_return == USB_RETURN_NATIVE || state == USB_RETURN_NONE ||
-          (state == USB_RETURN_WAITING && usb_return != USB_RETURN_WAITING)) {
-        cancelUsbReturn();
-      } else if (state == USB_RETURN_CONNECTING && usb_return == USB_RETURN_WAITING) {
-        usb_return = state;
-        diag_checkpoint(DIAG_USB_CONNECTING);
-      }
+    if (state < 0) {
+      cancelUsbReturn(-state);
       return;
     }
-    if (usb_return != USB_RETURN_NATIVE) {
-      if (last.layoutState == 3) return;
-      usb_return = USB_RETURN_NATIVE;
-      usb_native_at = now;
-      diag_checkpoint(DIAG_USB_NATIVE);
+    if (state == USB_RETURN_WAITING && usb_return != USB_RETURN_WAITING) {
+      cancelUsbReturn(USB_DISCONNECTED);
+      return;
     }
-    if (last.layoutState == 4 || now - usb_native_at < USB_RETURN_SETTLE_MS ||
-        carplay_stopping() || carplay_requested() || carplay_link != CARPLAY_LINK_PHONE) return;
-    usb_return = USB_RETURN_SENT;
+    if (usb_return == USB_RETURN_NATIVE && state != USB_RETURN_NATIVE) {
+      cancelUsbReturn(USB_NATIVE_LOST);
+      return;
+    }
+    if (last.layoutState == 4 || tile) return;
+    if (state != usb_return) {
+      setUsbReturn(state);
+      usb_native_at = now;
+    }
+    if (state != USB_RETURN_NATIVE && state != USB_RETURN_PAGE) return;
+    u32 settle = state == USB_RETURN_NATIVE ? USB_RETURN_SETTLE_MS : USB_PAGE_SETTLE_MS;
+    if (now - usb_native_at < settle || carplay_stopping() ||
+        carplay_requested() || carplay_link != CARPLAY_LINK_PHONE) return;
+    usb_stream_required = state == USB_RETURN_NATIVE;
     usb_sent_at = now;
+    setUsbReturn(USB_RETURN_SENT);
     armWatch();
-    diag_checkpoint(DIAG_USB_REQUEST);
     sysui->requestFullScreenView();
   }
 
@@ -530,20 +562,22 @@ private:
     bool was_full = fullView();
     last = l;
     if (fullView()) diag_checkpoint(DIAG_FULL_VIEW);
-    if (l.layoutState < 2 || l.layoutState > 4) {
-      usb_return = USB_RETURN_NONE;
+    bool supported = l.layoutState >= 2 && l.layoutState <= 4;
+    if (was_full && !fullView()) {
+      diag_handoff(USB_DEPARTURE, prev, l.layoutState, USB_ALLOWED);
+      int state = !supported ? -USB_BAD_LAYOUT : !carplay_requested() ? -USB_NO_REQUEST :
+                  carplay_usb_return_state(l.layoutState == 2);
+      diag_handoff(USB_DECISION, l.layoutState, state > 0 ? state : USB_RETURN_NONE, state < 0 ? -state : USB_ALLOWED);
+      if (state > 0) {
+        usb_left_at = usb_native_at = GetTickCount();
+        setUsbReturn(state);
+        armWatch();
+      }
+    } else if (!supported) {
+      cancelUsbReturn(USB_BAD_LAYOUT);
     } else if (prev == 2 && l.layoutState == 3) {
       if (usbRequestSent()) rearm_on_open = false;
-      else usb_return = USB_RETURN_NONE;
-    } else if (was_full && !fullView() && carplay_requested()) {
-      usb_return = carplay_usb_return_state(l.layoutState == 2);
-      usb_left_at = usb_native_at = GetTickCount();
-      if (usb_return) {
-        armWatch();
-        diag_checkpoint(usb_return == USB_RETURN_WAITING ? DIAG_USB_WAIT :
-                        usb_return == USB_RETURN_EARLY_LIVE ? DIAG_USB_EARLY_LIVE :
-                        usb_return == USB_RETURN_NATIVE ? DIAG_USB_NATIVE : DIAG_USB_CONNECTING);
-      }
+      else cancelUsbReturn(USB_REOPENED);
     }
     carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
     if (l.layoutState == 2) {
@@ -576,9 +610,14 @@ private:
       auto_full_tries = 0;
       if (usbRequestSent()) {
         rearm_on_open = false;
-        auto_launch = fullView() && usbGrantValid();
-        if (auto_launch) diag_checkpoint(DIAG_USB_GRANT);
-        else if (fullView()) cancelUsbReturn(usbRequestExpired());
+        auto_launch = false;
+        if (fullView()) {
+          unsigned reason = usbGrantBlock();
+          auto_launch = !reason;
+          diag_handoff(USB_GRANT, usb_return, auto_launch, reason);
+          if (auto_launch) diag_checkpoint(DIAG_USB_GRANT);
+          else cancelUsbReturn(reason);
+        }
       } else if ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired)) {
         rearm_on_open = false;
         if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) auto_launch = true;
@@ -606,7 +645,7 @@ private:
     syncPicture();
   }
 
-  void syncLayout()
+  void syncLayout(bool had_will = false)
   {
     if (!sysui || changing) return;
     SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
@@ -617,6 +656,7 @@ private:
     }
     if (l.x != last.x || l.y != last.y || l.width != last.width || l.height != last.height ||
         l.secondaryY != last.secondaryY || l.layoutState != last.layoutState) {
+      if (!had_will && usb_return == USB_RETURN_SENT) validateUsbRequest();
       applyGeometry(l);
     }
     syncWindow();
@@ -657,7 +697,7 @@ private:
     if (covered != carplay_busy) {
       covered = carplay_busy;
       if (covered) {
-        cancelUsbReturn();
+        cancelUsbReturn(USB_BUSY);
         carplay_set_layout_pending(1);
       }
       setProp(P_COVERED, "covered", covered);
@@ -716,6 +756,7 @@ private:
   int auto_full_tries;
   u32 auto_full_at, auto_full_last_at, tile_ready_at;
   int usb_return;
+  bool usb_stream_required;
   u32 usb_left_at, usb_native_at, usb_sent_at;
   SystemUI_LayoutInfo last;
   int cached[P_COUNT];
