@@ -295,15 +295,11 @@ int dipo_attach(void)
     if (candidate) dipo_close();
     return rival || pid ? CARPLAY_LINK_RIVAL : CARPLAY_LINK_NONE;
   }
-  if (candidate && pid != dipo_pid) dipo_close();
-  if (dipo_is_alive()) {
-    if (pid == dipo_pid) return CARPLAY_LINK_READY;
-    dipo_close();
-    if (ring_is_open() || dipo_ipc_used()) {
-      dipo_release_owner();
-      return CARPLAY_LINK_CLOSED;
-    }
+  if (dipo_pid && pid != dipo_pid) {
+    dipo_forget();
+    ring_forget();
   }
+  if (dipo_is_alive()) return CARPLAY_LINK_READY;
   dipo_pid = pid;
   HANDLE h = candidate;
   candidate = 0;
@@ -320,9 +316,14 @@ int dipo_attach(void)
   return CARPLAY_LINK_READY;
 }
 
-int dipo_ipc_used(void)
+int dipo_ended(void)
 {
-  return ipc_q != 0;
+  return !WaitForSingleObject(dipo_proc, 0);
+}
+
+int dipo_full_phone(void)
+{
+  return dipo_st.input && dipo_st.input == full_input;
 }
 
 int dipo_ipc_news(u32 now)
@@ -391,13 +392,11 @@ static void finish_start(int reconciled)
   pending_start.screen = 0;
 }
 
-int dipo_reset_after_loss(int active)
+void dipo_forget(void)
 {
-  int uncertain = active && (dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
-  dipo_end_loan();
   loan_word = NO_LOAN;
   __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
-  finish_start(0);
+  pending_start.screen = unanswered_start = 0;
   ipc_last_arg = ipc_news_at = 0;
   dipo_clear_connect();
   dipo_taken = dipo_release_pending = dipo_own_status = dipo_resized = 0;
@@ -408,7 +407,6 @@ int dipo_reset_after_loss(int active)
   carplay_busy = 0;
   dipo_owned_input = input_rect.addr = thread_rect.addr = 0;
   dipo_close();
-  return uncertain;
 }
 
 static int connect_ipc(void)
@@ -770,7 +768,7 @@ int dipo_poll(int refused, int recheck)
   if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
   if (next.session < dipo_st.session) full_input = 0;
   if (next.session > 1 && dipo_st.session <= 1 && dipo_resized) full_input = next.input;
-  next.selected = next.status == SAID_CARPLAY;
+  next.selected = next.status == SAID_CARPLAY || (dipo_st.selected && next.status == dipo_st.status);
   if (!recheck) track_loan(&next, refused);
   dipo_st = next;
   update_pending_echo();
@@ -885,42 +883,30 @@ static int write_rect_have(saved_rect *r, u32 addr, const u32 *cur, const u32 *r
   return dipo_write(addr, rect, sizeof v) && dipo_read(addr, v, sizeof v) && !memcmp(v, rect, sizeof v);
 }
 
-static int restore_rect(saved_rect *r, u32 addr, u32 thread)
+static int restore_rect(saved_rect *r, u32 thread)
 {
-  u32 v[4];
+  u32 v[4], input, current;
   if (!r->addr) return 1;
-  if (r->addr != addr || !dipo_read(addr, v, sizeof v)) return 0;
-  if (!memcmp(v, r->saved, sizeof v)) return 1;
-  if (memcmp(v, r->written, sizeof v)) return 0;
-  u32 current;
-  if (thread && (!dipo_read(dipo_owned_input + 8, &current, 4) || current != thread)) return 0;
-  return dipo_read(DIPO_INPUT, &current, 4) && current == dipo_owned_input &&
-         dipo_write(addr, r->saved, sizeof v) && dipo_read(addr, v, sizeof v) && !memcmp(v, r->saved, sizeof v);
+  if (!dipo_read(r->addr, v, sizeof v)) return 0;
+  if (memcmp(v, r->written, sizeof v)) return 1;
+  return dipo_read(DIPO_INPUT, &input, 4) && input == dipo_owned_input &&
+         (!thread || (dipo_read(input + 8, &current, 4) && current == thread)) &&
+         dipo_write(r->addr, r->saved, sizeof v) && dipo_read(r->addr, v, sizeof v) && !memcmp(v, r->saved, sizeof v);
 }
 
 int dipo_restore_touch_rects(void)
 {
+  u32 input, thread;
   if (!input_rect.addr && !thread_rect.addr) return 1;
-  u32 input, thread, session, again;
-  int ok = 0;
-  if (dipo_read(DIPO_INPUT, &input, 4)) {
-    if (!input) {
-      ok = dipo_read(DIPO_SESSION, &session, 4) && session <= 1 &&
-           dipo_read(DIPO_INPUT, &again, 4) && !again;
-    } else if (input == dipo_owned_input) {
-      ok = restore_rect(&input_rect, input + 0xC, 0);
-      if (thread_rect.addr) {
-        int got = dipo_read(input + 8, &thread, 4) ||
-                  (dipo_read(DIPO_INPUT, &again, 4) && again == input && dipo_read(input + 8, &thread, 4));
-        if (!got || !dipo_read(DIPO_INPUT, &again, 4) || again != input ||
-            (thread && thread_rect.addr != thread + 0xF0)) ok = 0;
-        else if (!thread) ok &= dipo_read(DIPO_SESSION, &session, 4) && session <= 1;
-        else ok &= restore_rect(&thread_rect, thread + 0xF0, thread);
-      }
-    }
+  if (!dipo_read(DIPO_INPUT, &input, 4)) return 0;
+  if (input == dipo_owned_input) {
+    int ok = restore_rect(&input_rect, 0);
+    if (!dipo_read(input + 8, &thread, 4)) return 0;
+    if (thread_rect.addr == thread + 0xF0) ok &= restore_rect(&thread_rect, thread);
+    if (!ok) return 0;
   }
   dipo_owned_input = input_rect.addr = thread_rect.addr = 0;
-  return ok;
+  return 1;
 }
 
 int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
@@ -1315,4 +1301,13 @@ int dipo_release_display(enum dipo_release_mode mode)
   }
   finish_start(released && !timed_out);
   return released && (mode == DIPO_RETRY || (!timed_out && !unanswered_start));
+}
+
+int dipo_free_display(void)
+{
+  if (!can_stop()) return 1;
+  if (!dipo_status_available(dipo_st.status)) return 0;
+  dipo_taken = dipo_release_pending = 1;
+  dipo_prev_status = dipo_st.status;
+  return dipo_release_display(DIPO_RETRY);
 }

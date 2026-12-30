@@ -173,7 +173,13 @@ int ring_open(void)
   return 1;
 }
 
-int ring_is_open(void) { return ring_mem != 0; }
+void ring_forget(void)
+{
+  if (!ring_mem || !dipo_wait_mutex(ring_mutex, 1000)) return;
+  ring_mem->put = ring_mem->got = ring_mem->used = ring_mem->stop = 0;
+  ReleaseMutex(ring_mutex);
+}
+
 void ring_set_all_policy(void) { player_policy = PLAYER_ALL; }
 int ring_needs_sps(void) { return need_sps; }
 int ring_was_lost(void) { return ring_lost; }

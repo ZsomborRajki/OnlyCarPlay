@@ -202,40 +202,20 @@ tell(stopping=0, live=3, pictureHeight=0)
 check("paused hides box and touch", not part("box").isVisible() and not part("touch").property("enabled"))
 
 tell(live=0, requested=0, pictureHeight=0)
-for status in range(-5, 0):
+for status in (-7, -4, -3, -2, -1):
     tell(live=status)
     look("error%d" % status)
-    check("retry available after error %d" % status, label() == "Try again" and part("action").isEnabled())
+    check("error %d is said, with what the app does about it" % status,
+          says().endswith(" Trying again...") and label() == "Try now" and part("action").isEnabled())
     tap("action")
-    did("retry sends start", (2, 1))
+    did("a tap does not wait for the next try", (2, 1))
 
-tell(live=-7)
-check("missing touch support is visible and allows a retry",
-      "touch input is unavailable" in says() and label() == "Try again" and part("action").isEnabled())
-tap("action")
-did("touch error retry sends start", (2, 1))
-
-tell(live=-6, car=-1, canRestart=0)
-look("restore-failed-full")
-check("non-restartable restore failed advises switching apps and disables action",
-      "Switch to another app" in says() and "Unplug" not in says() and not part("action").isEnabled())
-place(3)
-look("restore-failed-tile")
-check("non-restartable restore failed fits cleanly in compact tile",
-      "Switch to another app" in says() and not part("action").isEnabled())
-tell(canRestart=1)
-look("restore-restart-tile")
-check("restartable restore failed shows Restart button on tile",
-      "Tap Restart" in says() and label() == "Restart" and part("action").isEnabled())
-tap("action")
-did("tapping Restart on tile sends reset command", (6, 1))
-place(4)
-look("restore-restart-full")
-check("restartable restore failed shows Restart button in full view",
-      "Tap Restart" in says() and label() == "Restart" and part("action").isEnabled())
-tap("action")
-did("tapping Restart in full view sends reset command", (6, 1))
-tell(canRestart=0)
+tell(live=-6, car=-1)
+for state, name in ((4, "full"), (3, "tile")):
+    place(state)
+    look("restore-failed-" + name)
+    check("a failed restore asks for nothing (%s)" % name,
+          says() == "Getting CarPlay back..." and not part("action").isEnabled())
 
 tell(live=0, car=-3)
 place(4)

@@ -20,7 +20,6 @@ Item {
     property int live: 0
     property int pictureHeight: 0
     property int launching: 0
-    property int canRestart: 0
 
     signal fullScreenAsked()
     signal command(int what, int value)
@@ -31,28 +30,25 @@ Item {
     property bool waiting: full && requested === 1
 
     function activate() {
-        if (live === -6 && canRestart) command(6, 1)
-        else if (waiting) command(2, 0)
+        if (waiting) command(2, 0)
         else if (compact) fullScreenAsked()
         else if (full) command(2, 1)
     }
 
     property string message: {
         if (stopping) return "Returning control to Sensus..."
-        if (live === -6) return canRestart ? "Could not confirm Sensus recovery. Tap Restart to try again."
-                                           : "Could not confirm Sensus recovery. Switch to another app, then reopen iPlayView."
+        if (live === -6) return "Getting CarPlay back..."
         if (!compact && !full) return "This display layout is unsupported."
-        if (car === -3) return "Another CarPlay app is already running. Close it and try again."
+        if (car === -3) return "Another CarPlay app is running. iPlayView goes on when it is closed."
         if (car === -2) return "This version of Sensus CarPlay is unsupported."
-        if (car === -1) return "Sensus CarPlay is unavailable."
+        if (car === -1) return "Sensus CarPlay is unavailable. Trying again..."
         if (!car) return "Connecting to Sensus CarPlay..."
         if (launching && compact) return "Opening full screen..."
-        if (live === -7) return "CarPlay touch input is unavailable."
-        if (live === -5) return "The last start was interrupted. Try again when parked."
-        if (live === -4) return "The video decoder is unavailable."
-        if (live === -3) return "No picture received. Check the USB cable."
-        if (live === -2) return "Sensus CarPlay did not respond."
-        if (live === -1) return "The CarPlay video stream is unavailable."
+        if (full && live < 0) return (live === -7 ? "CarPlay touch input is unavailable."
+                                      : live === -4 ? "The video decoder is unavailable."
+                                      : live === -3 ? "No picture received."
+                                      : live === -2 ? "Sensus CarPlay did not respond."
+                                      : "The CarPlay video stream is unavailable.") + " Trying again..."
         if (waiting && reconnecting) return "Connecting to CarPlay..."
         if (waiting && car === 1) return "Connect your iPhone by USB to start CarPlay."
         if (waiting) return "Opening CarPlay..."
@@ -125,10 +121,8 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: view.compact ? 20 : 36
                 radius: 16
-                enabled: !view.stopping && (
-                    (view.live === -6 && view.canRestart !== 0 && (view.compact || view.full)) ||
-                    (view.car > 0 && view.live !== -6 && ((view.compact && !view.requested && !view.launching) || view.full))
-                )
+                enabled: !view.stopping && view.car > 0 && view.live !== -6 &&
+                         ((view.compact && !view.requested && !view.launching) || view.full)
                 color: !enabled ? "#263239"
                        : view.waiting ? (press.pressed ? "#3e4e58" : "#27353e")
                        : press.pressed ? "#cfdce2" : "#edf3f6"
@@ -137,12 +131,11 @@ Item {
                     objectName: "label"
                     anchors.centerIn: parent
                     text: (view.stopping || (view.compact && view.requested)) ? "Stopping..."
-                          : (view.live === -6 && view.canRestart !== 0) ? "Restart"
                           : view.waiting ? "Cancel"
                           : view.launching && view.compact ? "Opening..."
                           : view.car === 0 ? "Checking..."
                           : !action.enabled ? "Unavailable"
-                          : view.live < 0 ? "Try again"
+                          : view.live < 0 ? "Try now"
                           : view.full ? "Open CarPlay" : "Open full screen"
                     font.pixelSize: view.compact ? 28 : 32
                     font.bold: true
