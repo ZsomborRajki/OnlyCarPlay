@@ -2,10 +2,6 @@
 #include "h264.h"
 #include "into.h"
 #include "navigation.h"
-#include "../third_party/carplay-core/core/inside.h"
-
-#define OFFSET(what) ((u32)__builtin_offsetof(inside, what))
-#define AT(what) (there + OFFSET(what))
 
 enum {
   HELD_MS = 20000,
@@ -18,18 +14,6 @@ enum {
   CONFIG_BYTES = INSIDE_SETTINGS + 64
 };
 
-static const inside MAP = {
-  .width = MAP_W, .height = MAP_H, .wide_mm = 115, .high_mm = 69, .fps = MAP_RATE,
-  .safe = { 96, 16, 448, 352 },
-  .key_url = "initialURL", .key_features = "enabledFeatures", .alt = "altScreen", .areas = "viewAreas",
-  .key_first = "initialViewArea", .key_safe = "safeArea", .key_x = "originXPixels", .key_y = "originYPixels",
-  .show = "showUI", .extended = "extendedFeatures", .id = "b8000000-5056-4d41-8000-0000000000b8",
-  .url = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned"
-};
-
-typedef struct { u32 infos, sessions, setups, asked, came, ended, bad, port, error, sealed; } counters;
-typedef char counters_check[OFFSET(sealed) - OFFSET(infos) + 4 == sizeof(counters) ? 1 : -1];
-
 static const u32 NONE[2];
 
 volatile u32 map_stream;
@@ -37,7 +21,7 @@ static volatile int display;
 static volatile int key_missing;
 
 static u32 there;
-static counters was;
+static inside_counters was;
 static int off, armed, told, phone_was;
 static u32 stale, stale_put;
 static u32 told_at, told_came, held;
@@ -90,16 +74,10 @@ static void publish(u32 stream)
   began_at = GetTickCount();
   if (asks) {
     mark(KEY, 0);
-    if (there) dipo_write(AT(key_wanted), NONE, 4);
+    if (there) dipo_write_u32(INSIDE(there, key_wanted), 0);
   }
   asks = asks_all = asked_enough = 0;
   cluster_wake();
-}
-
-static int tell(u32 on)
-{
-  if (on && (!dipo_write(AT(url), MAP.url, sizeof MAP.url) || !dipo_write(AT(fps), &MAP.fps, 4))) return 0;
-  return dipo_write(AT(on), &on, 4);
 }
 
 static void give_up(int for_good)
@@ -107,42 +85,34 @@ static void give_up(int for_good)
   off = for_good ? 1 : -1;
   if (trying) mark(TRY, 0);
   trying = 0;
-  if (there) tell(0);
+  if (there) dipo_write_u32(INSIDE(there, on), 0);
   publish(0);
 }
 
-static void failed(int points)
+static void failed(int for_good)
 {
-  failures += points;
-  if (failures < MOST_FAILURES) return;
-  mark(OFF, APP_VERSION);
-  give_up(1);
+  if ((failures += 2) < MOST_FAILURES) return;
+  if (for_good) mark(OFF, APP_VERSION);
+  give_up(for_good);
 }
 
-static int describe(void)
+static int make_room(void)
 {
-  u32 at = into_room(INSIDE_ROOM + INSIDE_RING), ring = at + INSIDE_ROOM;
-  return at &&
-         dipo_write(AT(width), &MAP.width, OFFSET(room) - OFFSET(width)) &&
-         dipo_write(AT(key_url), MAP.key_url, OFFSET(on) - OFFSET(key_url)) &&
-         dipo_write(AT(ring), &ring, 4) && dipo_write(AT(room), &at, 4);
+  u32 at = into_room(INSIDE_ROOM + INSIDE_RING);
+  return at && dipo_write_u32(INSIDE(there, ring), at + INSIDE_ROOM) && dipo_write_u32(INSIDE(there, room), at);
 }
 
 static int prepare(u32 now)
 {
   u32 room;
-  int is = into_ready(now);
-  if (is < 0 || (is && !into_has_map)) {
-    give_up(0);
-    return 0;
-  }
+  if (!into_ready(now)) return 0;
   there = into_at;
-  if (!is || !dipo_read(AT(room), &room, 4) || !dipo_read(AT(infos), &was, sizeof was) ||
-      !dipo_read(AT(put), &stale_put, 4)) {
+  if (!dipo_read(INSIDE(there, room), &room, 4) || !dipo_read(INSIDE(there, is), &was, sizeof was) ||
+      !dipo_read(INSIDE(there, put), &stale_put, 4)) {
     there = 0;
     return 0;
   }
-  if (!room && !describe()) {
+  if (!room && !make_room()) {
     give_up(0);
     there = 0;
     return 0;
@@ -153,7 +123,6 @@ static int prepare(u32 now)
 
 static void ask_for_key(u32 now)
 {
-  static const u32 yes = 1;
   int ended = centre_was && !dipo_st.stream && carplay_requested() && !carplay_busy;
   centre_was = dipo_st.stream != 0;
   centre_steady &= centre_was && !carplay_busy;
@@ -178,17 +147,17 @@ static void ask_for_key(u32 now)
   asked_at = now;
   asks++;
   asks_all++;
-  dipo_write(AT(key_wanted), &yes, 4);
+  dipo_write_u32(INSIDE(there, key_wanted), 1);
 }
 
 void map_poll(u32 now)
 {
   static u32 looked, silenced;
-  counters is;
-  int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 1;
+  inside_counters is;
+  int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 2;
   if (!phone) publish(0);
-  if (!there && (off || display <= 0) && into_at && into_has_map && silenced != into_at &&
-      dipo_write(into_at + OFFSET(on), NONE, 4)) silenced = into_at;
+  if (!there && (off || display <= 0) && into_at && silenced != into_at &&
+      dipo_write_u32(INSIDE(into_at, on), 0)) silenced = into_at;
   if (off || !display || (carplay_link <= 0 && !there)) return;
   u32 pause = (told_at && !phone) || dipo_st.session == 2 ? 100 : map_stream ? 250 : phone ? 1000 : 500;
   if (phone == phone_was && now - looked < pause && (armed || !carplay_requested())) return;
@@ -196,7 +165,7 @@ void map_poll(u32 now)
   if (display < 0) {
     if (trying) mark(TRY, 0);
     trying = 0;
-    if (there && idle && tell(0)) off = 1;
+    if (there && idle && dipo_write_u32(INSIDE(there, on), 0)) off = 1;
     return;
   }
   if (!there) {
@@ -204,19 +173,19 @@ void map_poll(u32 now)
     armed |= carplay_requested();
     if (!armed || !prepare(now)) return;
   }
-  if (carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 2 && !told) told = tell(1);
-  if (!dipo_read(AT(infos), &is, sizeof is)) return;
+  if (idle && !told) told = dipo_write_u32(INSIDE(there, on), 1);
+  if (!dipo_read(INSIDE(there, is), &is, sizeof is)) return;
   if (is.came != was.came) stale = 0;
   if (phone_was && !phone && is.came != is.ended) stale = is.came;
   if (stale) {
     u32 put;
-    if (!dipo_read(AT(put), &put, 4)) return;
+    if (!dipo_read(INSIDE(there, put), &put, 4)) return;
     if (!phone) stale_put = put;
     else if (put != stale_put) stale = 0;
   }
 
   if (is.infos != was.infos && (!told_at || (int)(now - told_at) > 5000)) {
-    if (told_at && !held) failed(2);
+    if (told_at && !held) failed(0);
     told_at = now | 1;
     told_came = was.came;
     if (!off) mark(TRY, crashes ? "2" : "1");
@@ -227,7 +196,7 @@ void map_poll(u32 now)
   } else {
     if (told_at && (held || (int)(now - told_at) > HELD_MS)) {
       told_at = 0;
-      if (is.came == told_came) failed(2);
+      if (is.came == told_came) failed(0);
       else if (++drops >= MOST_FAILURES) give_up(0);
     }
     held = 0;
@@ -250,14 +219,13 @@ void map_gone(void)
   publish(0);
   there = told = armed = phone_was = 0;
   if (off < 0) off = 0;
-  if (told_at) failed(2);
-  else if (unseen && (failures += 2) >= MOST_FAILURES) give_up(0);
+  if (told_at || unseen) failed(told_at != 0);
   told_at = held = stale = 0;
 }
 
 void map_end(void)
 {
-  if (there) dipo_write(AT(on), NONE, sizeof NONE);
+  if (there) dipo_write(INSIDE(there, on), NONE, sizeof NONE);
   if (trying) mark(TRY, 0);
   trying = 0;
   told = told_at = 0;
@@ -318,7 +286,7 @@ int map_open(void)
   u32 range[2], kept = 0;
   source = there;
   if (!packet && !(packet = ihu_alloc(CONFIG_BYTES + INSIDE_ROOM + SOFT_PADDING))) return 0;
-  if (!source || !dipo_read(source + OFFSET(ring), &ring, 4) || !dipo_read(source + OFFSET(put), range, 8)) return 0;
+  if (!source || !dipo_read(INSIDE(source, ring), &ring, 4) || !dipo_read(INSIDE(source, put), range, 8)) return 0;
   config_bytes = 0;
   key_missing = 0;
   need_key = 1;
@@ -328,8 +296,8 @@ int map_open(void)
   due_took = ~0u;
   if (put - at <= INSIDE_RING) return 1;
   at = put;
-  if (!dipo_read(source + OFFSET(settings_bytes), &kept, 4) || kept > INSIDE_SETTINGS ||
-      !dipo_read(source + OFFSET(settings), packet, kept)) return 0;
+  if (!dipo_read(INSIDE(source, settings_bytes), &kept, 4) || kept > INSIDE_SETTINGS ||
+      !dipo_read(INSIDE(source, settings), packet, kept)) return 0;
   settings(packet, kept);
   key_missing = 1;
   return 1;
@@ -385,14 +353,14 @@ int map_next(soft_picture *frame)
   u8 *data = packet + CONFIG_BYTES;
   u32 head[2], bytes;
   if (at == put) {
-    if (!dipo_read(source + OFFSET(put), &put, 4) || at == put) return MAP_EMPTY;
+    if (!dipo_read(INSIDE(source, put), &put, 4) || at == put) return MAP_EMPTY;
     due = put;
     due_since = GetTickCount();
     due_took = ~0u;
   }
   int whole = from_ring(at, (u8 *)head, 8) && head[0] <= INSIDE_ROOM &&
               (bytes = (head[0] + 3) & ~3u) + 8 <= put - at && from_ring(at + 8, data, bytes);
-  if (!dipo_read(source + OFFSET(put), &put, 4)) return MAP_EMPTY;
+  if (!dipo_read(INSIDE(source, put), &put, 4)) return MAP_EMPTY;
   if (!whole || put - at > INSIDE_RING) {
     at = put;
     return lost();
