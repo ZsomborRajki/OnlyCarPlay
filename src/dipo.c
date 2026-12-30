@@ -7,6 +7,7 @@ enum {
   DIPO_UI_OFFSET = 0x730E8,
   DIPO_SCREENS_OFFSET = 0xA24FC,
   OWNER_STREAM_STOP_MS = 500,
+  CAMERA_ANSWER_MS = 1500,
   FRAME_RATE = 60,
   IPC_ROOM = 0x10400,
   IPC_FREE = 0,
@@ -54,6 +55,8 @@ static u32 dipo_pid;
 static u32 dipo_screens_addr;
 static u32 pending_echo_at, handoff_screen, handoff_at;
 static u32 claimed_screen;
+static dipo_state camera_hold;
+static u32 camera_held_at;
 static struct {
   u32 screen, input, session;
   int restored, confirmed;
@@ -445,6 +448,7 @@ int dipo_reset_after_loss(int active)
   dipo_pending_echo = 0;
   handoff_screen = 0;
   claimed_screen = 0;
+  camera_hold.screen = 0;
   carplay_busy = 0;
   dipo_owned_input = input_rect.addr = thread_rect.addr = 0;
   dipo_close();
@@ -728,6 +732,7 @@ int dipo_poll(int refused, int recheck)
   if (!read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
   if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
   dipo_st = next;
+  if (camera_hold.screen && dipo_st.owner != OWNER_PHONE) camera_hold.screen = 0;
   update_pending_echo();
   if (handoff_screen != dipo_st.screen || (dipo_st.owner != OWNER_LENT && dipo_st.owner != OWNER_CALL) ||
       (dipo_st.status <= SAID_OTHER && !dipo_status_available(dipo_st.status))) handoff_screen = 0;
@@ -1081,23 +1086,41 @@ int dipo_usb_ready(int streaming)
          dipo_read(DIPO_STREAM, &stream, 1) && !!stream == streaming;
 }
 
-int dipo_prevent_takeover(int (*allow)(void), int after_release)
+static int camera_menu_ready(void)
+{
+  u32 thread = dipo_u32(dipo_st.input + 8);
+  return dipo_st.status == SAID_CARPLAY && !dipo_pending_echo && !dipo_taken &&
+         dipo_release_pending && !pending_start.screen && stop_identity() &&
+         dipo_owned_input == dipo_st.input && thread && (!thread_rect.addr || thread_rect.addr == thread + 0xF0) &&
+         dipo_u32(dipo_st.input + 0x38) == 1 && dipo_u32(dipo_st.screen + 0x58) == SAID_CARPLAY &&
+         (!ipc_q || ipc_q->state == IPC_FREE) && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
+}
+
+int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode)
 {
   dipo_state current;
   u32 owner;
   u8 stream, ask;
   if (!allow() || !dipo_st.client || !dipo_st.screen || !dipo_st.input || dipo_st.stream ||
       (dipo_st.session != 3 && dipo_st.session != 4) || dipo_own_status || unanswered_start ||
-      (after_release && (!dipo_taken || !dipo_release_pending || pending_start.screen || !stop_identity())) ||
+      (mode == DIPO_USB_GAP && (!dipo_taken || !dipo_release_pending || pending_start.screen || !stop_identity())) ||
       !read_identity(&current, &dipo_st) || current.stream) return 0;
-  if (!usb_menu_ready()) return DIPO_COVERED;
+  if (!(mode == DIPO_CAMERA_RETURN ? camera_menu_ready() : usb_menu_ready())) return DIPO_COVERED;
   if (!dipo_read(dipo_bld->ask, &ask, 1) || ask || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
       dipo_u32(DIPO_INPUT) != dipo_st.input || !dipo_read(DIPO_STREAM, &stream, 1) || stream ||
+      (mode == DIPO_CAMERA_RETURN && (!read_identity(&current, &dipo_st) || current.stream || !camera_menu_ready())) ||
       !dipo_read(dipo_st.screen + 0x1C, &owner, 4) || owner != OWNER_CAR ||
       dipo_u32(DIPO_STATUS) != dipo_st.status || !allow() ||
       !dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) return 0;
-  if (after_release) dipo_taken = dipo_release_pending = 0;
+  if (mode == DIPO_USB_GAP) dipo_taken = dipo_release_pending = 0;
   dipo_st.owner = OWNER_PHONE;
+  if (mode == DIPO_CAMERA_RETURN) {
+    camera_hold = dipo_st;
+    camera_held_at = GetTickCount();
+    dipo_prev_status = SAID_CARPLAY;
+    if (!read_identity(&current, &dipo_st) || !camera_menu_ready() ||
+        dipo_u32(dipo_st.screen + 0x1C) != OWNER_PHONE || !allow()) return 0;
+  }
   return 1;
 }
 
@@ -1248,11 +1271,27 @@ static int await_phone_start(int *had_view, int *timed_out, u32 wait_ms)
 
 static int release_display(int had_view, int had_own, int *issue)
 {
-  if (!dipo_st.screen || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
-      !dipo_read(DIPO_STATUS, &dipo_st.status, 4) ||
-      !dipo_read(dipo_st.screen + 0x1C, &dipo_st.owner, 4)) return 0;
-  diag_handoff(DISPLAY_RELEASE, dipo_prev_status, dipo_st.status, dipo_st.owner);
   int own_start = pending_start.screen && pending_start.restored && had_view && dipo_prev_status == SAID_CARPLAY;
+  for (;;) {
+    if (!dipo_st.screen || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
+        !dipo_read(DIPO_STATUS, &dipo_st.status, 4) ||
+        !dipo_read(dipo_st.screen + 0x1C, &dipo_st.owner, 4)) return 0;
+    if (!camera_hold.screen || dipo_st.owner != OWNER_PHONE) break;
+    dipo_state current;
+    if (!read_identity(&current, &camera_hold)) return 0;
+    int returning = !carplay_factory_layout() && dipo_st.status == SAID_CARPLAY &&
+                    dipo_u32(dipo_st.screen + 0x58) == SAID_CARPLAY;
+    if (current.stream) {
+      if (returning) had_view = own_start = 1;
+      break;
+    }
+    if (!returning || GetTickCount() - camera_held_at >= CAMERA_ANSWER_MS) {
+      int native = 0;
+      return dipo_yield_phone(&camera_hold, &native) && dipo_display_released();
+    }
+    Sleep(10);
+  }
+  diag_handoff(DISPLAY_RELEASE, dipo_prev_status, dipo_st.status, dipo_st.owner);
   if (dipo_st.status == SAID_CARPLAY && !own_start) {
     return (!dipo_pending_echo && !had_own) || dipo_display_released();
   }
@@ -1363,5 +1402,6 @@ int dipo_release_display(enum dipo_release_mode mode)
     }
   }
   finish_start(released && !timed_out);
+  camera_hold.screen = 0;
   return released && (mode == DIPO_RETRY || (!timed_out && !unanswered_start));
 }

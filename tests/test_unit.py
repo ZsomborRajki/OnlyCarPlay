@@ -81,6 +81,10 @@ STORIES = [
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
+    "camera_dismiss_usb", "camera_dismiss_adapter", "camera_dismiss_slow", "camera_dismiss_stock",
+    "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout", "camera_hold_silent",
+    "camera_hold_call", "camera_hold_camera", "camera_hold_other", "camera_hold_rival",
+    "camera_hold_session", "camera_hold_race", "camera_hold_menu", "camera_hold_busy",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "unplugmidstop", "unplugmidgrant", "unplugcluster", "swapinputrect", "swapthreadrect",
@@ -3786,10 +3790,12 @@ def camerahidden():
         press(3, 1)
         emit("afterRendering()")
         advance(100)
-        check("no size, input, ownership or display changes before the grant",
-              Car.stream and Car.player != "failed" and len(Car.written) == writes
+        expected = [(Car.SCREEN + 0x1C, 4)] if height == 856 else []
+        check("only the full-height stream needs the phone owner before the grant",
+              Car.stream and Car.player != "failed" and Car.written[writes:] == expected
               and not Car.fingers and drawn["n"] == before and not props["pictureHeight"], (props, Car.written[writes:]))
-        check("Sensus selected its factory CarPlay page", Car.asked_menu, Car.asked_menu)
+        check("only a stock stream can select the factory page while waiting",
+              len(Car.asked_menu) == int(height == 480), Car.asked_menu)
         if STORY == "cameraslowgrant":
             advance(1800)
             layout = (10, 56, 748, 856, 10, 56, 4)
@@ -3799,7 +3805,8 @@ def camerahidden():
         place(3)
         advance(6000)
         check("Home during the return cannot start another attempt", len(requests) == 1
-              and not props["requested"] and props["live"] == 0 and Car.says == [3], (props, requests))
+              and not props["requested"] and props["live"] == 0 and Car.says == [3, 6]
+              and not Car.stream and not Car.get(Car.SCREEN + 0x1C), (props, requests, Car.says))
         return
     check("the interrupted session resumes on fresh frames without a tap",
           until(lambda: props["live"] == 2 and drawn["n"] > before, 2000)
@@ -3832,6 +3839,127 @@ cameratile = cameragrant = cameraquick = camerakey = cameraslowgrant = camerabou
 camerapollhidden = camerapolltile = camerapollsize = camerahidden
 camerapollmedia = camerapollother = camerahidden
 camerastill = camerahome = cameratwice = camerasmall = camerahidden
+
+
+def camera_dismiss_usb():
+    kind = STORY.removeprefix("camera_dismiss_")
+    owner = Car.SCREEN + 0x1C
+    stock = kind == "stock"
+    connected(first_size=not stock)
+    if kind == "adapter":
+        Car.first_burst = 4
+    live((10, 244, 748, 480) if stock else (10, 56, 748, 856))
+    if kind == "adapter":
+        advance(3400)
+        Car.car_takes(0)
+        advance(1534)
+        check("the wireless adapter starts real video after its splash", usb_spontaneous()
+              and until(lambda: props["pictureHeight"] == 856 and Decoder.made > 4, 1500), props)
+    advance(1250)
+    writes = len(Car.written)
+    Car.menu(0)
+    advance(2400)
+    before, played = drawn["n"], Car.played
+    check("the camera owns the display until dismissed", props["covered"] and not Cluster.active()
+          and Car.get(owner) == 2 and not requests and len(Car.written) == writes, props)
+    Car.grant_delay = {"usb": 100, "slow": 900}.get(kind, 300)
+    cleared = now + 50
+    soon_done.append((cleared, lambda: (Car.car_takes(0), Car.menu(3))))
+    place(3)
+    until(lambda: Car.asked_menu or requests, 1800)
+    if Car.asked_menu:
+        place(7)
+    elif requests:
+        check("no picture or touch while waiting for the grant", not props["pictureHeight"]
+              and drawn["n"] == before and not Car.fingers and not Cluster.active(), props)
+        place(4)
+    advance(1800)
+    if stock:
+        check("Sensus can play a 480-line phone on its factory page", layout[-1] == 7 and Car.played > played
+              and Car.player != "failed" and not requests and not props["requested"], props)
+        return
+    check("one delayed return keeps fresh 856-line video without selecting the factory page",
+          len(requests) == 1 and 500 <= requests[0] - cleared < 750 and layout[-1] == 4 and
+          not Car.asked_menu and Car.player != "failed" and Car.says == [3] and len(Car.asked_phone) == 2 and
+          Car.written[writes:] == [(owner, 4)] and drawn["n"] > before + 5 and
+          now_is("live", "pictureHeight") == (2, 856), (props, requests, Car.asked_menu, Car.written[writes:]))
+    edge(748, 856)
+    place(3)
+    advance(6200)
+    check("a subsequent Home stops the protected stream without reopening iPlayView",
+          len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
+          Car.says == [3, 6] and not Car.stream and not Car.get(owner) and picture_size() == Car.UNIT and
+          told() == Car.UNIT[:4] and not Cluster.active(), (props, Car.says))
+    if diag_enabled:
+        log = Path(real(HOME + r"data\handoff.txt")).read_text()
+        check("the trace shows the camera, protection and request in order",
+              re.findall(r"event=(6[567] .*?)\n", log) == [
+                  "65 from=1 to=0 reason=2", "65 from=2 to=3 reason=0", "66 from=4 to=856 reason=1",
+                  "65 from=3 to=3 reason=3", "67 from=3 to=4 reason=1"], log)
+
+
+camera_dismiss_adapter = camera_dismiss_slow = camera_dismiss_stock = camera_dismiss_usb
+
+
+def camera_hold_cancel():
+    kind = STORY.removeprefix("camera_hold_")
+    owner = Car.SCREEN + 0x1C
+    before = displaced()
+    writes = len(Car.written)
+    Car.car_takes(0)
+    if kind in ("rival", "session", "race", "menu", "busy"):
+        Car.mem[Car.ASK_NOT] = 1
+        Car.said(3)
+        if kind == "rival":
+            running.append("Lysview.exe")
+        elif kind == "session":
+            Car.put(Car.SESSION, 3)
+        elif kind == "busy":
+            Car.mem[Car.ASK] = 1
+        else:
+            def interrupt(a):
+                if a == Car.ASK:
+                    Car.on_read = None
+                    if kind == "race":
+                        Car.put(owner, 1)
+                    else:
+                        Car.said(1)
+            Car.on_read = interrupt
+        advance(1900)
+        check("an unverified return never changes the owner or asks for fullscreen",
+              not Car.on_read and not requests and not props["requested"] and Car.says == [3] and
+              not any(a in (Car.ASK, Car.STATUS, owner) for a, _ in Car.written[writes:]) and
+              Car.get(owner) == {"race": 1, "menu": 2}.get(kind, 0), (props, Car.written[writes:]))
+        return
+    Car.phone_sends = kind != "silent"
+    Car.menu(3)
+    advance(140)
+    check("only the phone marker changes after a verified clear", Car.get(owner) == 3 and not Car.stream
+          and not requests and Car.written[writes:] == [(owner, 4)], (props, Car.written[writes:]))
+    if kind in ("call", "camera", "other"):
+        advance(275)
+        Car.said({"call": 1, "camera": 0, "other": 6}[kind])
+    elif kind == "cancel":
+        press(2, 0)
+    elif kind == "quit":
+        host_quit()
+    advance(6400)
+    check("an interrupted or expired return cannot replay video or touches",
+          drawn["n"] == before and not Car.fingers and not Car.stream and not Car.asked_menu and
+          len(requests) == int(kind in ("timeout", "silent")) and not Cluster.active(), (props, Car.says, requests))
+    check("a verified stream stops once and other menus keep their owners",
+          Car.get(owner) == (2 if kind in ("call", "camera") else 0) and
+          Car.says == ([3, 6] if kind in ("timeout", "cancel", "quit") else [3]), (Car.says, Car.get(owner)))
+    if kind == "quit":
+        check("quit finishes after the outstanding phone answer", exit_state.get("rc") == 0, exit_state)
+    elif kind != "camera":
+        check("the request ends and stock geometry returns", now_is("live", "requested", "size") == (0, 0, 0)
+              and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
+
+
+camera_hold_quit = camera_hold_timeout = camera_hold_silent = camera_hold_cancel
+camera_hold_call = camera_hold_camera = camera_hold_other = camera_hold_rival = camera_hold_cancel
+camera_hold_session = camera_hold_race = camera_hold_menu = camera_hold_busy = camera_hold_cancel
 
 
 def cameralate():
@@ -5698,7 +5826,7 @@ def readcamerarace():
     if view == 0:
         check("camera clear requests exactly one full-screen grant",
               until(lambda: requests, 1800) and len(requests) == 1 and props["requested"]
-              and Car.says == [3] and len(Car.written) == before, props)
+              and Car.says == [3] and Car.written[before:] == [(owner, 4)] and not Car.asked_menu, props)
         place(4)
     check("fresh frames resume the covered session without a restart",
           until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and not Decoder.freed

@@ -616,6 +616,7 @@ private:
       if (!changing && carplay_camera_return_ready()) {
         asked_back = true;
         armWatch();
+        diag_handoff(DIAG_CAMERA_REQUEST, last.layoutState, 4, window_visible);
         sysui->requestFullScreenView();
       }
     }
