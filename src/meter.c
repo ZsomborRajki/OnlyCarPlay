@@ -60,7 +60,7 @@ static const char *const STATE_NAMES[] = { STATES(STATE_NAME) };
 #define PICTURE_WORDS(X) X(decoder_frames, 1) X(frame_ts, SLOTS)
 #define STATE_WORDS(X) \
   X(carplay_link, 1) X(carplay_live, 1) X(carplay_busy, 1) X(app_layout, 1) X(usb_phase, 1) X(camera_back, 1) X(wanted, 1) \
-  X(active, 1) X(decoder_failed, 1) X(direct_order, 1) X(direct_gpu_busy, 1) X(q_in, 1) X(q_out, 1) X(ring_behind, 1) \
+  X(active, 1) X(decoder_failed, 1) X(direct_order, 1) X(direct_gpu_busy, 1) X(q_in, 1) X(q_out, 1) \
   X(frames_in, 1) X(keys_in, 1) X(dev_state, 1) X(last_flip, 1) X(frame_count, 1) X(map_stream, 1) X(active_shell, 1)
 #define WORD(name, count) u32 name[count];
 static struct { PICTURE_WORDS(WORD) STATE_WORDS(WORD) } in;
@@ -76,7 +76,7 @@ typedef struct { u32 size, id, process, uses, used, base, bytes; HANDLE module; 
 typedef struct { const wchar_t *exe; HANDLE h; u32 pid; int state; } target;
 typedef struct { u32 n, sum, most, bin[BINS]; } spread;
 typedef struct {
-  u32 ms, looks, late, latest, arrived, keys, decoded, shown, skipped, redrawn, flips, source[SOURCES], swept, idle[CORES];
+  u32 ms, late, latest, arrived, keys, decoded, shown, skipped, redrawn, flips, source[SOURCES], swept, idle[CORES];
   spread came, decode, draw, whole, gap, flip, queue, held;
 } pace;
 typedef struct { u32 at; int value; u32 what; } event;
@@ -369,7 +369,6 @@ static int look_pictures(u32 now)
   pace *p = &paces[mode];
   u32 since_look = primed ? now - looked_at : 0, swaps;
   looked_at = now;
-  p->looks++;
   looks_all++;
   if (since_look >= LATE_MS) p->late++;
   if (since_look > p->latest) p->latest = since_look;

@@ -45,7 +45,7 @@ class Meter:
         uc.mem_write(self.base, bytes(image))
         self.names, self.by_name, self.handles, self.next_handle = [], {}, {}, 0x40
         self.threads, self.current, self.suspended, self.last_error = [], None, None, 0
-        self.calls, self.written, self.ended, self.quit, self.views, self.qt = 0, [], None, False, {}, 0
+        self.written, self.ended, self.quit, self.views, self.qt = [], None, False, {}, 0
         at = self.base + imports
         while self.u32(at + 12):
             names, slots, k = self.base + (self.u32(at) or self.u32(at + 16)), self.base + self.u32(at + 16), 0
@@ -98,7 +98,6 @@ class Meter:
 
     def on_call(self, _uc, at, _size, _):
         name = self.names[(at - STUBS) // 4]
-        self.calls += 1
         self.current.spent += CALL_MS
         if self.suspended:
             assert name in ("GetThreadContext", "ResumeThread"), f"{name} while a thread is stopped"

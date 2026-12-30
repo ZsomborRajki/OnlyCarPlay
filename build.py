@@ -142,7 +142,7 @@ def read_map(exe):
     return [(int(at, 16), name, section) for section, name, at, _ in found]
 
 
-def read_image(exe, at, size):
+def read_image(exe, at):
     data = Path(exe).read_bytes()
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     base = struct.unpack_from("<I", data, pe + 24 + 28)[0]
@@ -150,7 +150,7 @@ def read_image(exe, at, size):
     for i in range(struct.unpack_from("<H", data, pe + 6)[0]):
         name, bytes_, start, stored, offset = struct.unpack_from("<8s4I", data, table + 40 * i)
         if base + start <= at < base + start + bytes_:
-            return data[offset + at - base - start:][:size or min(bytes_, stored) & ~3]
+            return data[offset + at - base - start:][:min(bytes_, stored) & ~3]
     raise ValueError(hex(at))
 
 
@@ -176,7 +176,7 @@ def meter_header(tc, flags, exe, letters):
         if len(places.get(name, ())) != 1:
             sys.exit(f"The meter needs {name}, which {exe} has {len(places.get(name, ()))} times")
         lines.append(f"#define AT_{name} {places[name][0]:#x}u")
-    text = read_image(exe, 0x11000, 0)
+    text = read_image(exe, 0x11000)
     total = 0x811C9DC5
     for word, in struct.iter_unpack("<I", text):
         total = (total ^ word) * 0x01000193 & 0xFFFFFFFF
