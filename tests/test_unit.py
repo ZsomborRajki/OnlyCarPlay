@@ -19,6 +19,10 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
     "boot_wait", "full_rate",
+    "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
+    "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing", "resumed_reversing_again",
+    "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
+    "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
     "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
@@ -40,7 +44,7 @@ STORIES = [
     "usb_gap_factory", "usb_gap_lent", "usb_gap_rival", "usb_gap_gl", "usb_gap_stable",
     "usb_gap_input", "usb_gap_screen", "usb_gap_client", "usb_gap_settings", "usb_gap_told", "usb_gap_session",
     "usb_gap_owner_race", "usb_gap_menu_race", "usb_gap_no_key", "usb_gap_touch",
-    "allocations", "allocations8", "allocation_failures", "allocation_recovery",
+    "adapter_home", "adapter_camera", "adapter_camera_home", "adapter_return", "adapter_started", "adapter_icon", "adapter_leave_quit", "adapter_leave_rival", "adapter_leave_unplug", "adapter_leave_camera", "adapter_leave_ring", "adapter_late", "adapter_call", "allocations", "allocations8", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
     "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
@@ -114,8 +118,7 @@ STORIES = [
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
-    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
-    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_library", "map_restore_retry", "map_allocation",
+    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -129,7 +132,7 @@ STORIES = [
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
     "slowrelease", "restart_tile",
-    "lateuiimport", "fastersteady", "es2",
+    "lateuiimport", "fastersteady", "es2", "renderloop", "renderloop_absent",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
     "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
@@ -157,16 +160,15 @@ STORIES = [
 ]
 
 DIRECT_STORIES = [
-    "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
+    "direct", "direct_few_bufs", "direct_open_fail",
     "direct_small",
     "direct_no_sampler", "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context",
-    "direct_ambiguous", "direct_ambiguous_timeout", "direct_probe_stripe",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return", "direct_delayed_swap", "direct_no_fence",
-    "direct_probe_sync_failure", "direct_probe_wait_failure",
-    "direct_probe_destroy_sync_once", "direct_probe_destroy_sync_stuck",
+    "direct_first_sync_failure", "direct_wait_failure",
+    "direct_destroy_sync_once", "direct_destroy_sync_stuck",
     "direct_sync_failure", "direct_delayed_release",
-    "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
+    "direct_first_loss", "direct_draw_loss", "direct_partial", "direct_partial_no_reorder",
     "direct_draw_failure", "direct_draw_host_error", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
     "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_teardown_host_error",
     "direct_import_failure",
@@ -409,6 +411,7 @@ camera_on_read = [False]
 exiting, exit_state = 0, {}
 activations = []
 shows = []
+qt_env, render_loops = {}, []
 did_reports = []
 layout_events = []
 touch_import_available = STORY != "missingtouch"
@@ -417,7 +420,7 @@ layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|start-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
     re.I,
 )
 
@@ -425,37 +428,31 @@ MAY_WRITE = re.compile(
 class Graphics:
     failed_query = None
     sampler = 0
-    buffers = {0x88EB: 0, 0x88EC: 0}
-    pixel = {0x0D02: 0, 0x0D03: 0, 0x0D04: 0, 0x0D05: 4, 0x0CF2: 0, 0x0CF3: 0, 0x0CF4: 0, 0x0CF5: 4}
 
 
 class Direct:
     no_display = STORY == "direct_no_display"
     next_id, next_tex, next_img, next_sync = 5, 11, 0xE6000001, 0xE7000001
-    shader_order, prog_order, cur_prog = {}, {}, 0
+    cur_prog = 0
     uniforms = {}
     caps = set()
-    fbo, read_fbo, fbo_tex, fbo_prog = 0, 0, 0, 0
     images, textures, syncs = {}, {}, {}
     seen, direct_draws, memcpy_after_direct = [], 0, 0
     overwrite_errors = []
     pending_gpu = {}
     last_drawn_addr = None
     in_render = False
-    ambiguous = STORY in ("direct_ambiguous", "direct_ambiguous_timeout")
     return_delay, returning = 0, None
     gpu_delay = 80
     withhold_swaps = 0
     delay_render_until = 0
     callback_delay = .03
-    reads = 0
     imports = destroys = finishes = swap_seq = 0
     import_failure = False
     few_bufs = STORY == "direct_few_bufs"
-    sync_failure = STORY == "direct_probe_sync_failure"
-    wait_failure = STORY == "direct_probe_wait_failure"
-    destroy_sync_failures = (1 if STORY == "direct_probe_destroy_sync_once"
-                             else -1 if STORY == "direct_probe_destroy_sync_stuck" else 0)
+    sync_failure = STORY == "direct_first_sync_failure"
+    wait_failure = STORY == "direct_wait_failure"
+    destroy_sync_failures = {"direct_destroy_sync_once": 1, "direct_destroy_sync_stuck": -1}.get(STORY, 0)
     draw_failure = False
     gl_error = link_error = draw_errors = rejected_imports = context_losses = 0
 
@@ -522,50 +519,6 @@ class Direct:
         cls.next_img += 4
         cls.images[img] = (addr, w * 4, h)
         return img
-
-    @classmethod
-    def read_pixels(cls, w, h):
-        assert cls.fbo == cls.read_fbo == 99 and not any(Graphics.buffers.values())
-        assert list(Graphics.pixel.values()) == [0, 0, 0, 4] * 2
-        cls.reads += 1
-        addr, stride, total_h = cls.textures[cls.fbo_tex]
-        rows = total_h * 2 // 3
-        left, top, width, ch = cls.uniforms[cls.fbo_prog]
-        start_row = top + 1 - h
-        assert left == 0 and w == width and 0 <= start_row <= ch - h and ch <= rows
-        raw = bytes(uc.mem_read(addr, stride * total_h))
-        shader_ord = cls.prog_order[cls.fbo_prog]
-        gpu_ord = "rgba" if STORY in ("direct_rgba", "direct_ambiguous") else "bgra"
-        same_ord = shader_ord == gpu_ord
-
-        def byte(x, y):
-            if STORY == "direct_bad_pixels":
-                return 9
-            i = x & 3
-            if not same_ord:
-                i = (2, 1, 0, 3)[i]
-            return raw[y * stride + (x & ~3) + i]
-
-        clamp = lambda v: max(0, min(255, round(v)))
-        Y = [[byte(x, start_row + y) for x in range(w)] for y in range(h)]
-        c_lo = max(0, start_row // 2 - 1)
-        c_hi = min(ch // 2 - 1, (start_row + h - 1) // 2 + 1)
-        C = {cy: [byte(x, rows + cy) for x in range(w)] for cy in range(c_lo, c_hi + 1)}
-
-        def colour(x, y, comp):
-            px, py = x // 2, (start_row + y) // 2
-            qx = max(0, min(w // 2 - 1, px + (1 if x & 1 else -1)))
-            qy = max(0, min(ch // 2 - 1, py + (1 if y & 1 else -1)))
-            return (9 * C[py][2 * px + comp] + 3 * C[py][2 * qx + comp] +
-                    3 * C[qy][2 * px + comp] + C[qy][2 * qx + comp]) / 16 - 128
-
-        out = bytearray()
-        for y in reversed(range(h)):
-            for x in range(w):
-                l = (Y[y][x] - 16) * 1.1644
-                u, v = colour(x, y, 0), colour(x, y, 1)
-                out += bytes((clamp(l + 1.596 * v), clamp(l - 0.3918 * u - 0.813 * v), clamp(l + 2.0172 * u), 255))
-        return bytes(out)
 
 
 class Cluster:
@@ -657,7 +610,7 @@ if STORY.startswith("allocation") or STORY in ("backlog_boundary", "frame_delay"
     profile = AllocationProfile()
 
 gl_calls = [] if STORY.startswith("glwarmup") or STORY in (
-    "glhome", "glcamera", "glcontextwait", "glqueryloss", "es2", "glvertices", "direct_context", "direct_probe_loss"
+    "glhome", "glcamera", "glcontextwait", "glqueryloss", "es2", "glvertices", "direct_context", "direct_first_loss"
 ) else None
 
 
@@ -699,7 +652,7 @@ def on_call(_uc, at, _size, _):
         if Map.slowed is not None and Map.slowed is current:
             Map.slowed = None
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
-        r = int(now) & 0xFFFFFFFF
+        r = int(now) & (0xFFFFFFFE if STORY == "resumed_even_tick" else 0xFFFFFFFF)
     elif n == "LocalAlloc":
         r = 0 if profile and profile.reject_local(arg(1)) else alloc(arg(1))
     elif n == "LocalFree":
@@ -802,7 +755,7 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if STORY == "nomarker" and name.endswith("full-try"):
+                if STORY == "nomarker" and name.endswith("full-try") or STORY == "resumed_read_only" and name.endswith("start-try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
@@ -846,7 +799,7 @@ def on_call(_uc, at, _size, _):
             if base_a <= addr < base_a + blk_n:
                 protect, kind, r = 0x04, 0x20000, sz
                 if addr in Cluster.buffers.values():
-                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
+                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY in ("clustershortmap", "map_adapter_shortmap"))
                     if STORY == "clusterbadquery":
                         r = 0
                         break
@@ -860,6 +813,8 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "WriteFile":
         data = bytes(uc.mem_read(arg(1), arg(2)))
+        if STORY == "resumed_full_disk" and files[arg(0)].name.endswith("start-try"):
+            data = b""
         files[arg(0)].write(data)
         w32(arg(3), len(data))
         r = 1
@@ -930,7 +885,7 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
-        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll")
+        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll", "qt5core.dll")
         assert dll.lower() in allowed_dlls, dll
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"
                 or STORY == "direct_no_egl" and dll.lower() == "libegl.dll"):
@@ -939,7 +894,7 @@ def on_call(_uc, at, _size, _):
         symbol = wstr(arg(1))
         if symbol == "glBindSampler":
             r = 0
-        elif symbol == MISSING_RENDERER.get(STORY):
+        elif symbol == MISSING_RENDERER.get(STORY) or STORY == "renderloop_absent" and symbol.startswith("?qputenv@"):
             r = 0
         elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
@@ -1323,6 +1278,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?requestFullScreenView"):
         layout_events.append("request")
         requests.append(now)
+        marked.append(start_mark())
     elif n.startswith("?update@"):
         updates += 1
         work["redraws"] += 1
@@ -1338,7 +1294,13 @@ def on_call(_uc, at, _size, _):
         tiles.append(wstr(u32(arg(1))))
     elif n.startswith("??0QGuiApplication@") and Car.delay_qt:
         return pause("qt", NEVER)
+    elif n == "?qputenv@@YA_NPBDABVQByteArray@@@Z":
+        value = u32(arg(1))
+        qt_env[cstr(arg(0))] = bytes(uc.mem_read(value + i32(value + 12), u32(value + 4) + 1))
+        r = 1
     elif n.startswith("??0"):
+        if n.startswith("??0QQuickView@"):
+            render_loops.append(qt_env.get("QSG_RENDER_LOOP"))
         r = arg(0)
     elif n == "eglGetCurrentContext":
         assert Direct.in_render
@@ -1354,14 +1316,9 @@ def on_call(_uc, at, _size, _):
         Graphics.failed_query = None
     elif n == "glGetIntegerv":
         w32(arg(1), *{
-            **{k: (v,) for k, v in Graphics.pixel.items()},
             0x8919: (Graphics.sampler,),
-            0x8CAA: (Direct.read_fbo,),
-            0x88ED: (Graphics.buffers[0x88EB],),
-            0x88EF: (Graphics.buffers[0x88EC],),
             0x0BA2: drawn.get("last", (0, 0, 768, 1024)),
             0x8B8D: (Direct.cur_prog,),
-            0x8CA6: (Direct.fbo,),
             0x84E0: (frame_trace.unit,),
             0x8069: (frame_trace.bindings.get(frame_trace.unit, 0),),
         }[arg(0)])
@@ -1374,25 +1331,13 @@ def on_call(_uc, at, _size, _):
     elif n == "glBindSampler":
         assert arg(0) == 0
         Graphics.sampler = arg(1)
-    elif n == "glPixelStorei":
-        Graphics.pixel[arg(0)] = arg(1)
-    elif n == "glBindBuffer":
-        assert arg(0) in Graphics.buffers
-        Graphics.buffers[arg(0)] = arg(1)
     elif n == "glCreateShader" or n == "glCreateProgram":
         r = Direct.next_id
         Direct.next_id += 1
     elif n == "glShaderSource":
         src = cstr(u32(arg(2)))
         assert src.startswith("#version 300 es\n")
-        assert "gl_VertexID" in src or "texelFetch" in src and "ivec2(gl_FragCoord.xy)" in src
-        if "#define BYTES rgba" in src:
-            Direct.shader_order[arg(0)] = "rgba"
-        elif "#define BYTES bgra" in src:
-            Direct.shader_order[arg(0)] = "bgra"
-    elif n == "glAttachShader":
-        if arg(1) in Direct.shader_order:
-            Direct.prog_order[arg(0)] = Direct.shader_order[arg(1)]
+        assert "gl_VertexID" in src or src.count("texelFetch(") == src.count(".bgra;") == 2 and "ivec2(gl_FragCoord.xy)" in src
     elif n == "glUseProgram":
         Direct.cur_prog = arg(0)
     elif n == "glGetUniformLocation":
@@ -1411,28 +1356,10 @@ def on_call(_uc, at, _size, _):
             info = Direct.textures.pop(u32(arg(1) + 4 * i), None)
             if info:
                 assert Direct.in_render and not Direct.is_gpu_pending(info[0])
-    elif n == "glGenFramebuffers":
-        w32(arg(1), 99)
-    elif n == "glBindFramebuffer":
-        assert arg(0) in (0x8CA8, 0x8CA9, 0x8D40)
-        if arg(0) != 0x8CA8:
-            Direct.fbo = arg(1)
-        if arg(0) != 0x8CA9:
-            Direct.read_fbo = arg(1)
-    elif n == "glFramebufferTexture2D":
-        assert Direct.fbo == 99
-    elif n == "glCheckFramebufferStatus":
-        r = 0x8CD5
     elif n == "glFinish":
         assert Direct.in_render
         Direct.finishes += 1
         Direct.pending_gpu.clear()
-    elif n == "glReadPixels":
-        uc.mem_write(arg(6), Direct.read_pixels(arg(2), arg(3)))
-        if STORY == "direct_import_loss" and Direct.fbo_tex in Direct.textures:
-            Direct.gl_error = 0x0507
-        elif Direct.fbo_tex in Direct.textures:
-            Direct.pending_gpu.pop(Direct.textures[Direct.fbo_tex][0], None)
     elif n == "eglGetCurrentDisplay":
         assert Direct.in_render
         r = 0 if Direct.no_display else 0xE610
@@ -1447,7 +1374,7 @@ def on_call(_uc, at, _size, _):
         r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
-        if Direct.destroy_sync_failures and Direct.reads:
+        if Direct.destroy_sync_failures:
             if Direct.destroy_sync_failures > 0:
                 Direct.destroy_sync_failures -= 1
             r = 0
@@ -1477,9 +1404,9 @@ def on_call(_uc, at, _size, _):
         Direct.textures[drawn["bind"]] = Direct.images[arg(1)]
     elif n == "glLinkProgram":
         assert Direct.in_render
-        if Direct.link_error and gl_calls.count(n) == 2:
+        if Direct.link_error:
             Direct.gl_error, Direct.link_error = Direct.link_error, 0
-        if STORY == "direct_probe_loss" and Car.phone() and not Direct.context_losses:
+        if STORY == "direct_first_loss" and Car.phone() and not Direct.context_losses:
             Direct.context_losses += 1
             Direct.gl_error = 0x0507
     elif n == "glGetError":
@@ -1491,22 +1418,13 @@ def on_call(_uc, at, _size, _):
     elif n == "glBindTexture":
         frame_trace.bind(arg(0), arg(1))
         drawn["bind"] = arg(1)
-    elif n == "glTexImage2D":
-        assert not Graphics.buffers[0x88EC] and drawn["bind"]
-        assert not any(list(Graphics.pixel.values())[4:7])
-        assert arg(6) == 0x1908 and not arg(8), "Unexpected frame upload"
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
         assert (arg(0), arg(1), arg(2)) == (4, 0, 3)
         texture = frame_trace.sampled()
         assert not Direct.caps and texture == drawn["bind"] and not Graphics.sampler
-        assert Direct.cur_prog in Direct.prog_order
-        if Direct.fbo == 99:
-            Direct.fbo_tex = texture
-            Direct.fbo_prog = Direct.cur_prog
-            Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = (now + 80, None)
-        elif Direct.draw_failure and texture in Direct.textures:
+        if Direct.draw_failure and texture in Direct.textures:
             Direct.pending_gpu[Direct.textures[texture][0]] = (now + 80, None)
             Direct.gl_error = 0x0505
             Direct.draw_errors += 1
@@ -1514,9 +1432,6 @@ def on_call(_uc, at, _size, _):
             drawn["at"] = drawn["last"]
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
-            assert not Direct.ambiguous
-            if STORY in ("direct_rgba", "direct_ambiguous"):
-                assert Direct.prog_order[Direct.cur_prog] == "rgba"
             addr, pitch, total = Direct.textures[texture]
             x, y, width, height = drawn["at"]
             assert Direct.uniforms[Direct.cur_prog] == (x, y + height - 1, width, height)
@@ -1525,6 +1440,8 @@ def on_call(_uc, at, _size, _):
             Direct.last_drawn_addr = addr
             Direct.direct_draws += 1
             Direct.seen.append(addr)
+            if STORY == "direct_draw_loss":
+                Direct.gl_error, Direct.pending_gpu[addr] = 0x0507, (NEVER, None)
             if track_frames:
                 seq = struct.unpack_from("<I", uc.mem_read(addr, 8), 4)[0]
                 if trace_timing:
@@ -1532,7 +1449,7 @@ def on_call(_uc, at, _size, _):
                 elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
     if profile:
-        profile.record(n, r, arg, u32, drawn)
+        profile.record(n, r, arg, u32)
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -1582,6 +1499,7 @@ class Car:
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
     grant_delay = 300
+    load_delay, turn = 0, None
     first_burst = 0
     picture_delay = 200
     interface, event_set, player, played = 0, False, "none", 0
@@ -1651,10 +1569,10 @@ class Car:
         else:
             soon_done.append((now + 300, lambda: (c.put(c.SESSION, 4), c.put(c.INPUT + 0x40, 0))))
 
-    def unplug():
+    def unplug(session=1):
         if Map.on:
             Library.unplug()
-        Car.put(Car.SESSION, 1)
+        Car.put(Car.SESSION, session)
         Car.put(Car.SCREEN + 0x1C, 0)
         Car.stop()
 
@@ -1755,6 +1673,13 @@ class Car:
         if c.get(c.SCREEN + 0x1C) in ((0, 1, 2) if STORY == "callreturn" else (0, 1)):
             c.asked_menu.append(True)
             c.put(c.SCREEN + 0x1C, 3)
+        if c.load_delay:
+            soon_done.append((now + c.load_delay, lambda turn=c.turn: c.turn is turn and c.phone() and c.phone_streams()))
+        else:
+            c.phone_streams()
+
+    def phone_streams():
+        c = Car
         if not c.phone_sends or c.stream:
             return
         c.stream, c.mem[c.STREAM], c.player = True, 1, "waits"
@@ -2469,25 +2394,6 @@ def decode(d_):
         if out_va in Direct.seen[-2:]:
             Direct.overwrite_errors.append(out_va)
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
-        if STORY == "direct_probe_stripe":
-            pixels = p[14] * p[15]
-            uc.mem_write(out_va, b"\x10" * pixels + b"\x80" * (pixels // 2))
-            frame_id = d_.made + 1
-            row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
-            for r_i in range(407, 413):
-                uc.mem_write(out_va + r_i * p[14], row_y)
-        else:
-            frame_id = d_.made + 1
-            row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
-            row_uv = bytes(64 + ((x * 29 + frame_id * 11) % 128) for x in range(p[14]))
-            if Direct.ambiguous:
-                row_y = bytes((16, 235)) * (p[14] // 2)
-                row_uv = bytes((128,)) * p[14]
-            band = 160 if p[13] >= 176 else 0
-            for r_i in range(16):
-                uc.mem_write(out_va + (band + r_i) * p[14], row_y)
-            for r_i in range(max(0, band // 2 - 1), min(p[15] // 2, (band + 16) // 2 + 1)):
-                uc.mem_write(out_va + (p[15] + r_i) * p[14], row_uv)
         if track_frames:
             seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
             uc.mem_write(out_va + 4, struct.pack("<I", seq))
@@ -2541,8 +2447,6 @@ def deliver(signal, *values):
         w32(SCRATCH + 64, *values)
     Direct.in_render = signal == "afterRendering()"
     if signal == "sceneGraphInvalidated()":
-        if profile:
-            profile.invalidate()
         Direct.textures.clear()
         Direct.pending_gpu.clear()
     call(u32(meta + 12), receiver, 0, ids[slot], SCRATCH)
@@ -2608,6 +2512,7 @@ def until(what, ms=20000):
 
 
 LAYOUTS = {
+    0: (0, 0, 0, 0, 0, 0, 0),
     2: (0, 0, 0, 0, 0, 0, 2),
     3: (8, 320, 748, 576, 8, 499, 3),
     4: (10, 56, 748, 856, 10, 56, 4),
@@ -2624,7 +2529,9 @@ def place(state):
 
 
 requests = []
+marked = []
 fails = []
+start_mark = lambda: os.path.exists(real(HOME + "data\\start-try"))
 
 
 def check(what, ok, detail=""):
@@ -2633,14 +2540,14 @@ def check(what, ok, detail=""):
         fails.append(what)
 
 
-def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, again=False):
+def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, again=False, by_unit=False):
     global gui, layout
     os.makedirs(real("\\HDD7\\Qt"), exist_ok=True)
     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"):
         put(HOME + "data\\out\\" + old, b"old")
     layout = LAYOUTS[initial_state]
     cmd = alloc(256)
-    wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
+    wput(cmd, '0x00000004 0x000000E5 "" "" %d:3:1:0:0x0a:2' % by_unit)
     if not again:
         Car.begin()
         if Library.there:
@@ -2679,7 +2586,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
     advance(wait_ms)
 
 
-def relaunch(killed=False):
+def relaunch(killed=False, **how):
     global exiting
     if killed:
         stacks.append(gui.place)
@@ -2694,11 +2601,11 @@ def relaunch(killed=False):
     exiting = 0
     for h in [h for h, f in files.items() if f != "thread"]:
         del files[h]
-    for state in (exit_state, locks, owned_mutexes, timers, links, props, drawn, tiles, requests, shows):
+    for state in (exit_state, locks, owned_mutexes, timers, links, props, drawn, tiles, requests, marked, shows):
         state.clear()
     uc.mem_write(base, image)
     uc.ctl_flush_tb()
-    start(again=True)
+    start(again=True, **how)
 
 
 press = lambda what, value: emit("command(int,int)", what, value)
@@ -2827,6 +2734,216 @@ def boot_wait():
     Car.connect()
     check("phone arrival starts video without a tap",
           until(lambda: props["live"] == 2 and "at" in drawn, 5000) and len(requests) == 1, props)
+
+
+def resumed(phone=True, wait_ms=1000, **how):
+    how = dict(initial_state=2, by_unit=True, wait_ms=wait_ms) | how
+    start(before=Car.connect if phone else lambda: None, **how)
+
+
+def asks_once(within, what="the bar asks once for full screen, with the mark on the disk"):
+    came = until(lambda: requests, within)
+    advance(8000)
+    check(what, came and len(requests) == 1 and marked == [True], (requests, marked, props))
+
+
+def plays_in_full():
+    place(4)
+    check("CarPlay opens in full screen without a tap", until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+
+
+def stays_out(what, ms=20000):
+    advance(ms)
+    check(what, not requests and not props["requested"] and not Car.says and not Car.written, (requests, props))
+
+
+def resumed_there():
+    resumed()
+    check("the unit gets time to show its home screen first", not requests and not start_mark(), requests)
+    check("full screen is asked for with the mark on the disk", until(lambda: requests, 3000) and marked == [True], marked)
+    plays_in_full()
+    advance(5000)
+    check("with one request", len(requests) == 1, requests)
+
+
+def resumed_later():
+    resumed(phone=False)
+    stays_out("without an iPhone the bar stays as it is", 300000)
+    check("and nothing is marked", not start_mark())
+    Car.connect()
+    check("an iPhone that comes later opens full screen", until(lambda: requests, 2000) and marked == [True], marked)
+    plays_in_full()
+    advance(5000)
+    check("with one request", len(requests) == 1, requests)
+
+
+def resumed_unanswered():
+    resumed()
+    asks_once(3000)
+    advance(100000)
+    check("the mark stays while a crash would still be a bad start", start_mark())
+    advance(20000)
+    check("and goes when it has run well", not start_mark() and len(requests) == 1, requests)
+    Car.unplug()
+    advance(3000)
+    Car.connect()
+    advance(5000)
+    check("another iPhone connection does not ask again", len(requests) == 1, requests)
+    place(3)
+    check("a tap on the bar opens it as before", until(lambda: len(requests) == 2, 1500), requests)
+    plays_in_full()
+
+
+def resumed_unplaced():
+    resumed(initial_state=0, wait_ms=2000)
+    check("nothing is asked before the app has a place", not requests and not start_mark(), requests)
+    place(2)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_tile():
+    resumed(initial_state=3)
+    check("an open tile asks as before, with the mark on the disk", len(requests) == 1 and marked == [True], marked)
+    plays_in_full()
+
+
+def resumed_camera():
+    word = {"resumed_camera": 0, "resumed_call": 1, "resumed_message": 5}[STORY]
+    start(before=lambda: (Car.connect(), Car.put(Car.STATUS, word)), initial_state=2, by_unit=True)
+    stays_out("nothing is asked while the car has the screen")
+    check("and nothing is marked", props["covered"] and not start_mark(), props)
+    Car.said(6)
+    over = now
+    asks_once(3000)
+    check("only when the car is done with the screen", requests[0] - over >= 500, (requests, over))
+    plays_in_full()
+
+
+resumed_call = resumed_message = resumed_camera
+
+
+def resumed_reversing():
+    resumed(phone=False)
+    for word, ms in ((0, 6000), (6, 400), (0, 5000), (6, 300), (0, 4000)):
+        Car.menu(word)
+        advance(ms)
+        if word:
+            check("a short stop between two gears is not the end", not requests, requests)
+        elif not Car.phone():
+            Car.connect()
+    place(7)
+    advance(500)
+    check("the camera moves the app without ending the wait", not requests and props["covered"], (requests, props))
+    place(2)
+    Car.menu(6)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_reversing_again():
+    resumed(phone=False)
+    Car.menu(0)
+    advance(3000)
+    Car.connect()
+    for ms in (450, 500, 550, 600):
+        advance(3000)
+        Car.menu(6)
+        advance(ms)
+        Car.menu(0)
+        advance(1000)
+        check("the camera keeps the screen when it comes back after %d ms" % ms, not requests and not start_mark(), requests)
+    Car.menu(6)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_by_hand():
+    start(before=Car.connect, initial_state=2)
+    stays_out("opened by hand, the bar asks for nothing")
+    place(3)
+    check("and its tile opens as before, without a mark", until(lambda: requests, 1500) and marked == [False], marked)
+    plays_in_full()
+
+
+def resumed_home():
+    resumed()
+    until(lambda: requests, 3000)
+    plays_in_full()
+    place(3)
+    advance(5000)
+    place(2)
+    advance(20000)
+    check("after Home the bar does not ask again", len(requests) == 1 and not props["requested"], (requests, props))
+
+
+def resumed_touched():
+    resumed(phone=False)
+    place({"resumed_touched": 3, "resumed_other_app": 7}[STORY])
+    advance(300)
+    place(2)
+    requests.clear()
+    Car.connect()
+    stays_out("once the driver has done something the bar is quiet")
+    check("and nothing is marked", not start_mark())
+
+
+resumed_other_app = resumed_touched
+
+
+def resumed_guard():
+    resumed()
+    until(lambda: requests, 3000)
+    if STORY == "resumed_guard_late":
+        advance(100000)
+    else:
+        plays_in_full()
+    for _ in range(2):
+        relaunch(killed=True, initial_state=2, by_unit=True)
+        advance(20000)
+        check("the start after a bad one asks for nothing", not requests and not start_mark(), (requests, props))
+        place(3)
+        check("and opens by hand as before", until(lambda: requests, 1500) and marked == [False], marked)
+        place(2)
+        relaunch(killed=True, initial_state=2, by_unit=True)
+        check("the one after that tries again", until(lambda: requests, 3000) and marked == [True], marked)
+
+
+resumed_guard_late = resumed_guard
+
+
+def resumed_guard_tile():
+    put(HOME + "data\\start-try", b"1")
+    resumed(initial_state=3, wait_ms=20000)
+    check("an open tile is quiet after a bad start, too", not requests and not start_mark(), requests)
+    emit("fullScreenAsked()")
+    check("its button works", len(requests) == 1 and marked == [False], marked)
+    plays_in_full()
+
+
+def resumed_even_tick():
+    resumed()
+    asks_once(3000)
+    check("the mark stays after the request", start_mark())
+
+
+def resumed_clean_exit():
+    resumed()
+    until(lambda: requests, 3000)
+    plays_in_full()
+    relaunch(initial_state=2, by_unit=True)
+    check("a proper end is not a bad start", not start_mark() and until(lambda: requests, 3000) and marked == [True], marked)
+
+
+def resumed_read_only():
+    resumed()
+    stays_out("without a mark on the disk nothing is asked", 130000)
+    place(3)
+    check("and the tile opens as before", until(lambda: requests, 1500), requests)
+    plays_in_full()
+
+
+resumed_full_disk = resumed_read_only
 
 
 def usb_preconnected_wired():
@@ -3340,6 +3457,222 @@ usb_gap_timeout = usb_gap_shutdown = usb_gap_camera = usb_gap_call = usb_gap_pop
 usb_gap_factory = usb_gap_lent = usb_gap_rival = usb_gap_gl = usb_gap_stable = usb_gap
 usb_gap_input = usb_gap_screen = usb_gap_client = usb_gap_settings = usb_gap_told = usb_gap_session = usb_gap
 usb_gap_owner_race = usb_gap_menu_race = usb_gap_no_key = usb_gap_touch = usb_gap
+
+
+def takes_itself(after, told=100):
+    takes, owner = Car.car_takes, Car.SCREEN + 0x1C
+
+    def car_takes(to):
+        takes(to)
+        Car.turn = turn = object()
+
+        def says_car():
+            if Car.turn is turn and not Car.stream and Car.get(owner) == 3:
+                Car.put(owner, 0)
+
+        def takes_back():
+            if Car.turn is turn and Car.get(owner) in (0, 3):
+                Car.event(Car.phone_takes)
+
+        if not to:
+            if Car.told_delay:
+                soon_done.append((now + Car.told_delay, says_car))
+            if Car.back_delay:
+                soon_done.append((now + Car.back_delay, takes_back))
+
+    Car.back_delay, Car.told_delay, Car.car_takes = after, told, car_takes
+
+
+def adapter_connects():
+    Car.connect()
+    soon_done.append((now + 230, lambda: Car.put(Car.SESSION, 3)))
+    soon_done.append((now + 310, lambda: Car.event(Car.phone_takes)))
+
+
+def adapter_live():
+    takes_itself(520)
+    connected()
+    soon_done.append((now + 420, lambda: Car.event(Car.phone_takes)))
+    live()
+
+
+def adapter_home():
+    adapter_live()
+    for back, told, grant in ((520, 100, 300), (250, 30, 15), (900, 400, 300), (None, 100, 300)):
+        advance(3000)
+        Car.back_delay, Car.told_delay, Car.grant_delay = back, told, grant
+        what = "back %s ms, told %s ms, granted %s ms" % (back, told, grant)
+        place(3)
+        advance(6000)
+        check("Home stays, and the car's CarPlay page is not opened: " + what, not_black() and not requests and
+              now_is("requested", "live", "pictureHeight") == (0, 0, 0), (Car.asked_menu, Car.player, props))
+        before = drawn["n"]
+        emit("fullScreenAsked()")
+        place(4)
+        requests.clear()
+        check("and CarPlay can be opened again: " + what,
+              until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 4500) and not_black() and props["pictureHeight"] == 856,
+              (Car.asked_menu, Car.player, props))
+        if fails:
+            return
+
+
+def adapter_camera():
+    adapter_live()
+    for first in (0, 1, 4):
+        for word in (3, 6):
+            for back, told, grant in ((520, 100, 300), (250, 30, 15), (480, 300, 3000), (900, 100, 900), (None, 100, 300)):
+                advance(700)
+                before = camera_on(first)
+                Car.back_delay, Car.told_delay, Car.grant_delay = back, told, grant
+                Car.menu(word)
+                check("CarPlay comes back in full view after %s, %s: back %s ms, told %s ms, granted %s ms" % (first, word, back, told, grant),
+                      until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 3500) and not_black() and not requests,
+                      (props, Car.asked_menu, Car.player, requests))
+                if fails:
+                    return
+
+
+def adapter_camera_home():
+    adapter_live()
+    for after in (30, -40, 150, 900):
+        for back, told, grant in ((520, 100, 300), (250, 30, 15), (900, 400, 300), (None, 100, 300)):
+            advance(700)
+            before = camera_on()
+            Car.back_delay, Car.told_delay, Car.grant_delay = back, told, grant
+            home_with(3 if after > 100 else 6, after)
+            check("Home dismisses the camera and CarPlay comes back: %s ms from Home, back %s ms, told %s ms, granted %s ms" % (after, back, told, grant),
+                  back_in_full(before, 3500), (props, requests, Car.asked_menu, Car.player))
+            if fails:
+                return
+
+
+def adapter_return():
+    takes_itself(520)
+    if STORY == "adapter_return":
+        connected()
+    else:
+        start(before=lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+        requests.clear()
+        place(4)
+        advance(5000)
+    for time in range(3):
+        before = drawn.get("n", 0)
+        adapter_connects()
+        check("the adapter's own start fills the screen, time %d" % time,
+              until(lambda: props["live"] == 2 and drawn.get("n", 0) > before + 5, 5000) and not_black() and not requests,
+              (props, Car.asked_menu, Car.player, requests))
+        advance(3000)
+        Car.unplug(2)
+        advance(4000)
+        check("without its iPhone the app waits at the full height", props["requested"] and not props["pictureHeight"] and
+              told() == Car.OURS[:4], props)
+        if time == 1:
+            advance(9000)
+            calls = work["calls"]
+            advance(2000)
+            check("and looks less often after a while", work["calls"] - calls < 1000, work["calls"] - calls)
+        if fails:
+            return
+
+
+adapter_started = adapter_return
+
+
+def adapter_leave():
+    adapter_live()
+    owner, kind = Car.SCREEN + 0x1C, STORY.removeprefix("adapter_leave_")
+    advance(3000)
+    if kind == "ring":
+        place(3)
+        advance(3000)
+        played = Car.played
+        running.append("Lysview.exe")
+        advance(3000)
+        check("another app gets the pictures", props["car"] == -3 and Car.stream and (Car.played > played or Car.player == "failed"), (props, Car.player, Car.played))
+        return
+    Car.back_delay, Car.told_delay = None, None
+    place(3)
+    advance(300)
+    check("the screen is noted as the phone's for a moment", Car.get(owner) == 3 and not Car.stream)
+    if kind == "quit":
+        host_quit()
+    elif kind == "rival":
+        running.append("Lysview.exe")
+    elif kind == "unplug":
+        Car.unplug(2)
+    elif kind == "camera":
+        Car.menu(0)
+    advance(2600)
+    check("the car has its screen back", Car.get(owner) == (2 if kind == "camera" else 0) and not Car.stream and
+          picture_size() == Car.UNIT, (Car.get(owner), props))
+    if kind == "quit":
+        check("the app ends", exit_state.get("rc") == 0, exit_state)
+
+
+adapter_leave_quit = adapter_leave_rival = adapter_leave_unplug = adapter_leave_camera = adapter_leave_ring = adapter_leave
+
+
+def adapter_icon():
+    adapter_live()
+    for after, load in ((30, 0), (300, 0), (700, 0), (1300, 0), (2000, 900)):
+        advance(3000)
+        Car.back_delay, Car.told_delay, Car.grant_delay, Car.load_delay = None, 100, 300, load
+        place(3)
+        advance(after)
+        asked = len(Car.asked_phone)
+        place(7)
+        Car.menu(3)
+        check("the car's own CarPlay page still asks the phone %d ms after Home" % after,
+              until(lambda: len(Car.asked_phone) > asked, 600) and until(lambda: Car.stream, 600 + load), (Car.asked_phone, props))
+        check("only once, and it keeps the screen", len(Car.asked_phone) == asked + 1 and Car.get(Car.SCREEN + 0x1C) == 3,
+              (Car.asked_phone, Car.get(Car.SCREEN + 0x1C)))
+        advance(1500)
+        Car.menu(6)
+        place(3)
+        advance(1500)
+        emit("fullScreenAsked()")
+        place(4)
+        requests.clear()
+        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 4500), props)
+        if fails:
+            return
+
+
+def adapter_late():
+    adapter_live()
+    for back in (1500, 800):
+        advance(3000)
+        Car.back_delay, Car.load_delay = back, 400
+        place(3)
+        advance(4000)
+        check("the app leaves the screen to a phone that took it after %d ms" % back, Car.stream and
+              (back < 1000 or Car.get(Car.SCREEN + 0x1C) == 3), Car.get(Car.SCREEN + 0x1C))
+        emit("fullScreenAsked()")
+        place(4)
+        requests.clear()
+        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6500), props)
+        if fails:
+            return
+
+
+def adapter_call():
+    adapter_live()
+    advance(3000)
+    Car.back_delay, Car.told_delay = None, None
+    place(3)
+    slowest = 0
+    for time in range(20):
+        advance(1500 + 7 * time)
+        Car.menu(1)
+        advance(700 + 3 * time)
+        Car.menu(6)
+        since = now
+        check("the screen is noted as the phone's after a call", until(lambda: Car.get(Car.SCREEN + 0x1C) == 3, 900))
+        slowest = max(slowest, now - since)
+        if fails:
+            return
+    check("at the first look", slowest <= 310, slowest)
 
 
 def full_rate():
@@ -6949,6 +7282,7 @@ def map_source():
           (screen["widthPixels"], screen["heightPixels"], screen["widthPhysical"], screen["heightPhysical"], screen["maxFPS"],
            screen["features"], screen["initialURL"]) ==
           (640, 384, 115, 69, 15, 0, "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned"), screen)
+    check("and that it is of the type of the map's stream, by which an adapter tells it from the middle one", screen.get("type") == 111, screen)
     area, = screen["viewAreas"]
     check("what can be seen between the gauges is the safe area",
           (area["widthPixels"], area["heightPixels"], screen["initialViewArea"]) == (640, 384, 0) and
@@ -7195,7 +7529,7 @@ def map_tries():
         Library.unplug()
         advance(6000)
     check("an iPhone that never stays with a second screen is not told of it any more",
-          attempt == 5 and Map.mark("off") and Map.mark("try") is None, (attempt, Map.mark("off")))
+          attempt == 5 and Map.mark("off") is Map.mark("try") is None, (attempt, Map.mark("off")))
     Library.unplug()
     advance(1500)
     Car.connect()
@@ -7209,7 +7543,7 @@ def map_tries():
     Car.unplug()
     advance(1500)
     Car.connect()
-    check("the next start remembers it", not Map.offered() and Library.maps == 1)
+    check("the next start offers it again", Map.offered() and Library.maps == 1)
     advance(1500)
     put(HOME + "data\\map.off", b"0.0.1")
     relaunch()
@@ -7423,6 +7757,71 @@ def map_early():
     advance(1000)
     Car.connect()
     check("connected again, it has", Map.offered() and map_shown(6000))
+
+
+def map_adapter():
+    early = STORY == "map_adapter_early"
+    start(before=Car.connect if early else lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+    place(4)
+    if early:
+        advance(3000)
+        Car.unplug(2)
+        advance(1000)
+    check("the next connection is prepared with the full height",
+          until(lambda: (told() if early else picture_size()[:4]) == Car.OURS[:4], 3000))
+    for time in ("first", "second"):
+        Library.told = {}
+        Car.connect()
+        check("the %s connection is told of the driver display along with the full height" % time,
+              Car.size == (748, 856) and Map.offered(), Car.size)
+        check("the %s route is on it" % time, map_shown(9000), props)
+        advance(3000)
+        Car.unplug(2)
+        advance(1500)
+
+
+map_adapter_early = map_adapter
+
+
+def map_adapter_short():
+    start(before=lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+    place(4)
+    advance(1500)
+    Library.offers = False
+    for attempt in range(1, 9):
+        Library.told = {}
+        Car.connect()
+        advance(5000)
+        check("connection %d shows CarPlay" % attempt, props["live"] == 2 and Car.stream, props)
+        if not Map.offered():
+            break
+        Car.unplug(2)
+        advance(4000)
+    check("an adapter without a map that loses its iPhone early three times is not told any more, for this start only",
+          attempt == 4 and Map.mark("off") is Map.mark("try") is None, (attempt, Map.mark("off")))
+    Car.unplug()
+    advance(1500)
+    Library.offers = True
+    relaunch()
+    place(4)
+    advance(1500)
+    Car.connect()
+    check("the next start has the map by cable", Map.offered() and map_shown(6000))
+
+
+def map_adapter_shortmap():
+    start(before=lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+    place(4)
+    advance(1500)
+    Car.connect()
+    live()
+    check("the driver display cannot be used", until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500) and
+          not Cluster.writes)
+    Car.unplug(2)
+    advance(1500)
+    Library.told = {}
+    Car.connect()
+    check("the adapter's next connection is not told of a second screen", Library.told and not Map.offered())
 
 
 def map_library():
@@ -9397,6 +9796,16 @@ def lateuiimport():
           (props, picture_size(), told()))
 
 
+def renderloop():
+    start(before=Car.connect, initial_state=4)
+    check("Qt gets its render loop before the view is made",
+          render_loops == [None if STORY == "renderloop_absent" else b"basic\0"], render_loops)
+    check("CarPlay starts either way", until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+
+
+renderloop_absent = renderloop
+
+
 def guardaud():
     connected()
     w32(Car.DATA + 4, Car.RING - 28, Car.RING - 28)
@@ -9542,9 +9951,6 @@ def lose_context():
 def check_pipeline(lost):
     check("only rebuild the pipeline after context loss",
           gl_calls.count("glCreateProgram") == lost and "glBufferData" not in gl_calls)
-    if lost:
-        check("direct pipeline rebuilds with zero texture uploads",
-              "glTexImage2D" not in gl_calls, gl_calls)
 
 
 def glhome():
@@ -9586,28 +9992,27 @@ def glwarmup():
     Direct.link_error = {"glwarmup_loss": 0x0507, "glwarmup_retry": 0x0502}.get(STORY, 0)
     place(4)
     advance(600)
-    check("fullscreen prepares both byte orders without touching Qt bindings or video",
-          gl_calls.count("glLinkProgram") == 2 and gl_calls.count("glDeleteShader") == 4
-          and not any(n.startswith(("glBind", "glUse", "glUniform", "glDraw", "glViewport", "glRead",
-                                    "glEnable", "glDisable", "glActive", "glGen", "glPixel")) for n in gl_calls)
-          and not Direct.images and not Direct.syncs and not Direct.reads and not Direct.direct_draws, gl_calls)
+    check("fullscreen prepares the program without touching Qt bindings or video",
+          gl_calls.count("glLinkProgram") == 1 and gl_calls.count("glDeleteShader") == 2
+          and not any(n.startswith(("glBind", "glUse", "glUniform", "glDraw", "glViewport",
+                                    "glEnable", "glDisable", "glActive", "glGen")) for n in gl_calls)
+          and not Direct.images and not Direct.syncs and not Direct.direct_draws, gl_calls)
     if STORY == "glwarmup_loss":
         check("context loss stops GL immediately", gl_calls[-1] == "glGetError" and "glDeleteProgram" not in gl_calls)
         lose_context()
         emit("afterRendering()")
-        check("the replacement context rebuilds both programs", gl_calls.count("glLinkProgram") == 2)
+        check("the replacement context rebuilds the program", gl_calls.count("glLinkProgram") == 1)
     elif STORY == "glwarmup_retry":
-        check("a partial failure releases both programs without cancelling the request",
-              gl_calls.count("glDeleteProgram") == 2 and props["requested"])
+        check("a failure releases the program without cancelling the request",
+              gl_calls.count("glDeleteProgram") == 1 and props["requested"])
     gl_calls.clear()
     for _ in range(3):
         emit("afterRendering()")
     check("no repeated GL work while waiting for the phone", not gl_calls, gl_calls)
     Car.connect()
     live()
-    check("first video reuses prepared programs or retries failed preparation and verifies real pixels",
-          gl_calls.count("glLinkProgram") == (2 if STORY == "glwarmup_retry" else 0)
-          and Direct.reads >= 2 and Direct.direct_draws > 0)
+    check("first video reuses the prepared program or retries failed preparation",
+          gl_calls.count("glLinkProgram") == int(STORY == "glwarmup_retry") and Direct.direct_draws > 0)
 
 
 glwarmup_retry = glwarmup_loss = glwarmup
@@ -9615,9 +10020,9 @@ glwarmup_retry = glwarmup_loss = glwarmup
 
 def glwarmup_full():
     start(initial_state=4)
-    check("a direct fullscreen launch prepares both shaders before USB",
-          props["requested"] and gl_calls.count("glLinkProgram") == 2
-          and not Direct.images and not Direct.syncs and not Direct.reads, gl_calls)
+    check("a direct fullscreen launch prepares the program before USB",
+          props["requested"] and gl_calls.count("glLinkProgram") == 1
+          and not Direct.images and not Direct.syncs, gl_calls)
 
 
 def glwarmup_cancel():
@@ -9633,7 +10038,7 @@ def glwarmup_cancel():
     check("a pending layout transition suppresses preparation", not gl_calls)
     emit("notifyDidSetWidgetState()")
     advance(600)
-    check("a stable manual request prepares the shaders", gl_calls.count("glLinkProgram") == 2)
+    check("a stable manual request prepares the program", gl_calls.count("glLinkProgram") == 1)
 
 
 def glfirstdraw():
@@ -10170,19 +10575,20 @@ def direct_display_loss():
     check_clean_exit()
 
 
-def direct_import_loss():
+def direct_draw_loss():
     connected()
     advance(6000)
-    check("context loss during readback retains the attached output without further draws",
-          Direct.reads == 1 and Direct.images and Direct.textures and Direct.pending_gpu
-          and not Decoder.freed and props["live"] == -6, props)
+    check("context loss in the first draw retains its output without further draws",
+          Direct.direct_draws == 1 and Direct.images and Direct.textures and Direct.pending_gpu
+          and not Decoder.freed and props["live"] == -6,
+          (Direct.direct_draws, Direct.images, Direct.textures, Direct.pending_gpu, props))
     host_quit()
     advance(3000)
     check("unconfirmed GPU completion blocks reuse and reports failure",
           exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
 
 
-def direct_probe_loss():
+def direct_first_loss():
     start()
     Direct.gl_error = 0x0502
     place(4)
@@ -10192,12 +10598,12 @@ def direct_probe_loss():
     Car.connect()
     check("initial GL setup loses the context", until(lambda: Direct.context_losses, 3000))
     advance(300)
-    check("the suspended probe leaves no GPU work or imported siblings",
-          not Direct.images and not Direct.textures and not Direct.pending_gpu and not Direct.reads
+    check("the suspended draw leaves no GPU work or imported siblings",
+          not Direct.images and not Direct.textures and not Direct.pending_gpu and not Direct.direct_draws
           and gl_calls[-1:] == ["glGetError"] and props["live"] == 2, gl_calls[-5:])
     lose_context()
-    check("a replacement context probes and renders direct video",
-          until(lambda: Direct.direct_draws > 10, 1800) and Direct.reads >= 2 and "glVertexAttribPointer" not in gl_calls, props)
+    check("a replacement context renders direct video",
+          until(lambda: Direct.direct_draws > 10, 1800) and "glVertexAttribPointer" not in gl_calls, props)
     host_quit()
     lose_context()
     advance(5000)
@@ -10232,13 +10638,12 @@ def direct_context():
     connected()
     live()
     check("direct rendering starts before scene invalidation", until(lambda: Direct.direct_draws > 10, 800))
-    reads, draws = Direct.reads, Direct.direct_draws
+    draws = Direct.direct_draws
     lose_context()
     check("scene invalidation releases cached EGLImages with zero GLES calls", not Direct.images and not Direct.textures)
-    check("the new context reuses the learned byte order and resumes direct video without re-probing",
-          until(lambda: Direct.direct_draws > draws + 10, 1000) and Direct.reads == reads
-          and Direct.finishes == 0 and 0 < len(Direct.images) <= Decoder.ports[1][4],
-          (Direct.reads, reads, Direct.finishes, len(Direct.images)))
+    check("the new context resumes direct video",
+          until(lambda: Direct.direct_draws > draws + 10, 1000) and Direct.finishes == 0 and 0 < len(Direct.images) <= Decoder.ports[1][4],
+          (Direct.finishes, len(Direct.images)))
     place(3)
     check("leaving after context recreation releases cached images and restores Qt's vertex layout",
           until(lambda: Decoder.freed == 1, 4000) and not Direct.pending_gpu and not Direct.images and not Direct.textures
@@ -10249,7 +10654,7 @@ def direct_no_preservation():
     connected_settling()
     advance(2000)
     check("rejected preservation closes playback cleanly without an unpreserved retry",
-          Direct.rejected_imports == 1 and not Direct.reads and not Direct.direct_draws
+          Direct.rejected_imports == 1 and not Direct.direct_draws
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1, props)
     host_quit()
     advance(3000)
@@ -10333,40 +10738,6 @@ def direct_teardown_host_error():
           until(lambda: Decoder.freed == 1 and now_is("live", "stopping", "requested") == (0, 0, 0), 4000)
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu,
           (Decoder.freed, props, Direct.images, Direct.textures, Direct.syncs))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
-
-
-def direct_ambiguous():
-    connected_settling()
-    check("neutral alternating luma defers both matching byte orders without glFinish",
-          until(lambda: Direct.reads >= 4, 1500) and not Direct.direct_draws and Direct.finishes == 0,
-          (Direct.reads, Direct.direct_draws, Direct.finishes))
-    Direct.ambiguous = False
-    check("informative colour selects RGBA", until(lambda: Direct.direct_draws > 20, 1500) and props["live"] == 2)
-
-
-def direct_ambiguous_timeout():
-    connected_settling()
-    advance(4500)
-    check("persistently ambiguous frames fail cleanly within the probe budget and release the display",
-          Direct.direct_draws == 0 and Direct.finishes == 1
-          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
-          and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
-
-
-def direct_probe_stripe():
-    connected()
-    live()
-    advance(2000)
-    check("rotating probe rows finds a narrow stripe off row 16n+3 and draws zero-copy",
-          Direct.direct_draws > 80 and Direct.finishes == 0 and props["live"] == 2,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, props))
     host_quit()
     advance(3000)
     check_clean_exit()
@@ -10473,55 +10844,58 @@ def direct_delayed_swap():
     check_clean_exit()
 
 
-def direct_probe_sync_failure():
+def direct_first_sync_failure():
     connected_settling()
     advance(2000)
-    check("failing eglCreateSyncKHR during probe releases probe cache with one teardown glFinish and closes cleanly",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+    check("eglCreateSyncKHR failing for the first picture drains once and closes cleanly",
+          Direct.direct_draws == 1 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
     host_quit()
     advance(5000)
     check_clean_exit()
 
 
-def direct_probe_wait_failure():
+def direct_wait_failure():
     connected_settling()
     advance(2000)
-    check("failing eglClientWaitSyncKHR during probe closes cleanly before any direct draw",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+    check("eglClientWaitSyncKHR failing closes cleanly after the first picture",
+          Direct.direct_draws == 1 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+    symbols = (OUT / (EXE + ".map")).read_text()
+    ready = int(re.search(r"\s+gl_ready\s+([0-9a-f]+)\s", symbols)[1], 16)
+    check("and the picture counts as failed, as after every other GL fault", u32(ready) == 0xFFFFFFFF, u32(ready))
     host_quit()
     advance(5000)
     check_clean_exit()
 
 
-def direct_probe_destroy_sync_once():
+def direct_destroy_sync_once():
     connected_settling()
     advance(2000)
-    check("one-shot eglDestroySyncKHR failure during probe retries after glFinish and closes cleanly",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+    check("eglDestroySyncKHR failing once retries after glFinish and closes cleanly",
+          0 < Direct.direct_draws <= 3 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
     host_quit()
     advance(5000)
     check_clean_exit()
 
 
-def direct_probe_destroy_sync_stuck():
+def direct_destroy_sync_stuck():
     connected()
     advance(3500)
-    check("persistent eglDestroySyncKHR failure during probe keeps the fatal release path and retains OMX storage",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes >= 1
+    check("persistent eglDestroySyncKHR failure keeps the fatal release path and retains OMX storage",
+          0 < Direct.direct_draws <= 3 and Direct.finishes >= 1
           and Direct.syncs and not Direct.textures and not Decoder.freed and props["live"] == -6,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
     host_quit()
     advance(3000)
-    check("stuck probe fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("stuck fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
 
 
 def direct_sync_failure():
@@ -10642,26 +11016,6 @@ def direct():
           exit_state.get("rc") == 0 and not Direct.images and not Direct.textures and not Direct.syncs
           and not ({"direct.good", "direct.try", "direct.try2", "direct.bad"} & data_files()),
           (exit_state, Direct.images, Direct.textures, Direct.syncs, data_files()))
-
-
-def direct_rgba():
-    connected()
-    live()
-    advance(2500)
-    check("FBO self-test selects rgba byte order and activates direct mode",
-          Direct.direct_draws > 100, Direct.direct_draws)
-
-
-def direct_bad_pixels():
-    connected_settling()
-    advance(2000)
-    check("FBO self-test rejects corrupted EGLImage output and closes playback cleanly",
-          Direct.direct_draws == 0 and not Direct.images and not Direct.textures and not Direct.syncs
-          and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.direct_draws, Direct.images, Decoder.freed, props))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
 
 
 def direct_few_bufs():
@@ -11321,12 +11675,9 @@ def allocations():
             Car.connect()
         live()
         advance(1000)
-        if session == 1:
-            check("renderer probes byte order once with a readback and RGBA texture",
-                  profile.created["readback"] == 1 and profile.created["texture"] == 1, profile.created)
-        else:
-            check("no repeated ring, queue or probe allocations",
-                  not any(profile.created[k] for k in ("ring", "queue", "readback", "texture")), profile.created)
+        if session > 1:
+            check("no repeated ring or queue allocations",
+                  not profile.created["ring"] and not profile.created["queue"], profile.created)
         expected = 0x70800 + 8192 + 24 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
         expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
@@ -11335,7 +11686,7 @@ def allocations():
         check("full decoder pools, warmed queue and no surfaces without a map",
               warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 24 and warm["ring"] == 1
               and not warm["plane"] and Cluster.restored()
-              and 0 < warm["image"] <= 8 and not warm["readback"] and not warm["texture"], warm)
+              and 0 < warm["image"] <= 8, warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
         advance(2000)
         check("120 frames at full capacity with one fence per draw and no other tracked resources created",
@@ -11374,15 +11725,6 @@ def allocations8():
     Cluster.kind = 1
     allocations()
     check("8-inch playback never opens DTD1", not Cluster.opened_dtd)
-
-
-def allocation_failures():
-    profile.fail_local = "readback"
-    connected()
-    advance(3000)
-    check("failed renderer readback allocation releases OMX and imported resources",
-          not profile.fail_local and Decoder.freed == 1 and not Direct.images and not Direct.syncs
-          and not Direct.textures and Cluster.restored(), (props, profile.live))
 
 
 def allocation_recovery():

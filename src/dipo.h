@@ -92,7 +92,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck);
 int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck);
 int dipo_restore_touch_rects(void);
 int dipo_claim_display(int (*allow)(void));
-enum dipo_prevention { DIPO_USB_CONNECT, DIPO_USB_GAP };
+enum dipo_prevention { DIPO_USB_CONNECT, DIPO_USB_GAP, DIPO_USB_RETURN };
 int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode);
 int dipo_yield_phone(const dipo_state *source, int *native);
 void dipo_resume_factory(const dipo_state *source, int (*allow)(void));
