@@ -123,7 +123,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_CAN_RESTART,
+    P_LAUNCHING, P_CAN_RESTART, P_RECONNECTING,
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     P_REPORT_STATUS,
 #endif
@@ -257,7 +257,8 @@ public:
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     if (what == 9 && val == 1) {
       bool blocked_tile = last.layoutState == 3 && window_visible && carplay_link < 0 && !carplay_can_reset();
-      if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() || carplay_live > 0) return;
+      if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() ||
+          carplay_usb_reconnecting() || carplay_live > 0) return;
       setProp(P_REPORT_STATUS, "reportStatus", REPORT_BUSY);
       report_export();
       return;
@@ -289,7 +290,7 @@ public:
       manual_full = false;
       auto_full_tries = 0;
       requestPlayback();
-    } else if (what == 3 && (val == 1 || val >= 65536) && carplay_live == CARPLAY_LIVE_ACTIVE) {
+    } else if (what == 3 && (val == 1 || val >= 65536) && carplay_is_showing()) {
       carplay_touch_press((u32)val);
     }
   }
@@ -352,6 +353,7 @@ private:
   void syncPicture()
   {
     finish_render_wait(&render_pending, 0);
+    setProp(P_RECONNECTING, "reconnecting", carplay_usb_reconnecting());
     shown_key = pictureKey();
     if (shown_key) {
       asked_back = false;
@@ -673,7 +675,7 @@ private:
     setProp(P_FREE_Y, "freeY", free_y);
     setProp(P_LAYOUT, "layoutState", (int)l.layoutState);
     setProp(P_REQUESTED, "requested", carplay_requested());
-    setProp(P_STOPPING, "stopping", carplay_stopping());
+    setProp(P_STOPPING, "stopping", carplay_stopping() && !carplay_usb_reconnecting());
     syncLaunching();
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
     syncPicture();
@@ -751,6 +753,10 @@ private:
       }
     }
     tryAutoLaunch();
+    if (!changing && carplay_usb_verify_pending()) {
+      syncLayout();
+      if (!changing && fullView() && !covered) carplay_usb_confirm_full();
+    }
     if (!changing && last.layoutState == 7 && usb_return && !usbRequestSent()) {
       syncLayout();
       if (!changing && last.layoutState == 7 && usb_return && !usbRequestSent()) tryUsbReturn();
@@ -774,7 +780,8 @@ private:
       armWatch();
       syncLayout();
     }
-    setProp(P_STOPPING, "stopping", carplay_stopping());
+    setProp(P_RECONNECTING, "reconnecting", carplay_usb_reconnecting());
+    setProp(P_STOPPING, "stopping", carplay_stopping() && !carplay_usb_reconnecting());
     setProp(P_REQUESTED, "requested", carplay_requested());
     setProp(P_CAR, "car", carplay_link);
     setProp(P_SIZE, "size", carplay_size);

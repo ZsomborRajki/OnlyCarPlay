@@ -47,7 +47,7 @@ volatile int dipo_pending_echo;
 u32 dipo_prev_status;
 int dipo_taken, dipo_release_pending, dipo_own_status, dipo_resized;
 
-static HANDLE dipo_proc;
+static HANDLE dipo_proc, candidate;
 static HANDLE owner_mutex;
 static sys_lock dipo_lock;
 static u32 dipo_pid;
@@ -56,7 +56,7 @@ static u32 pending_echo_at, handoff_screen, handoff_at;
 static u32 claimed_screen;
 static struct {
   u32 screen, input, session;
-  int restored, confirmed;
+  int restored, confirmed, borrowed;
 } pending_start;
 static int unanswered_start;
 static HANDLE (*fn_open_proc)(DWORD, BOOL, DWORD);
@@ -85,12 +85,16 @@ int dipo_status_available(u32 s)
   return s == SAID_MEDIA || s == SAID_CARPLAY || s == SAID_OTHER;
 }
 
-int dipo_read(u32 addr, void *dst, u32 n)
+static int read_process(HANDLE process, u32 addr, void *dst, u32 n)
 {
   DWORD got = 0;
-  int ok = 0;
+  return fn_read_mem(process, (const void *)addr, dst, n, &got) && got == n;
+}
+
+int dipo_read(u32 addr, void *dst, u32 n)
+{
   sys_lock_enter(&dipo_lock);
-  if (dipo_proc) ok = fn_read_mem(dipo_proc, (const void *)addr, dst, n, &got) && got == n;
+  int ok = dipo_proc && read_process(dipo_proc, addr, dst, n);
   sys_lock_leave(&dipo_lock);
   return ok;
 }
@@ -119,6 +123,8 @@ int dipo_write_u32(u32 addr, u32 v)
 void dipo_close(void)
 {
   HANDLE h;
+  if (candidate) CloseHandle(candidate);
+  candidate = 0;
   sys_lock_enter(&dipo_lock);
   h = dipo_proc;
   dipo_proc = 0;
@@ -219,14 +225,14 @@ static int acquire_owner_mutex(void)
   return 1;
 }
 
-static int verify_code_hash(void)
+static int verify_code_hash(HANDLE process)
 {
   static u32 chunk[1024];
   u32 hash = 0x811C9DC5u, seen[DIPO_PLACE_COUNT] = { 0 };
   const dipo_build *b = 0;
   for (int pass = 0; pass < 2; pass++) {
     for (u32 addr = DIPO_CODE; addr < DIPO_CODE + DIPO_CODE_LEN; addr += sizeof chunk) {
-      if (!dipo_read(addr, chunk, sizeof chunk)) return CARPLAY_LINK_CLOSED;
+      if (!read_process(process, addr, chunk, sizeof chunk)) return CARPLAY_LINK_CLOSED;
       for (int i = 0; i < 1024; i++) {
         if (!pass) hash = (hash ^ chunk[i]) * 0x01000193u;
         else {
@@ -261,13 +267,42 @@ int dipo_rival_running(void)
   return rival;
 }
 
+static int open_verified(u32 pid, int discover, HANDLE *out)
+{
+  HANDLE h = fn_open_proc(0, 0, pid);
+  if (!h && !discover) h = fn_open_proc(0x1F0FFF, 0, pid);
+  if (!h) return CARPLAY_LINK_CLOSED;
+  int link = verify_code_hash(h);
+  if (link == CARPLAY_LINK_READY) *out = h;
+  else CloseHandle(h);
+  return link;
+}
+
+int dipo_discover(void)
+{
+  if (!candidate) {
+    int rival;
+    u32 pid = find_dipo_pid(&rival);
+    if (!pid || rival || open_verified(pid, 1, &candidate) != CARPLAY_LINK_READY) return CARPLAY_LINK_NONE;
+    dipo_pid = pid;
+  }
+  u32 session;
+  if (!read_process(candidate, DIPO_SESSION, &session, 4)) {
+    dipo_close();
+    return CARPLAY_LINK_NONE;
+  }
+  return session == 3 || session == 4 ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY;
+}
+
 int dipo_attach(void)
 {
   int rival;
   u32 pid = find_dipo_pid(&rival);
-  if (rival) return CARPLAY_LINK_RIVAL;
-  if (!pid) return CARPLAY_LINK_NONE;
-  if (!acquire_owner_mutex()) return CARPLAY_LINK_RIVAL;
+  if (rival || !pid || !acquire_owner_mutex()) {
+    if (candidate) dipo_close();
+    return rival || pid ? CARPLAY_LINK_RIVAL : CARPLAY_LINK_NONE;
+  }
+  if (candidate && pid != dipo_pid) dipo_close();
   if (dipo_is_alive()) {
     if (pid == dipo_pid) return CARPLAY_LINK_READY;
     dipo_close();
@@ -277,17 +312,19 @@ int dipo_attach(void)
     }
   }
   dipo_pid = pid;
-  HANDLE h = fn_open_proc(0, 0, dipo_pid);
-  if (!h) h = fn_open_proc(0x1F0FFF, 0, dipo_pid);
+  HANDLE h = candidate;
+  candidate = 0;
+  if (!h) {
+    int link = open_verified(pid, 0, &h);
+    if (link != CARPLAY_LINK_READY) {
+      dipo_release_owner();
+      return link;
+    }
+  }
   sys_lock_enter(&dipo_lock);
   dipo_proc = h;
   sys_lock_leave(&dipo_lock);
-  int link = h ? verify_code_hash() : CARPLAY_LINK_CLOSED;
-  if (link <= 0) {
-    dipo_close();
-    dipo_release_owner();
-  }
-  return link;
+  return CARPLAY_LINK_READY;
 }
 
 int dipo_ipc_used(void)
@@ -387,6 +424,7 @@ static void finish_start(int reconciled)
 {
   if (!reconciled && pending_start.screen && !pending_start.confirmed) unanswered_start = 1;
   pending_start.screen = 0;
+  pending_start.borrowed = 0;
 }
 
 int dipo_reset_after_loss(int active)
@@ -681,19 +719,29 @@ int dipo_poll(int refused, int recheck)
   carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo || handoff_screen;
   __sync_synchronize();
   if (dipo_st.session <= 1) unanswered_start = 0;
-  if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
+  if (!pending_start.borrowed && pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
   carplay_link = refused ? CARPLAY_LINK_CLOSED : (phone ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY);
   return rival ? DIPO_POLL_RIVAL : DIPO_POLL_OK;
 }
 
-void dipo_confirm_start(void)
+int dipo_borrow_valid(void)
 {
+  return !pending_start.borrowed || (dipo_st.stream && dipo_st.screen == pending_start.screen &&
+         dipo_st.input == pending_start.input && dipo_st.session == pending_start.session);
+}
+
+int dipo_confirm_start(void)
+{
+  if (pending_start.borrowed && (!dipo_borrow_valid() || confirm_state(&dipo_st) != 1 || !carplay_requested()))
+    return 0;
   if (dipo_release_pending && pending_start.screen && dipo_st.stream && dipo_st.screen == pending_start.screen &&
       dipo_st.input == pending_start.input && dipo_st.session == pending_start.session) {
-    pending_start.confirmed = 1;
+    pending_start.borrowed = 0;
+    pending_start.confirmed = pending_start.restored = 1;
     if (!unanswered_start && dipo_prev_status != SAID_CARPLAY) pending_start.screen = 0;
   }
+  return 1;
 }
 
 static int classify_geom(const u32 *v, int n)
@@ -997,6 +1045,24 @@ int dipo_claim_display(int (*allow)(void))
   return claim;
 }
 
+int dipo_resume_display(int (*allow)(void))
+{
+  if (dipo_taken || dipo_release_pending || dipo_own_status || pending_start.screen || unanswered_start ||
+      carplay_busy || !dipo_st.screen || !dipo_st.input || (dipo_st.session != 3 && dipo_st.session != 4) ||
+      confirm_state(&dipo_st) != 1 || !allow()) return 0;
+  if (!dipo_st.stream)
+    return dipo_st.owner == OWNER_CAR && dipo_st.status == SAID_OTHER ? dipo_claim_display(allow) : 0;
+  if (dipo_st.owner != OWNER_PHONE || (dipo_st.status != SAID_CARPLAY && dipo_st.status != SAID_OTHER)) return 0;
+  dipo_prev_status = dipo_st.status;
+  claimed_screen = pending_start.screen = dipo_st.screen;
+  pending_start.input = dipo_st.input;
+  pending_start.session = dipo_st.session;
+  pending_start.confirmed = pending_start.borrowed = 1;
+  pending_start.restored = 0;
+  dipo_taken = dipo_release_pending = 1;
+  return 1;
+}
+
 static int display_release_issue(u32 *observed_owner)
 {
   u32 screen = 0, owner = 0;
@@ -1154,6 +1220,10 @@ int dipo_release_display(enum dipo_release_mode mode)
     return !unanswered_start || mode == DIPO_EXHAUSTED;
   }
   dipo_taken = dipo_release_pending = dipo_own_status = 0;
+  if (pending_start.borrowed) {
+    finish_start(1);
+    return 1;
+  }
   u32 session;
   int released = 0;
   if (!dipo_read(DIPO_SESSION, &session, 4)) {

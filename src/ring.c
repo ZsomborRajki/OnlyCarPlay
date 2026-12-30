@@ -23,6 +23,8 @@ static u32 guard_put;
 static int guard_valid;
 
 static u32 ring_at, ring_seen, ring_behind;
+static u32 release_at, release_bytes;
+static int release_valid, native_reader;
 static u32 cover_bytes, cover_mark_ts;
 static u32 scan_at, scan_end;
 static int scan_valid;
@@ -111,6 +113,24 @@ void ring_wait(DWORD ms)
   else Sleep(ms);
 }
 
+void ring_capture_release(void)
+{
+  player_policy = PLAYER_ALL;
+  release_at = ring_mem->put;
+  release_bytes = 0;
+  release_valid = release_at <= RING_SIZE && !(release_at & 3);
+}
+
+void ring_track_release(void)
+{
+  if (!release_valid) return;
+  u32 put = ring_mem->put;
+  u32 bytes = (put + RING_SIZE - release_at) % RING_SIZE;
+  if (put > RING_SIZE || (put & 3) || bytes < release_bytes || ring_mem->used >= RING_SIZE)
+    release_valid = 0;
+  else release_bytes = bytes;
+}
+
 int ring_open(void)
 {
   if (!ring_mem) {
@@ -139,8 +159,11 @@ int ring_open(void)
   }
   if (!guard_used && sys_spawn_thread(guard_thread, 0, 0, 100)) guard_used = &ring_mem->used;
   if (!guard_used) return 0;
+  u32 put = ring_mem->put;
+  if (put > RING_SIZE || (put & 3)) return 0;
+  native_reader = 0;
   if (!dipo_st.stream) player_policy = PLAYER_FIRST;
-  ring_at = ring_seen = ring_mem->put;
+  ring_at = ring_seen = put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
   cover_bytes = 0;
@@ -154,6 +177,22 @@ int ring_open(void)
   need_sps = 1;
   active_has_pps = 0;
   ring_lost = 0;
+  return 1;
+}
+
+int ring_open_replacement(void)
+{
+  if (!ring_open()) return 0;
+  native_reader = 1;
+  player_policy = PLAYER_ALL;
+  ring_track_release();
+  if (release_valid) {
+    ring_at = release_at;
+    ring_behind = release_bytes;
+    u32 consumed = (got_prev + RING_SIZE - release_at) % RING_SIZE;
+    if (got_prev <= RING_SIZE && !(got_prev & 3) && consumed && consumed <= release_bytes)
+      stream_begun = 1;
+  }
   return 1;
 }
 
@@ -179,7 +218,7 @@ void ring_mark_covered(u32 covered_ts)
 
 void ring_on_poll(int active, u32 stream)
 {
-  if (active && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
+  if (active && !native_reader && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
     player_policy = PLAYER_FIRST;
   }
 }
@@ -201,6 +240,7 @@ void ring_discard(void)
 
 void ring_reset_stream(void)
 {
+  native_reader = 0;
   clear_prefix();
   memset(&active_sps, 0, sizeof active_sps);
   active_has_pps = 0;
@@ -532,6 +572,10 @@ static void dispatch_frame(u32 len, u32 now)
 void ring_pump(u32 now)
 {
   u32 cur_put = ring_mem->put;
+  if (cur_put > RING_SIZE || (cur_put & 3)) {
+    ring_lost = 1;
+    return;
+  }
   u32 end = ring_seen;
   u32 behind = (cur_put - ring_at + RING_SIZE) % RING_SIZE;
   ring_seen = cur_put;
@@ -571,7 +615,7 @@ void ring_pump(u32 now)
       u32 n = *(volatile u32 *)(ring_mem->data + ring_at);
       u32 from = ring_at + 4;
       u32 part = RING_SIZE - from;
-      if (!n || n > RING_SIZE - 8) {
+      if (!n || n > RING_SIZE - 8 || (native_reader && 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE)) {
         ring_at = ring_seen;
         cover_bytes = 0;
         cover_mark_ts = 0;
@@ -607,7 +651,7 @@ void ring_pump(u32 now)
     if (!ring_skip_to_key(end, &behind, now)) break;
   }
   ring_behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
-  if (ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 && ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
+  if (!native_reader && ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 && ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
     ring_mem->got = ring_mem->put;
     ring_mem->used = 0;
     SetEvent(ring_event);
