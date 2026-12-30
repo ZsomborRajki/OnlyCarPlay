@@ -8,10 +8,13 @@ extern "C" {
 enum {
   DIAG_MAP_UNKNOWN = 0,
   DIAG_MAP_ON,
-  DIAG_MAP_OFF_SOURCE,
   DIAG_MAP_OFF_LOAD,
   DIAG_MAP_OFF_CLUSTER,
+  DIAG_MAP_OFF_LIBRARY,
   DIAG_MAP_OFF_HELD,
+  DIAG_MAP_OFF_PHONE,
+  DIAG_MAP_OFF_HIDDEN,
+  DIAG_MAP_OFF_PICTURE,
   DIAG_MAP_OFF_FAILED
 };
 
@@ -40,7 +43,8 @@ enum {
   DIAG_USB_SOURCE = 50, DIAG_USB_OWNER, DIAG_USB_IDENTITY,
   DIAG_USB_SETTLE, DIAG_USB_PREVENT = 61, DIAG_USB_YIELD, DIAG_USB_ADOPT, DIAG_USB_FACTORY,
   DIAG_CAMERA_STATE, DIAG_CAMERA_REQUEST = 67,
-  DIAG_MENU_NOTED, DIAG_MENU_QUEUED, DIAG_MENU_OWNER, DIAG_MENU_LAYOUT
+  DIAG_MENU_NOTED, DIAG_MENU_QUEUED, DIAG_MENU_OWNER, DIAG_MENU_LAYOUT,
+  DIAG_MAP_PHONE = 80
 };
 
 #if IPLAYVIEW_DIAG
@@ -69,6 +73,10 @@ int finish_render_wait(int *pending, int rendered);
 void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh);
 void diag_on_map_decode(u64 start, u64 end);
 void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t);
+void diag_on_map_phone(const u32 *counters);
+void diag_on_map_arrive(void);
+void diag_on_map_lost(void);
+void diag_on_map_ask(void);
 
 void diag_superseded_dec_queue(u32 count);
 void diag_superseded_dec_batch(void);
@@ -137,6 +145,10 @@ static inline void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_
 {
   (void)arrive_t; (void)dec_out_t; (void)conv_start_t; (void)conv_end_t; (void)flip_done_t;
 }
+static inline void diag_on_map_phone(const u32 *counters) { (void)counters; }
+static inline void diag_on_map_arrive(void) {}
+static inline void diag_on_map_lost(void) {}
+static inline void diag_on_map_ask(void) {}
 
 static inline void diag_superseded_dec_queue(u32 count) { (void)count; }
 static inline void diag_superseded_dec_batch(void) {}

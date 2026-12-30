@@ -10,6 +10,7 @@ TIGHT = {"gl", "redraws", "uploaded", "copied"}
 PHASES = {
     "waiting": (4, 0, 2, False),
     "full view": (2, 120, 2, True),
+    "hidden, with the map": (4, 0, 2, True),
     "hidden": (4, 0, 2, False),
     "full view (8-inch cluster)": (2, 120, 1, False),
 }

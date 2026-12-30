@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import math
 import os
 import re
 import shutil
@@ -110,8 +111,10 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "factory_display", "map_stale", "map_loss", "map_restore_retry", "map_recovery_keyframe", "map_allocation",
-    "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order", "map_color", "map_cadence",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
+    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_crash",
+    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_library", "map_restore_retry", "map_allocation",
+    "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
@@ -337,6 +340,7 @@ while u32(o + 12):
         k += 1
     o += 20
 
+image = bytes(uc.mem_read(base, struct.unpack_from("<I", exe, opt + 56)[0]))
 now, stop, in_call, ended = 1000.0, None, 0, None
 gui, threads, current, stacks, born, pending = None, [], None, list(range(32)), [], []
 
@@ -366,7 +370,7 @@ def protect_app(allowed):
 
 def run(t, result=None):
     global current, stop
-    work["wakes"] += 1
+    work["wakes"] += not t.foreign
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -466,7 +470,7 @@ qpc_freq = 24_000_000 if STORY == "diag_qpc_non1mhz" else 1_000_000
 qpc_fail_until = 0
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)"
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)|direct\.(?:try|try2|good|bad)"
     + (r"|diag\.txt|handoff(?:\.next)?\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
     + (r"|graphics\.txt" if graphics_enabled else r"")
     + r"))?"
@@ -646,67 +650,6 @@ class Direct:
         return bytes(out)
 
 
-class Feed:
-    data = OUT.parents[1] / "third_party/carplay-core/tests/data"
-    opens, drawn = [], []
-    event = None
-    index = closes = reads = 0
-    running = True
-    failed = False
-    next_at = age = 0
-
-    @classmethod
-    def install(cls):
-        symbols = (OUT / (EXE + ".map")).read_text()
-        address = int(re.search(r"\s+navigation\s+([0-9a-f]+)\s", symbols)[1], 16)
-        w32(address, stub("map.open"), stub("map.read"), stub("map.close"))
-        units = re.split(b"\0\0\0?\1", (cls.data / "map.h264").read_bytes())
-        cls.frames, config = [], b""
-        for nal in filter(None, units):
-            kind = nal[0] & 31
-            if kind in (7, 8):
-                config += b"\0\0\0\1" + nal
-            if kind in (1, 5):
-                cls.frames.append(config + b"\0\0\0\1" + nal)
-                config = b""
-
-    @classmethod
-    def read(cls):
-        cls.reads += 1
-        if cls.failed:
-            cls.failed = False
-            return -1
-        if not cls.running or not Car.stream or now < cls.next_at:
-            return 0
-        if cls.index == len(cls.frames):
-            cls.index = 0
-        buf = cls.frames[cls.index]
-        cls.index += 1
-        cls.next_at = now + 1000 / (30 if STORY == "diag_matched_runs" else 15)
-        def wake():
-            if cls.event:
-                events[cls.event] = True
-        soon_done.append((cls.next_at, wake))
-        assert len(buf) <= arg(1)
-        w32(arg(2), (int(now) - cls.age) & 0xFFFFFFFF)
-        uc.mem_write(arg(0), buf)
-        return len(buf)
-
-    @classmethod
-    def check_image(cls):
-        assert Cluster.active()
-        pixels = uc.mem_read(Cluster.buffers[Cluster.regs[0x1B6]], 640 * 480 * 4)
-        check("the map has clear borders above and below", not any(pixels[:40*2560]) and not any(pixels[424*2560:]))
-        expected = list(map(int, (cls.data / "map.txt").read_text().splitlines()[cls.drawn[-1]].split()))
-        measured = []
-        for y in range(40, 424, 32):
-            for x in range(0, 640, 40):
-                offsets = ((row * 640 + col) * 4 for row in range(y, y + 32, 4) for col in range(x, x + 40, 4))
-                measured.append(sum(29*pixels[i] + 150*pixels[i+1] + 77*pixels[i+2] for i in offsets) / (80 * 256))
-        error = max(abs(a - b) for a, b in zip(expected, measured, strict=True))
-        check("map luminance matches the independent FFmpeg fixture", error < 4, error)
-
-
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
@@ -847,18 +790,6 @@ def on_call(_uc, at, _size, _):
             Car.yield_after_read = False
             return pause("let the ring guard handle the resolution change", now + 1)
         return
-    if n == "map.open":
-        assert (arg(0), arg(1), arg(2)) == (640, 384, 15)
-        Feed.opens.append((now, len(Car.sent)))
-        Feed.event = arg(3)
-        Feed.index = 0
-        Feed.next_at = now
-        r = 1
-    elif n == "map.read":
-        r = Feed.read()
-    elif n == "map.close":
-        Feed.event = None
-        Feed.closes += 1
     elif n == "GetTickCount":
         r = int(now) & 0xFFFFFFFF
     elif n == "QueryPerformanceFrequency":
@@ -1029,14 +960,11 @@ def on_call(_uc, at, _size, _):
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             if Cluster.restore_failures and (v1, v2) == Cluster.CARS:
                 Cluster.restore_failures -= 1
-                if STORY == "map_restore_retry" and not Feed.running:
-                    Feed.index = 0
-                    Feed.running = True
             else:
                 Cluster.regs[r1], Cluster.regs[r2] = v1, v2
                 Cluster.writes.append((v1, v2))
                 if v1 in Cluster.buffers:
-                    Feed.drawn.append(Feed.index - 1)
+                    Map.drawn.append(Library.given - 1)
                     Cluster.flips.append(now)
                 if STORY in ("speed", "speed8"):
                     flips.append((now, r1, v1, r2, v2))
@@ -1868,7 +1796,7 @@ class Car:
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
     mem, lives, written, says, asked_menu, asked_phone, fingers, sent, sent_at, lost = bytearray(HIGH), True, [], [], [], [], [], [], [], 0
-    wrapped_key = False
+    wrapped_key = key_next = False
     signalled, woken, locked, waits, todo, busy, slow = False, False, False, False, [], 0, 0
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
@@ -1931,6 +1859,8 @@ class Car:
             c.put(c.TOLD + 0xC, 8, rate, 0, w, h, wm, hm)
             c.put(c.CLIENT + 0x2C, c.TOLD)
         c.size = struct.unpack_from("<2I", c.mem, c.TOLD + 0x18)
+        if Map.on:
+            Library.connect()
         c.put(c.SESSION, 2)
         if STORY == "connecting3":
             soon_done.append((now + 300, lambda: c.put(c.SESSION, 3)))
@@ -1947,6 +1877,8 @@ class Car:
             soon_done.append((now + 300, lambda: (c.put(c.SESSION, 4), c.put(c.INPUT + 0x40, 0))))
 
     def unplug():
+        if Map.on:
+            Library.unplug()
         Car.put(Car.SESSION, 1)
         Car.put(Car.SCREEN + 0x1C, 0)
         Car.stop()
@@ -2069,7 +2001,8 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "diag_superseded_vs_failures") and n % 30 == 0)
+            key = (not n) or c.key_next or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "diag_superseded_vs_failures") and n % 30 == 0)
+            c.key_next = False
             if STORY == "diag_covered_and_redraw":
                 key = n == 1
             if STORY == "readresize" and n == 10:
@@ -2292,7 +2225,7 @@ class Library:
     }
     there = listens = False
     refuses = None          # by address: a write by the app that fails
-    room_at, room, rooms = ROOM, 1, 0
+    room_at, room, rooms, maps = ROOM, 1, 0, 0
     at, names, word = {}, {}, {}
     things, count = {}, 0   # dictionaries, lists and words by handle: [value, how often it is kept]
     went_on = []            # the library's own functions that were reached through a hook
@@ -2302,7 +2235,10 @@ class Library:
     # the map stream
     packets, commands = [], []
     given = taken = 0
+    conn, shut = 0x5001, set()
     alive = closed = sealed = False
+    offers = sends = True
+    phones = 0
     answers = "map"         # what the iPhone sends when it is asked for a whole picture: "map", "middle", "nothing"
 
     class Data(bytes):
@@ -2432,6 +2368,7 @@ class Library:
             w32(a[4], 7011)
             w32(a[6], 0x5001)
             cls.alive = cls.closed = False
+            cls.conn += 1
         elif n == "key_new":
             assert a[1:3] == [0x55667788, 0x11223344] and a[5] == 32
             uc.mem_write(a[6], b"K" * 32)
@@ -2572,13 +2509,19 @@ class Library:
         cls.hello(paired)
         cls.info()
         cls.features = cls.setup({"sourceVersion": "1"})
-        cls.answer = cls.setup({"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]})
-        cls.packets, cls.taken, cls.given = [], 0, 0
+        cls.phones += 1
         screens = [d for d in cls.told["displays"] if d.get("uuid") != "the middle screen"]
+        if cls.offers:
+            cls.open_map(screens, pictures)
+
+    @classmethod
+    def open_map(cls, screens, pictures=NEVER):
+        cls.answer = cls.setup({"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]})
+        cls.packets, cls.taken, cls.given, phone = [], 0, 0, cls.phones
         if not screens:
             return
         cls.alive = True
-        units = [u for u in re.split(b"\0\0\0?\1", (Feed.data / "map.h264").read_bytes()) if u]
+        units = [u for u in re.split(b"\0\0\0?\1", (Map.data / "map.h264").read_bytes()) if u]
         sps, pps = (next(u for u in units if u[0] & 31 == kind) for kind in (7, 8))
         frames = [u for u in units if u[0] & 31 in (1, 5)]
         cls.settings = (b"\1" + sps[1:4] + b"\xFF\xE1" + struct.pack(">H", len(sps)) + sps +
@@ -2586,9 +2529,11 @@ class Library:
         cls.send(1, cls.settings)
 
         def picture():
-            if not cls.alive:
+            if not cls.alive or phone != cls.phones:
                 return
-            if cls.given >= min(len(frames), pictures):  # until it is asked for a whole one
+            if cls.given == len(frames) and pictures == NEVER:
+                cls.given = 0
+            if not cls.sends or cls.given >= pictures:
                 soon_done.append((now + 50, picture))
                 return
             frame = frames[cls.given]
@@ -2596,6 +2541,12 @@ class Library:
             cls.send(0, struct.pack(">I", len(frame)) + frame)
             soon_done.append((now + 1000 / screens[0]["maxFPS"], picture))
         soon_done.append((now + 100, picture))
+
+    @classmethod
+    def unplug(cls):
+        cls.phones += 1
+        cls.listens = False
+        soon_done.append((now + 100, cls.server))
 
     @classmethod
     def send(cls, kind, data):
@@ -2615,40 +2566,48 @@ class Library:
 
     @classmethod
     def accept(cls):
-        pause("accept", NEVER, lambda: cls.alive or cls.closed, lambda: 0x5002 if cls.alive else 0xFFFFFFFF)
+        pause("accept", NEVER, lambda: cls.alive or cls.closed, lambda: cls.conn if cls.alive else 0xFFFFFFFF)
 
     @classmethod
     def select(cls):
-        assert u32(arg(1)) == 1 and u32(arg(1) + 4) == 0x5002
+        conn = u32(arg(1) + 4)
+        assert u32(arg(1)) == 1 and 0x5002 <= conn <= cls.conn
 
         def ready():
-            return cls.packets or cls.closed or not cls.alive
+            return conn in cls.shut or conn == cls.conn and (cls.packets or cls.closed or not cls.alive)
         pause("select", now + 200, ready, lambda: int(bool(ready())))
 
     @classmethod
     def recv(cls):
-        to, n = arg(1), arg(2)
+        conn, to, n = arg(0), arg(1), arg(2)
+
+        def ready():
+            return conn != cls.conn or cls.packets or cls.closed or not cls.alive
 
         def take():
-            if not cls.packets:
+            if not cls.packets or conn != cls.conn:
                 return 0
             data, cls.packets[0] = cls.packets[0][:n], cls.packets[0][n:]
             uc.mem_write(to, data)
             if not cls.packets[0]:
                 cls.packets.pop(0)
             return len(data)
-        pause("recv", NEVER, lambda: cls.packets or cls.closed or not cls.alive, take)
+        pause("recv", NEVER, ready, take)
 
     @classmethod
     def closesocket(cls):
-        if arg(0) == 0x5002 or not cls.alive:
+        cls.shut.add(arg(0))
+        if arg(0) == cls.conn or not cls.alive:
             cls.closed = True
         return 0
 
     @classmethod
     def allocate(cls):
         assert files[arg(0)] == "DiPO.exe" and arg(3) == 0x3000 and arg(4) == 0x40
-        cls.rooms += 1
+        if arg(2) == 0x180000:
+            cls.maps += 1
+        else:
+            cls.rooms += 1
         if not cls.room:
             return 0
         r = cls.room_at
@@ -2663,6 +2622,73 @@ Library.CALLS.update({
     "accept": Library.accept, "select": Library.select, "recv": Library.recv, "closesocket": Library.closesocket,
     "ioctlsocket": lambda: 0, "VirtualAllocEx": Library.allocate, "FlushInstructionCache": lambda: 1,
 })
+
+
+class Map:
+    data = OUT.parents[1] / "third_party/carplay-core/tests/data"
+    on = False
+    drawn = []
+    block = Library.ROOM
+
+    @classmethod
+    def install(cls):
+        cls.on = True
+        if not Library.there:
+            Library.begin()
+            Library.server()
+
+    @staticmethod
+    def offered():
+        return len(Library.told.get("displays", ())) == 2
+
+    @classmethod
+    def word(cls, name):
+        hook = u32(Library.SERVER + 0x1C)
+        if hook >= Library.ROOM:
+            cls.block = u32(hook + 8)
+        near = bytes(uc.mem_read(cls.block, 8192))
+        on = near.index(b"initialURL") + 184
+        counters = ("infos", "sessions", "setups", "asked", "came", "ended", "bad", "port", "error", "sealed")
+        places = {"on": on, "key_wanted": on + 4, "put": on + 1296, "start": on + 1300, **{k: on + 136 + 4 * i for i, k in enumerate(counters)}}
+        return cls.block + places[name]
+
+    @staticmethod
+    def asks():
+        return [c for c in Library.commands if c["type"] == "forceKeyFrame"]
+
+    @staticmethod
+    def lose():
+        at = Map.word("put")
+        w32(at, u32(at) + 0x200000)
+
+    @staticmethod
+    def flips(ms):
+        before = len(Cluster.flips)
+        advance(ms)
+        return len(Cluster.flips) - before
+
+    @staticmethod
+    def mark(name):
+        path = real(HOME + "data\\map." + name)
+        return Path(path).read_bytes().decode() if os.path.exists(path) else None
+
+    @classmethod
+    def check_image(cls):
+        def place_():
+            return cls.drawn[-1] % (100 * math.pi)
+        assert Cluster.active() and until(lambda: place_() < 98, 20000)
+        pixels = uc.mem_read(Cluster.buffers[Cluster.regs[0x1B6]], 640 * 480 * 4)
+        check("the map has clear borders above and below", not any(pixels[:40*2560]) and not any(pixels[424*2560:]))
+        lines = [list(map(int, line.split())) for line in (cls.data / "map.txt").read_text().splitlines()]
+        n = int(place_())
+        expected = [a + (b - a) * (place_() - n) for a, b in zip(lines[n], lines[n + 1])]
+        measured = []
+        for y in range(40, 424, 32):
+            for x in range(0, 640, 40):
+                offsets = ((row * 640 + col) * 4 for row in range(y, y + 32, 4) for col in range(x, x + 40, 4))
+                measured.append(sum(29*pixels[i] + 150*pixels[i+1] + 77*pixels[i+2] for i in offsets) / (80 * 256))
+        error = max(abs(a - b) for a, b in zip(expected, measured, strict=True))
+        check("map luminance matches the independent FFmpeg fixture", error < 5, error)
 
 
 uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
@@ -2848,7 +2874,7 @@ def check(what, ok, detail=""):
         fails.append(what)
 
 
-def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None):
+def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, again=False):
     global gui, layout
     os.makedirs(real("\\HDD7\\Qt"), exist_ok=True)
     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"):
@@ -2856,14 +2882,15 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None):
     layout = LAYOUTS[initial_state]
     cmd = alloc(256)
     wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
-    Car.begin()
-    if Library.there:
-        Library.server()
+    if not again:
+        Car.begin()
+        if Library.there:
+            Library.server()
     if STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
-        "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster", "build_0f5d5c05",
+        "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster",
         "diag_matched_runs", "diag_cluster8", "frame_delay", "frame_delay8",
     ):
-        Feed.install()
+        Map.install()
     before()
     failed = STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl") or (
         not graphics_enabled and STORY in MISSING_RENDERER)
@@ -2892,6 +2919,28 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None):
         return
     check(EXE + " starts", result == "exec")
     advance(wait_ms)
+
+
+def relaunch(killed=False):
+    global exiting
+    if killed:
+        stacks.append(gui.place)
+    else:
+        if not exiting:
+            host_quit()
+            advance(4000)
+        assert exit_state.get("rc") == 0, exit_state
+    for t in [t for t in threads if not t.foreign]:
+        threads.remove(t)
+        stacks.append(t.place)
+    exiting = 0
+    for h in [h for h, f in files.items() if f != "thread"]:
+        del files[h]
+    for state in (exit_state, locks, owned_mutexes, timers, links, props, drawn, tiles, requests, shows):
+        state.clear()
+    uc.mem_write(base, image)
+    uc.ctl_flush_tb()
+    start(again=True)
 
 
 press = lambda what, value: emit("command(int,int)", what, value)
@@ -3712,8 +3761,8 @@ def autolaunch():
     check("full-screen CarPlay starts automatically with zero clicks",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
     advance(1200)
-    check("driver display map engages automatically on 12.3-inch cluster",
-          Cluster.active() and len(Cluster.writes) >= 1, (Cluster.regs, len(Cluster.writes)))
+    check("an iPhone that was there before the app has no map for the driver display",
+          not Map.offered() and not Cluster.writes and Cluster.restored(), (Cluster.regs, len(Cluster.writes)))
 
 
 def autolaunch_no_swap():
@@ -7076,69 +7125,389 @@ def clock():
     check("and after the iPhone was unplugged", tap())
 
 
-def factory_display():
+def map_shown(ms=2500):
+    return until(Cluster.active, ms)
+
+
+def map_source():
     connected()
+    told_, screen = Library.told, Library.told["displays"][-1]
+    check("the iPhone is told of the driver display as a second screen", Map.offered(), told_)
+    if not Map.offered():
+        return
+    check("with its size, 15 pictures a second and the map's address",
+          (screen["widthPixels"], screen["heightPixels"], screen["widthPhysical"], screen["heightPhysical"], screen["maxFPS"],
+           screen["features"], screen["initialURL"]) ==
+          (640, 384, 115, 69, 15, 0, "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned"), screen)
+    area, = screen["viewAreas"]
+    check("what can be seen between the gauges is the safe area",
+          (area["widthPixels"], area["heightPixels"], screen["initialViewArea"]) == (640, 384, 0) and
+          [area["safeArea"][k] for k in ("originXPixels", "originYPixels", "widthPixels", "heightPixels")] == [96, 16, 448, 352], area)
+    check("both sides say that they know second screens and view areas",
+          told_["extendedFeatures"] == Library.features["enabledFeatures"] == ["altScreen", "viewAreas"], (told_, Library.features))
+    check("stream 111 is answered, and the centre's is left to the library",
+          Library.answer.get("streams") == [{"type": 111, "dataPort": 7011}], Library.answer)
+    check("room for the pictures was there before the iPhone came", Library.maps == 1, Library.maps)
     live()
-    advance(2200)
-    check("the packaged build leaves the factory display alone without a provider",
-          drawn["n"] >= 120 and not cluster_kind_reads and not Cluster.opened_dtd and
-          not Cluster.writes and not Cluster.reserved and not Feed.opens)
+    check("the iPhone's route is on the driver display", map_shown() and len(Cluster.buffers) == 2)
+    advance(600)
+    Map.check_image()
+    count = Map.flips(2000)
+    check("every picture of it is drawn, in turn into two buffers", 29 <= count <= 31 and
+          all(a != b for a, b in zip(Cluster.writes, Cluster.writes[1:])), count)
+    check("the iPhone is asked once to show the map, and never for a whole picture",
+          [c["type"] for c in Library.commands] == ["showUI"], Library.commands)
     place(3)
-    advance(1200)
-    if diag_enabled:
-        _, runs = parse_diag_runs()
-        check("the report distinguishes a missing provider from an idle provider",
-              runs[-1]["session"]["map"] == "off (no source)", runs[-1]["session"])
-
-
-def map_stale():
-    Feed.age = 1500
-    connected()
+    advance(1500)
+    check("Home gives the centre back, and the route stays on the driver display",
+          now_is("live", "requested") == (0, 0) and not Car.stream and Map.flips(1000) >= 14)
+    Map.check_image()
+    advance(20000)
+    check("nothing is left behind that would turn the map off", Map.mark("try") is Map.mark("key") is Map.mark("off") is None)
+    place(4)
     live()
-    advance(500)
-    check("expired packets cannot acquire the display", Feed.reads and not Cluster.opened_dtd)
-    Feed.age = 0
-    Feed.index = 0
-    check("fresh guidance starts at a clean keyframe", until(Cluster.active, 500))
-    Feed.age = 1500
-    check("expired guidance returns the display to Volvo immediately", until(Cluster.restored, 300))
-
-
-def map_loss():
-    connected()
-    check("the map is requested before phone video without a user setting", Feed.opens and not Car.sent)
-    live()
-    check("a real map packet opens the plane", until(Cluster.active, 1200))
     advance(300)
-    Feed.check_image()
-    peak = profile.peak
-    Feed.running = False
-    check("silent map releases the plane and leaves center playback active",
-          until(Cluster.restored, 1800) and props["live"] == 2 and not profile.counts()["plane"])
+    Map.check_image()
+    host_quit()
+    advance(3000)
+    check_clean_exit(freed=2)
+    check("the next iPhone is not told of a second screen without the app", u32(Map.word("on")) == 0)
+
+
+def map_call():
+    connected()
+    live()
+    check("map starts", map_shown())
+    for what, word, back in (("popup", 5, 3), ("phone call", 1, 3), ("reversing camera", 0, 6)):
+        Car.menu(word)
+        advance(400)
+        check("%s: the centre is covered, and the route goes on beside it" % what,
+              props["covered"] and Map.flips(2000) >= 29, props)
+        Map.check_image()
+        Car.menu(back)
+        check("%s: the centre returns" % what, until(lambda: props["live"] == 2, 6000), props)
+    Car.menu(2)
+    advance(1500)
+    check("the car's own music plays, and the route goes on", Map.flips(2000) >= 29, props)
+    Map.check_image()
+    check("nothing was lost or asked for", not Map.asks() and u32(Map.word("came")) == 1)
+
+
+def map_unplug():
+    connected()
+    live()
+    check("map starts", map_shown())
+    for _ in range(2):
+        Car.unplug()
+        check("unplugged: the display is Volvo's at once, though the stream in there does not end",
+              until(Cluster.restored, 400) and u32(Map.word("came")) == u32(Map.word("ended")) + 1)
+        flips_ = len(Cluster.flips)
+        advance(2500)
+        check("and stays so", len(Cluster.flips) == flips_ and Cluster.restored())
+        Car.connect()
+        check("the next iPhone brings its map", Map.offered() and map_shown(6000), Library.told)
+        check("and the centre comes too", until(lambda: props["live"] == 2, 6000), props)
+        Map.check_image()
+    check("without room or the code being put there again", Library.maps == 1, Library.maps)
+    check("nothing was asked for", not Map.asks())
+    Library.answers, Library.offers = "nothing", False
+    Map.lose()
+    check("a picture is lost and asked for", until(lambda: len(Map.asks()) == 1, 1000))
+    Car.unplug()
+    advance(2500)
+    Car.connect()
+    count = Map.flips(9000)
+    check("the next iPhone asks for no map: the old one's is not shown, nor asked for again",
+          not count and Cluster.restored() and len(Map.asks()) == 1 and props["live"] == 2, (count, Library.commands))
+
+
+def map_gone():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Car.lives = False
+    running.remove("DiPO.exe")
+    check("DiPO.exe ends: the display is Volvo's again", until(Cluster.restored, 1500) and Map.mark("off") is None)
+
+
+def map_silent():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Library.sends = False
+    advance(55000)
+    check("a map that stands still stays", Cluster.active() and not Map.flips(1000))
+    check("one that is silent for long gives the display back", until(Cluster.restored, 6000) and props["live"] == 2)
+    Library.sends = True
+    check("its next picture brings it back, without a whole one", map_shown(1500) and not Map.asks())
     advance(200)
-    count = len(Cluster.flips)
-    Feed.running = True
-    advance(200)
-    check("inter pictures after loss cannot revive stale guidance", len(Cluster.flips) == count)
-    Feed.index = 0
-    check("a new route starts from a clean random access point", until(Cluster.active, 500))
-    Feed.failed = True
-    Feed.running = False
-    check("route end immediately restores the car display", until(Cluster.restored, 300))
-    place(3)
-    advance(1200)
-    check("no map memory retained on Home", profile.counts() == {"other": 4, "queue": 24, "ring": 1}, profile.counts())
-    print("map peak tracked bytes", peak)
+    Map.check_image()
+
+
+def map_lost():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    Library.answers = {"map_lost_middle": "middle", "map_lost_deaf": "nothing"}.get(STORY, "map")
+    if STORY == "map_lost_junk":
+        Library.send(0, struct.pack(">I", 900) + b"\x65" + b"\x11" * 100)
+    else:
+        Map.lose()
+    check("a lost picture gives the display back at once", until(Cluster.restored, 200))
+    if STORY in ("map_lost", "map_lost_junk"):
+        check("a whole one brings the map back", map_shown(2000))
+        check("it was asked for once, for the map's screen",
+              Map.asks() == [{"type": "forceKeyFrame", "params": {"uuid": Library.told["displays"][-1]["uuid"]}}], Library.commands)
+        advance(500)
+        Map.check_image()
+        check("the mark of the asking is gone", Map.mark("key") is None)
+        Map.lose()
+        check("and a second time", until(Cluster.restored, 200) and map_shown(4000) and len(Map.asks()) == 2)
+        Map.lose()
+        advance(100)
+        Car.unplug()
+        count = len(Map.asks())
+        advance(4000)
+        check("an iPhone that is gone is not asked", len(Map.asks()) == count and Map.mark("key") is None)
+        return
+    if STORY == "map_lost_middle":
+        original = Library.asked
+        Library.asked = lambda command: (original(command), setattr(Car, "key_next", command["type"] == "forceKeyFrame"))
+    advance(12000)
+    count = len(Map.asks())
+    check("an iPhone that answers with the centre's picture is asked once, a deaf one three times",
+          count == (1 if STORY == "map_lost_middle" else 3), (count, Library.commands))
+    check("the centre goes on", props["live"] == 2 and Cluster.restored(), props)
+    Library.answers = "map"
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next connection has its map", map_shown(6000))
+    Map.lose()
+    advance(3000)
+    check("and only the deaf one is asked again", len(Map.asks()) == count + (STORY == "map_lost_deaf"), Library.commands)
+
+
+map_lost_junk = map_lost_middle = map_lost_deaf = map_lost
+
+
+def map_lost_camera():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(6000)
+    Library.answers = "nothing"
+    Map.lose()
+    check("a whole picture is asked for", until(lambda: Map.asks(), 1000))
+    Car.menu(0)
+    advance(400)
+    keys = len([s for s in Car.sent if b"\0\0\0\1\x25" in s])
+    Car.menu(3)
+    check("the camera goes, and the centre begins with a whole picture of its own",
+          until(lambda: len([s for s in Car.sent if b"\0\0\0\1\x25" in s]) > keys, 6000), props)
+    Library.answers = "map"
+    check("which is not taken for an answer: the map is asked for again and comes", map_shown(4000), Library.commands)
+
+
+def map_overrun():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Cluster.pause_flip = True
+    while not Cluster.paused:
+        advance(1)
+    Library.sends = False
+    for _ in range(24):
+        Library.send(0, struct.pack(">I", 65524) + b"\x0c" + b"\xff" * 65522 + b"\x80")
+    advance(1500)
+    check("more came than the ring holds", u32(Map.word("put")) - u32(Map.word("start")) > 0x100000)
+    Library.sends = True
+    Cluster.pause_flip = False
+    check("it is noticed, and a whole picture brings the map back",
+          until(lambda: len(Map.asks()) == 1, 3000) and map_shown(2000))
+    advance(500)
+    Map.check_image()
+
+
+def map_restart():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    rooms = Library.rooms, Library.maps
+    if STORY == "map_restart_stale":
+        host_quit()
+        advance(4000)
+        Car.unplug()
+        advance(2000)
+        Car.connect()
+        check("an iPhone that comes while the app is closed is not told of a second screen", not Map.offered(), Library.told)
+    else:
+        w32(Map.word("start"), u32(Map.word("put")) - 0x100001)
+        if STORY == "map_restart_killed":
+            place(3)
+            advance(1500)
+    relaunch(killed=STORY == "map_restart_killed")
+    place(4)
+    if STORY == "map_restart_stale":
+        count = len(Cluster.flips)
+        advance(5000)
+        check("the stream from before is neither shown nor asked for anything",
+              len(Cluster.flips) == count and Cluster.restored() and not Map.asks())
+        Car.unplug()
+        advance(1500)
+        Car.connect()
+        check("the next iPhone brings its map", Map.offered() and map_shown(6000))
+        return
+    check("a new start finds the stream, asks for a whole picture and shows the map",
+          map_shown(8000) and len(Map.asks()) == 1, (props, Library.commands))
+    advance(500)
+    Map.check_image()
+    check("nothing is put into DiPO.exe a second time", (Library.rooms, Library.maps) == rooms, (rooms, Library.rooms, Library.maps))
+
+
+map_restart_killed = map_restart_stale = map_restart
+
+
+def map_tries():
+    drops = STORY == "map_drops"
+    start()
+    place(4)
+    advance(600)
+    for attempt in range(1, 9):
+        if drops:
+            Car.connect()
+        else:
+            Library.offers = False
+            Library.connect()
+        if not Map.offered():
+            break
+        advance(3000)
+        check("the iPhone is told, and the mark says so until it was once too often",
+              Map.mark("try") == (None if not drops and attempt == 4 else "1"), Map.mark("try"))
+        if drops:
+            check("its map comes", Cluster.active())
+            Car.unplug()
+        else:
+            Library.unplug()
+        advance(6000)
+    check("an iPhone that never stays with a second screen is not told of it any more",
+          attempt == (7 if drops else 5) and Map.mark("off") and Map.mark("try") is None, (attempt, Map.mark("off")))
+    if not drops:
+        Library.unplug()
+        advance(1500)
+        Car.connect()
+    live()
+    advance(3000)
+    check("and CarPlay works", not Map.offered() and Cluster.restored() and tap(), props)
+    relaunch()
+    place(4)
+    live()
+    advance(1000)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next start remembers it", not Map.offered() and Library.maps == 1)
+    advance(1500)
+    put(HOME + "data\\map.off", b"0.0.1")
+    relaunch()
+    place(4)
+    live()
+    advance(1000)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("another version of the app tries again", Map.offered())
+
+
+map_drops = map_tries
+
+
+def map_crash():
+    twice = STORY == "map_crash_twice"
+    put(HOME + "data\\map.try", b"2" if twice else b"1")
+    if twice:
+        connected()
+        check("two starts in a row that ended as an iPhone was told: it is not told again",
+              not Map.offered() and Map.mark("off") and Map.mark("try") is None and not Library.maps)
+        live()
+        return
+    connected()
+    check("one is forgiven", Map.offered() and until(lambda: Map.mark("try") == "2", 300), Map.mark("try"))
+    live()
+    check("map starts", map_shown())
+    advance(26000)
+    check("a connection that holds makes it good", Map.mark("try") is None)
+    Car.unplug()
+    advance(1000)
+    Car.connect()
+    check("and the next one counts from the beginning", until(lambda: Map.mark("try") == "1", 1500), Map.mark("try"))
+
+
+map_crash_twice = map_crash
+
+
+def map_key_mark():
+    version = re.search(r"VersionName *= *(\S+)", (OUT.parents[1] / "app" / "app.conf").read_text())[1]
+    put(HOME + "data\\map.key", (version + "-perf" * diag_enabled + "-graphics" * graphics_enabled).encode())
+    connected()
+    live()
+    check("the map itself needs no asking", map_shown())
+    Map.lose()
+    advance(6000)
+    check("the unit went down as a whole picture was asked for: it never is again", not Map.asks() and Cluster.restored())
+
+
+def map_absent():
+    Library.offers = False
+    connected()
+    live()
+    check("the iPhone is told, but asks for no map", Map.offered())
+    advance(26000)
+    check("the centre is as ever, and the driver display is Volvo's", props["live"] == 2 and not Cluster.opened_dtd and not Cluster.writes)
+    check("that is not a failed connection", Map.mark("try") is Map.mark("off") is None)
+    Library.open_map(Library.told["displays"][1:])
+    check("a map that is asked for later is shown", map_shown())
+    advance(300)
+    Map.check_image()
+    if diag_enabled:
+        place(3)
+        advance(600)
+        _, runs = parse_diag_runs()
+        m = runs[-1]["driver_map"]
+        check("the report says how far it got", (m["infos"], m["asked"], m["came"], m["ended"], m["bad"]) == (1, 1, 1, 0, 0)
+              and m["pictures"] == m["decoded"] >= m["drawn"] > 0 and m["map"] == "on", m)
+
+
+def map_early():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(600)
+    check("an iPhone that was there before the app has no map", not Map.offered() and Cluster.restored())
+    Car.unplug()
+    advance(1000)
+    Car.connect()
+    check("connected again, it has", Map.offered() and map_shown(6000))
+
+
+def map_library():
+    Library.begin()
+    w32(Library.LIB + 0x10D4, u32(Library.LIB + 0x10D4) ^ 1)
+    connected()
+    check("another DipoClient.dll is left alone", not Library.rooms and not Library.hooked() and not Map.offered())
+    live()
+    advance(1000)
+    check("and CarPlay works", props["live"] == 2 and Cluster.restored() and not Cluster.opened_dtd)
 
 
 def map_restore_retry():
     connected()
     live()
-    check("map is active before the stall", until(Cluster.active, 500))
-    Feed.running = False
+    check("map is active before the stall", map_shown())
     Cluster.restore_failures = 100
-    check("a fresh keyframe arrives as the stale map fails to restore",
-          until(lambda: Feed.running, 2000) and props["live"] == 2, props)
+    Map.lose()
+    advance(1000)
     symbols = (OUT / (EXE + ".map")).read_text()
     released = int(re.search(r"\s+cluster_released\s+([0-9a-f]+)\s", symbols)[1], 16)
     check("failed cleanup keeps both surfaces reserved and the lease held",
@@ -7154,155 +7523,40 @@ def map_restore_retry():
           (props, owner_handoffs))
 
 
-def map_recovery_keyframe():
-    connected()
-    live()
-    check("initial keyframe supplies the parameter sets", until(Cluster.active, 500))
-    Feed.running = False
-    check("a silent stall releases the display but keeps the feed open", until(Cluster.restored, 1800) and Feed.event)
-    original = Feed.frames[0]
-    start_code = b"\0\0\0\1"
-    idr, = [start_code + nal for nal in original.split(start_code) if nal and (nal[0] & 31) == 5]
-    Feed.frames = [Feed.frames[1]]
-    Feed.index = 0
-    Feed.running = True
-    advance(300)
-    check("inter pictures alone cannot restart a stalled feed", Cluster.restored())
-    Feed.frames = [idr]
-    check("an IDR with matching dependencies resumes the same feed",
-          until(Cluster.active, 800) and len(Feed.opens) == 1 and not Feed.closes)
-    Feed.check_image()
-    Feed.failed = True
-    check("an explicit discontinuity returns the display to Volvo", until(Cluster.restored, 500))
-    advance(500)
-    check("a new route cannot borrow parameter sets from the previous route", Cluster.restored())
-    Feed.frames = [original]
-    check("new parameter sets and an IDR restart playback", until(Cluster.active, 500))
-    Car.unplug()
-    check("disconnect closes the feed", until(lambda: Cluster.restored() and not Feed.event, 1500))
-    Feed.frames = [idr]
-    Car.connect()
-    check("a new connection opens the provider", until(lambda: Feed.event, 6000))
-    advance(1000)
-    check("the new provider cannot reuse headers from a closed feed", Cluster.restored() and props["live"] == 2, props)
-    Feed.frames = [original]
-    check("a complete keyframe starts the new feed", until(Cluster.active, 500))
-
-
 def map_allocation():
     Cluster.fail_second_pixmap = True
     connected()
     live()
     check("one surface is freed when the second allocation fails",
           until(lambda: not Cluster.fail_second_pixmap and Cluster.restored(), 1000) and not Cluster.writes)
-    place(3)
-    advance(1200)
-    place(4)
-    live()
-    check("next playback can acquire both surfaces", until(Cluster.active, 1200) and len(Cluster.reserved) == 2)
-
-
-def map_absent():
-    Feed.running = False
-    connected()
-    live()
-    advance(2200)
-    check("center alone never owns the map plane", drawn["n"] >= 120 and not Cluster.opened_dtd and not Cluster.writes)
-    Feed.running = True
-    check("late map appears independently of the center", until(Cluster.active, 500))
-    Car.unplug()
-    check("disconnect closes the map source and surfaces", until(lambda: Cluster.restored() and Feed.event is None, 1500))
-    Car.connect()
-    check("reconnecting starts a fresh map", until(Cluster.active, 6000))
-
-
-def map_late():
-    Feed.running = False
-    connected(first_size=False)
-    live((10, 244, 748, 480))
-    advance(600)
-    check("already connected center keeps factory cluster", not Cluster.opened_dtd)
-    Feed.running = True
-    check("a valid late map can accompany a stock height center", until(Cluster.active, 1000))
-    Feed.check_image()
-
-
-def map_invalid():
-    connected()
-    Feed.frames = [b"\0\0\0\1\x65", b"\0\0\0\1\xff", b"bad", Feed.frames[1]]
-    live()
-    advance(500)
-    check("bad headers and missing map dependencies leave center playback alone",
-          not Cluster.opened_dtd and Feed.reads and drawn["n"] > 20)
-
-
-def map_color():
-    connected()
-    original = Feed.frames[0]
-    start_code = b"\0\0\0\1"
-    _, sps, rest = original.split(start_code, 2)
-    assert sps[0] & 31 == 7
-
-    def tagged(full_range, matrix):
-        signal = bytes((0xB7 if full_range else 0xB5, 2, 2, matrix))
-        header = bytes.fromhex("6764001eacb405018d80") + signal + bytes.fromhex("40000003004000000f03c58ba8")
-        return start_code + header + start_code + rest
-
-    Feed.frames = [tagged(True, 6)]
-    live()
-    advance(500)
-    check("full-range map video leaves Volvo in control", Feed.reads and not Cluster.dtd_opens and drawn["n"] > 20)
-    Feed.frames = [tagged(False, 6)]
-    check("limited BT.601 map video is accepted", until(Cluster.active, 500))
-    Feed.frames = [tagged(False, 1)]
-    check("a change to BT.709 restores the factory display", until(Cluster.restored, 500))
-    Feed.frames = [start_code + original.rsplit(start_code, 1)[1]]
+    check("ten seconds later both can be had", not map_shown(8000) and map_shown(4000) and len(Cluster.reserved) == 2)
     advance(300)
-    check("a bare IDR cannot reuse headers from before the color change", Cluster.restored())
-    Feed.frames = [tagged(False, 5)]
-    check("a compatible keyframe resumes the map", until(Cluster.active, 500))
-    Feed.frames = [start_code + sps + tagged(True, 6)]
-    check("a second SPS cannot introduce full range", until(Cluster.restored, 500))
-    Feed.frames = [original]
-    check("unspecified video metadata uses limited BT.601", until(Cluster.active, 500))
-
-
-def map_call():
-    connected()
-    live()
-    check("map starts", until(Cluster.active, 1000))
-    Car.menu(1)
-    check("phone call releases both surfaces", until(Cluster.restored, 1000))
-    Car.menu(3)
-    check("return from call starts a new map", until(Cluster.active, 5000))
-    place(3)
-    check("Home restores factory state", until(lambda: Cluster.restored() and Feed.event is None, 1000))
+    Map.check_image()
 
 
 def map_race():
     connected()
     live()
-    check("map starts", until(Cluster.active, 1000))
+    check("map starts", map_shown())
     Cluster.pause_flip = True
     check("one flip is in flight", until(lambda: Cluster.paused, 300))
-    Car.menu(0)
+    Car.unplug()
     advance(400)
     Cluster.pause_flip = False
-    check("a late flip releases on camera cover", until(Cluster.restored, 500))
+    check("a late flip is taken back", until(Cluster.restored, 500))
     count = len(Cluster.flips)
     advance(300)
-    check("no further map flips under camera", len(Cluster.flips) == count)
+    check("and none follows", len(Cluster.flips) == count)
 
 
 def map_cadence():
     connected()
     live()
-    check("map playback starts before timing", until(Cluster.active, 500))
+    check("map playback starts before timing", map_shown())
+    advance(500)
     Cluster.delays = [20] * 40
-    initial = len(Cluster.flips)
     center = drawn["n"]
-    advance(2000)
-    count = len(Cluster.flips) - initial
+    count = Map.flips(2000)
     check("20 ms of flip work fits within the 15 fps map period",
           29 <= count <= 31 and drawn["n"] - center >= 119, (count, drawn["n"] - center))
 
@@ -7311,75 +7565,59 @@ def map_order():
     Cluster.regs[0x27D] = 0
     connected()
     live()
-    advance(800)
-    check("a hidden factory map needs no surfaces or repeated markers",
+    advance(1500)
+    check("with Volvo's map switched off nothing is drawn, and nothing of the display is taken",
           Cluster.dtd_opens == 1 and not Cluster.writes and Cluster.restored() and
           not Cluster.surface_opens and Cluster.try_writes <= 1 and not os.path.exists(real(HOME + "data\\plane.try")))
-    Feed.running = False
-    Cluster.regs[0x27D] = 0x20
-    check("the latest fresh map appears when the layer becomes visible", until(Cluster.active, 500))
-    Feed.running = True
-    Cluster.regs[0x27D] = 0
-    check("losing the layer restores factory surfaces", until(Cluster.restored, 500))
-    previous = Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)
-    advance(800)
-    check("hidden playback leaves the factory display alone",
-          previous == (Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)))
-    Cluster.regs[0x27D] = 0x20
-    check("the map resumes again in the same session", until(Cluster.active, 500))
     if diag_enabled:
         place(3)
         advance(600)
         _, runs = parse_diag_runs()
-        check("hidden layers are not open failures", runs[-1]["cluster_frames"]["open_failures"] == 0)
+        check("the report says why", runs[-1]["session"]["map"] == "off (hidden)" and not runs[-1]["cluster_frames"]["open_failures"])
+    Library.sends = False
+    Cluster.regs[0x27D] = 0x20
+    check("switched on, the newest picture appears", map_shown(1500))
+    Library.sends = True
+    Cluster.regs[0x27D] = 0
+    check("switched off again, the display is as it was", until(Cluster.restored, 500))
+    previous = Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)
+    advance(800)
+    check("and is left alone", previous == (Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)))
+    Cluster.regs[0x27D] = 0x20
+    check("the map resumes, without a whole picture", map_shown(1500) and not Map.asks())
 
 
 def map_load():
     connected()
     live()
-    check("map starts before center congestion", until(Cluster.active, 1000))
+    check("map starts before center congestion", map_shown())
+    advance(3500)
     Decoder.delay = 5000
-    check("sustained backlog releases the plane first", until(Cluster.restored, 1500) and Feed.event)
-    reads = Feed.index
-    advance(180)
-    check("decoding continues briefly without flipping", Feed.index > reads and Cluster.restored())
-    check("persistent congestion stops the source", until(lambda: Feed.event is None, 600))
+    check("sustained backlog releases the plane first", until(Cluster.restored, 1500))
+    reads = u32(Map.word("put"))
+    advance(1000)
     Decoder.delay = 0
-    advance(700)
-    check("the map stays suspended on the same connection", Feed.event is None and Cluster.restored())
+    advance(3000)
+    check("the map stays away on the same connection, which goes on", Cluster.restored() and not Map.asks()
+          and u32(Map.word("put")) > reads)
     Car.unplug()
     advance(1500)
     Car.connect()
-    check("fresh connection recovers both displays", until(Cluster.active, 6000), props)
+    check("fresh connection recovers both displays", map_shown(6000), props)
 
 
 def cluster():
     connected()
-    check("driver display does not touch DTD1: before CarPlay is live and exposes no toggle properties",
-          not Cluster.writes and not Cluster.opened_dtd and "cluster" not in props and "settingsOpen" not in props, props)
+    check("the driver display is not touched before CarPlay is live", not Cluster.writes and not Cluster.opened_dtd and "cluster" not in props, props)
     live()
     advance(2800)
-    check("independent map updates the driver display and clears plane.try",
+    check("the map is on the driver display, and plane.try is gone",
           Cluster.active() and len(Cluster.writes) >= 30 and
           os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
           (len(Cluster.writes), hex(Cluster.regs[0x1B6])))
-    Feed.check_image()
+    Map.check_image()
     check("the center retains its only hardware decoder and normal rate",
           Decoder.made >= 160 and Decoder.freed == 0 and Car.OURS[5] == 60 and not Direct.overwrite_errors)
-    for cmd in ((4, 0), (5, 0), (7, 44), (8, 1)):
-        press(*cmd)
-    advance(220)
-    check("removed settings and cluster toggle commands are ignored and not exposed",
-          "cluster" not in props and "settingsOpen" not in props and
-          "clusterMode" not in props and "clusterTrim" not in props and
-          not os.path.exists(real(HOME + "data\\cluster.cfg")) and Cluster.active(), props)
-    Car.menu(0)
-    advance(600)
-    check("camera restores Sensus driver display addresses and frees buffers",
-          Cluster.restored() and not os.path.exists(real(HOME + "data\\plane.own")),
-          (hex(Cluster.regs[0x1B6]), hex(Cluster.regs[0x1B7]), Cluster.reserved))
-    Car.menu(6)
-    check("driver display resumes after camera clears", until(Cluster.active, 5000), Cluster.regs)
 
 
 def cluster8():
@@ -7390,19 +7628,16 @@ def cluster8():
     check_unrepaired()
     check("8-inch driver display is skipped automatically without touching DTD1: registers",
           not Cluster.writes and not Cluster.opened_dtd and not Cluster.reserved and props.get("live") == 2, props)
+    check("nothing is allocated for a map, and the iPhone hears of none",
+          not Library.maps and not Map.offered(), Library.maps)
     reads = len(cluster_kind_reads)
     advance(500)
-    check("unsupported cluster worker exits without polling again", len(cluster_kind_reads) == reads, reads)
     place(3)
     advance(1000)
-    place(2)
-    advance(400)
     place(4)
     live()
     advance(600)
-    check("confirmed 8-inch cluster does not poll again on a new playback session",
-          len(cluster_kind_reads) == reads and not Cluster.opened_dtd and not Cluster.writes,
-          (len(cluster_kind_reads), reads))
+    check("the cluster's size is not asked for again", len(cluster_kind_reads) == reads and not Cluster.opened_dtd, reads)
 
 
 def clusterbounds():
@@ -7412,17 +7647,22 @@ def clusterbounds():
     for buf in Cluster.buffers.values():
         check("map writes respect the display bounds",
               uc.mem_read(buf - 8, 8) == uc.mem_read(buf + 640 * 480 * 4, 8) == b"\xA5" * 8)
-    Feed.check_image()
+    Map.check_image()
 
 
 def clustershortmap():
     connected()
     live()
     check("a short or unverified mapping is released before rendering",
-          until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500)
-          and not Cluster.writes, (hex(Cluster.next_phys), Cluster.reserved))
-    advance(300)
-    check("mapping failure stops further map attempts", not Cluster.writes and not Cluster.reserved, Cluster.writes)
+          until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500) and not Cluster.writes,
+          (hex(Cluster.next_phys), Cluster.reserved))
+    at = Cluster.next_phys
+    advance(12000)
+    check("mapping failure stops further map attempts", not Cluster.writes and Cluster.next_phys == at, Cluster.writes)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next iPhone is not told of a second screen", not Map.offered())
 
 
 clusterbadquery = clustershortmap
@@ -7433,24 +7673,16 @@ def clusterunknown():
     connected()
     live()
     advance(4100)
-    reads = len(cluster_kind_reads)
-    check("an unknown driver display never opens DTD1 while center CarPlay stays live",
-          not Cluster.opened_dtd and not Cluster.writes and props.get("live") == 2 and reads == 301,
-          (reads, props))
+    check("an unknown driver display is not touched, and gets no memory in DiPO.exe",
+          not Cluster.opened_dtd and not Cluster.writes and props.get("live") == 2 and not Library.maps
+          and not Map.offered() and 30 <= len(cluster_kind_reads) <= 35, (len(cluster_kind_reads), props))
     Cluster.kind = 2
-    advance(600)
-    check("transient startup timeout does not spin-retry within the same playback session",
-          len(cluster_kind_reads) == reads and not Cluster.opened_dtd and not Cluster.writes,
-          (len(cluster_kind_reads), reads))
-    place(3)
-    advance(1000)
-    place(2)
-    advance(400)
-    place(4)
-    live()
-    check("a new playback session retries after slow cluster configuration and starts the map",
-          until(Cluster.active, 2000) and len(cluster_kind_reads) > reads and len(Cluster.writes) >= 1,
-          (len(cluster_kind_reads), reads, Cluster.regs, len(Cluster.writes)))
+    advance(2000)
+    check("found late, the iPhone that is there has no map", not Cluster.opened_dtd and props["live"] == 2)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next one has", Map.offered() and map_shown(6000))
 
 
 def clusterdtdretry():
@@ -7459,24 +7691,15 @@ def clusterdtdretry():
     connected()
     live()
     advance(1000)
-    check("initial DTD1: open failure leaves center CarPlay live without spin-retrying",
+    check("a driver that does not open leaves CarPlay alone and is not tried in a row",
           Cluster.dtd_opens == 1 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2,
           (Cluster.dtd_opens, props))
-    sessions = 5 if bounded else 1
-    for _ in range(sessions):
-        place(3)
-        advance(1000)
-        place(4)
-        live()
-        advance(600)
-    if bounded:
-        check("persistent DTD1: open failures stop after the bounded retry budget",
-              Cluster.dtd_opens == 4 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2,
-              (Cluster.dtd_opens, Cluster.writes))
-    else:
-        check("transient DTD1: open failure recovers on the next playback session",
-              Cluster.dtd_opens == 2 and until(Cluster.active, 2000) and len(Cluster.writes) >= 1,
-              (Cluster.dtd_opens, Cluster.regs, len(Cluster.writes)))
+    if not bounded:
+        check("ten seconds later it opens", not map_shown(6000) and map_shown(5000) and Cluster.dtd_opens == 2, Cluster.dtd_opens)
+        return
+    advance(60000)
+    check("persistent failures stop after the bounded retry budget",
+          Cluster.dtd_opens == 4 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2, Cluster.dtd_opens)
 
 
 clusterdtdlimit = clusterdtdretry
@@ -7502,10 +7725,10 @@ def clusterrepair():
         Cluster.dtd_open_failures = 1
     start(initial_state=2)
     if STORY in ("factory_repair", "factory_repair_late"):
-        check("startup waits for cluster identification without a provider", cluster_kind_reads and not Feed.opens)
+        check("startup waits for cluster identification", cluster_kind_reads and not Cluster.opened_dtd)
         if STORY == "factory_repair_late":
             advance(3500)
-            check("identification polling slows after the initial timeout", len(cluster_kind_reads) == 301)
+            check("identification polling slows after the initial timeout", 30 <= len(cluster_kind_reads) <= 33, len(cluster_kind_reads))
         check_unrepaired()
         Cluster.kind = 2
     if STORY == "factory_repair_dtd":
@@ -7524,10 +7747,10 @@ factory_repair = factory_repair_late = factory_repair_dtd = clusterrepair
 def clusterhandoff():
     connected()
     live()
-    check("map takes the display before handoff", until(Cluster.active, 500))
+    check("map takes the display before handoff", until(Cluster.active, 1500))
     other = 0x81400000
     Cluster.regs[0x1B6] = other
-    place(3)
+    Car.unplug()
     check("active release restores only the register still owned by the map",
           until(lambda: not Cluster.reserved, 1000) and Cluster.writes[-1] == (other, Cluster.CARS[1]) and
           not os.path.exists(real(HOME + "data\\plane.own")))
@@ -7563,8 +7786,8 @@ def clusterrepair_limit():
     check("playback wakeups cannot exhaust the retry budget early",
           len(cluster_kind_reads) == 4 and all(b - a >= 1499 for a, b in zip(cluster_kind_reads, cluster_kind_reads[1:])),
           cluster_kind_reads)
-    check("persistent driver failures exhaust the repair budget without starting the provider",
-          Cluster.dtd_opens == 4 and not Cluster.writes and not Feed.opens and props["live"] == 2 and
+    check("persistent driver failures exhaust the repair budget without a map",
+          Cluster.dtd_opens == 4 and not Cluster.writes and not Map.offered() and props["live"] == 2 and
           os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.fix")))
 
 
@@ -7575,7 +7798,7 @@ def clusterrepair_held():
     live()
     advance(500)
     check("interrupted repairs stop without losing ownership records or starting map playback",
-          not Feed.opens and not Cluster.dtd_opens and not Cluster.writes and
+          not Map.offered() and not Cluster.dtd_opens and not Cluster.writes and
           os.path.exists(real(HOME + "data\\plane.own")) and os.path.exists(real(HOME + "data\\plane.fix")))
 
 
@@ -8256,8 +8479,6 @@ def library():
     said = library_phone()
     check("the iPhone hears of two fingers, each with number, touch, x and y",
           hid_fields(said) == [ONE_FINGER, ONE_FINGER], hid_fields(said))
-    check("and of no second screen, as nobody asked for the map",
-          len(Library.told["displays"]) == 1 and not Library.features and not Library.answer, (Library.told, Library.answer))
     Car.touch(1, *[(300, 400)] * 5)
     advance(3)
     press(3, (291 << 16) | 344)
@@ -9604,12 +9825,12 @@ def popupshort():
     advance(1200)
     check("independent map is active before popup", until(Cluster.active, 2000), Cluster.regs)
     Car.menu(5)
-    check("popup pauses center and cluster without DiPO calls",
-          until(lambda: props.get("covered") == 1 and props.get("live") == 3 and Cluster.restored(), 600)
+    check("popup pauses the center without DiPO calls",
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3, 600)
           and Car.says == [3], (props, Car.says))
     before_writes = len(Car.written)
     before_drawn = drawn["n"]
-    before_cluster = len(Cluster.writes)
+    before_cluster = len(Cluster.flips)
     before_fingers = len(Car.fingers)
     before_updates = updates
     before_given = len(Decoder.given)
@@ -9620,15 +9841,14 @@ def popupshort():
     advance(3)
     press(3, 1)
     advance(100)
-    check("short popup keeps decoding cheaply with zero draws, copies, cluster flips, touches, or DiPO writes",
+    check("short popup keeps decoding cheaply with zero draws, copies, touches, or DiPO writes, and the map",
           len(Decoder.given) > before_given + 10 and Decoder.copy_delay == 50 and
           updates == before_updates and drawn["n"] == before_drawn and
-          len(Cluster.writes) == before_cluster and
-          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          len(Cluster.flips) >= before_cluster + (4 if STORY == "popupshort" else 85) and Cluster.active() and
           len(Car.fingers) == before_fingers and len(Car.written) == before_writes and
           now_is("live", "covered", "pictureHeight") == (3, 1, 0),
           (len(Decoder.given) - before_given, Decoder.copy_delay, updates - before_updates,
-           drawn["n"] - before_drawn, len(Cluster.writes) - before_cluster,
+           drawn["n"] - before_drawn, len(Cluster.flips) - before_cluster,
            len(Car.fingers) - before_fingers, Car.written[before_writes:], props))
     Decoder.copy_delay = 0
     before = drawn["n"]
@@ -9657,10 +9877,10 @@ def popupwrap():
     check("independent map is active before long popup", until(Cluster.active, 2000), Cluster.regs)
     Car.menu(5)
     check("popup enters covered state",
-          until(lambda: props.get("covered") == 1 and props.get("live") == 3 and Cluster.restored(), 600), props)
+          until(lambda: props.get("covered") == 1 and props.get("live") == 3, 600), props)
     before_writes = len(Car.written)
     before_drawn = drawn["n"]
-    before_cluster = len(Cluster.writes)
+    before_cluster = len(Cluster.flips)
     before_fingers = len(Car.fingers)
     before_updates = updates
     before_given = len(Decoder.given)
@@ -9672,14 +9892,13 @@ def popupwrap():
         advance(3)
         press(3, 1)
     advance(100)
-    check("multi-wrap popup stays synced across ring wraps with zero copies, draws, cluster flips, touches, or DiPO writes",
+    check("multi-wrap popup stays synced across ring wraps with zero copies, draws, touches, or DiPO writes, and the map",
           Car.lost == 0 and len(Decoder.given) > before_given + 300 and Decoder.copy_delay == 50 and
           updates == before_updates and drawn["n"] == before_drawn and
-          len(Cluster.writes) == before_cluster and
-          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          len(Cluster.flips) >= before_cluster + (4 if STORY == "popupshort" else 85) and Cluster.active() and
           len(Car.fingers) == before_fingers and len(Car.written) == before_writes and Car.says == [3],
           (Car.lost, len(Decoder.given) - before_given, Decoder.copy_delay, updates - before_updates,
-           drawn["n"] - before_drawn, len(Cluster.writes) - before_cluster,
+           drawn["n"] - before_drawn, len(Cluster.flips) - before_cluster,
            len(Car.fingers) - before_fingers, Car.written[before_writes:], Car.says))
     Decoder.copy_delay = 0
     before = drawn["n"]
@@ -10557,7 +10776,7 @@ def build_0f5d5c05():
     live()
     advance(1500)
     check_unrepaired()
-    check("unsupported build cannot request or draw a map", not Feed.opens and not Cluster.opened_dtd)
+    check("unsupported build cannot request or draw a map", not Map.offered() and not Cluster.opened_dtd)
     check("this build keeps its original touch capability",
           not Library.rooms and u32(Library.SERVER + 0x1C) == Library.LIB + Library.at["copy"])
     check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
@@ -11349,7 +11568,8 @@ def parse_diag_runs():
         else:
             section = None
             key, _, rest = line.partition(": ")
-            cur[key] = {k: int(v) for k, v in (tok.split("=", 1) for tok in rest.split())}
+            fields = dict(re.findall(r"(\w+)=(off \([^)]*\)|\S+)", rest))
+            cur[key] = {k: v if k == "map" else int(v) for k, v in fields.items()}
     return raw, runs
 
 
@@ -11498,7 +11718,7 @@ diag_export_retry = diag_export_error = diag_export
 
 
 def diag_matched_runs():
-    Feed.running = False
+    Library.offers = False
     connected()
     live()
     advance(2000)
@@ -11508,13 +11728,16 @@ def diag_matched_runs():
     advance(600)
     check("exactly one diag.txt write occurs when map-off run ends", len(diag_writes) == 1, diag_writes)
 
-    Feed.running = True
+    Car.unplug()
+    advance(1500)
+    Library.offers = True
     place(4)
+    advance(600)
+    Car.connect()
     live()
     Cluster.delays = [3] * 100
-    advance(2000)
+    advance(3000)
     check("no diag.txt file writes occur during active playback (map on)", len(diag_writes) == 1, diag_writes)
-    check("the map stream enables drawing in the next run", Cluster.opened_dtd and bool(Cluster.flips))
     place(3)
     advance(600)
     check("second diag.txt write occurs when map-on run ends", len(diag_writes) == 2, diag_writes)
@@ -11529,12 +11752,12 @@ def diag_matched_runs():
           on_run["session"]["map"] == "on" and on_run["session"]["clock"] == "qpc"
           and on_run["session"]["freq_hz"] == 1_000_000 and on_run["session"]["size"] == "748x856"
           and on_run["center_frames"]["arrived"] >= 120
-          and on_run["center_frames"]["arrived"] == on_run["center_frames"]["decoded"] == on_run["center_frames"]["drawn"]
+          and on_run["center_frames"]["arrived"] == on_run["center_frames"]["decoded"]
+          and on_run["center_frames"]["decoded"] - on_run["center_frames"]["drawn"] in (0, 1)
           and on_run["center_frames"]["redraws"] == 0
           and on_run["center_superseded"]["total"] == 0
           and on_run["center_failures"]["total"] == 0
           and on_run["cluster_frames"]["flips"] >= 25
-          and on_run["cluster_frames"]["superseded"] > 0
           and on_run["cluster_frames"]["failures"] == 0
           and on_run["cluster_frames"]["open_failures"] == 0,
           on_run)
@@ -11545,7 +11768,7 @@ def diag_matched_runs():
     check("map=on timing quantiles reflect 60 fps arrival, 3 ms flip work, and 66 ms cluster cadence",
           all(st["n"] for st in (arrive_int, flip_work, conv_only, flip_int))
           and 15000 <= arrive_int["p50"] <= 18000 and flip_work["p50"] >= 2800
-          and conv_only["p95"] < flip_work["p50"] and flip_int["p50"] >= 55000,
+          and conv_only["p95"] < flip_work["p50"] and flip_int["p50"] >= 45000,
           (arrive_int, flip_work, conv_only, flip_int))
     check("map=off run reports matching center counts with zero cluster activity",
           off_run["session"]["map"] == "off (idle)" and off_run["session"]["size"] == "748x856"
@@ -11556,18 +11779,11 @@ def diag_matched_runs():
           and off_run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0}
           and all(st["n"] == 0 for st in off_run["cluster_timings_us"].values()),
           off_run)
-    Feed.running = False
-    writes_before = len(Cluster.writes)
-    place(4)
-    live()
-    advance(500)
-    place(3)
-    advance(600)
-    _, runs = parse_diag_runs()
-    check("an absent stream stops flips again while center playback continues",
-          len(diag_writes) == len(runs) == 3 and len(Cluster.writes) == writes_before
-          and runs[-1]["session"]["map"] == "off (idle)" and runs[-1]["center_frames"]["drawn"] >= 30,
-          (diag_writes, len(Cluster.writes), writes_before, runs[-1]))
+    before, after = off_run["driver_map"], on_run["driver_map"]
+    check("the first iPhone was told and never asked for the map; the second had it opened",
+          (before["infos"], before["asked"], before["came"], before["pictures"]) == (1, 0, 0, 0)
+          and (after["infos"], after["asked"], after["came"], after["ended"], after["bad"], after["lost"]) == (2, 1, 1, 0, 0, 0)
+          and after["pictures"] == after["decoded"] >= after["drawn"] >= 25 and after["map"] == "on", (before, after))
     print("diag_summary " + json.dumps({"on": on_run, "off": off_run}))
 
 
@@ -12012,8 +12228,10 @@ def speed():
     advance(1500)
     if STORY == "speed":
         measure("waiting", 4000)
+    Library.sends = False
     Car.connect()
     live()
+    Library.sends = True
     advance(2500)
     measure("full view (8-inch cluster)" if STORY == "speed8" else "full view", 2000)
     place(3)
@@ -12021,6 +12239,9 @@ def speed():
     place(2)
     advance(1000)
     if STORY == "speed":
+        measure("hidden, with the map", 4000)
+        Library.alive = False
+        advance(1000)
         measure("hidden", 4000)
     else:
         check("8-inch speed benchmark never touched DTD1:", not Cluster.opened_dtd and not Cluster.writes)

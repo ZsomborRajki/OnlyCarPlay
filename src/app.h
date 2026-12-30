@@ -150,7 +150,6 @@ void map_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8
 
 void cluster_init(void);
 void cluster_wake(void);
-void cluster_disconnect(void);
 void cluster_emergency_restore(void);
 int cluster_released(void);
 int cluster_shutdown(u32 start);

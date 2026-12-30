@@ -28,7 +28,7 @@ static u32 scan_at, scan_end;
 static int scan_valid;
 static u32 first_seen_at, got_prev, got_moved_at;
 static int stream_begun, need_sps, ring_lost, active_has_pps;
-static u32 frames_in;
+static u32 frames_in, keys_in;
 static h264_sps active_sps;
 
 static void clear_prefix(void)
@@ -170,6 +170,7 @@ void ring_set_all_policy(void) { player_policy = PLAYER_ALL; }
 int ring_needs_sps(void) { return need_sps; }
 int ring_was_lost(void) { return ring_lost; }
 u32 ring_frames_in(void) { return frames_in; }
+u32 ring_keys(void) { return keys_in; }
 
 void ring_mark_fresh_key(void)
 {
@@ -476,6 +477,7 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   ring_at = best_key.next;
   scan_valid = 0;
   frames_in++;
+  keys_in++;
   if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
 #if IPLAYVIEW_DIAG
   diag_on_frame_arrive(arrive_t, best_skipped_vcl);
@@ -498,6 +500,7 @@ static void dispatch_frame(u32 len, u32 now)
     return;
   }
   frames_in++;
+  keys_in += f.has_idr;
 #if IPLAYVIEW_DIAG
   if (f.has_vcl) diag_on_frame_arrive(arrive_t, 0);
 #endif

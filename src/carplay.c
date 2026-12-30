@@ -1,6 +1,7 @@
 #include "dipo.h"
 #include "pinch.h"
 #include "into.h"
+#include "navigation.h"
 
 volatile int carplay_link;
 volatile int carplay_size;
@@ -192,12 +193,7 @@ static void mark_restore_failed(void)
   if (!active && !draining) diag_flush();
 }
 
-static void leave_active(int state)
-{
-  int was_active = carplay_live == CARPLAY_LIVE_ACTIVE;
-  carplay_live = state;
-  if (was_active) cluster_wake();
-}
+static void leave_active(int state) { carplay_live = state; }
 
 static void end_session(int reason)
 {
@@ -274,6 +270,7 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent)
   if (uncertain) diag_restore_issue(RESTORE_DIPO_LOST);
   wanted = 0;
   pinch_close();
+  map_gone();
   into_gone();
   *ready = 0;
   active = 0;
@@ -378,12 +375,6 @@ static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
   return elapsed < ACTIVE_POLL_MS ? ACTIVE_POLL_MS - elapsed : 0;
 }
 
-static void worker_wait(int ready, int wait_for_poll, u32 looked, int resume_picture)
-{
-  if (resume_picture && carplay_live != CARPLAY_LIVE_ACTIVE) cluster_wake();
-  ring_wait(worker_wait_ms(ready, wait_for_poll, looked));
-}
-
 static int wait_for_shell(void)
 {
   u32 next = 0;
@@ -412,7 +403,7 @@ static DWORD carplay_worker(void *unused)
   (void)unused;
   sys_touch_stack(8);
   if (!wait_for_shell()) return 0;
-  for (int wait_for_poll = 0, resume_picture = 0;; worker_wait(ready, wait_for_poll, looked, resume_picture)) {
+  for (int wait_for_poll = 0, resume_picture = 0;; ring_wait(worker_wait_ms(ready, wait_for_poll, looked))) {
     resume_picture = 0;
     wait_for_poll = 0;
     u32 now = GetTickCount();
@@ -434,7 +425,10 @@ static DWORD carplay_worker(void *unused)
       searched = now;
       rival = dipo_rival_running();
     }
-    if (rival) wanted = 0;
+    if (rival) {
+      wanted = 0;
+      map_end();
+    }
     if (gl_view_state < 0) {
       refused = 1;
       carplay_link = CARPLAY_LINK_CLOSED;
@@ -500,6 +494,7 @@ static DWORD carplay_worker(void *unused)
     if (ending) {
       if (active || draining) continue;
       pinch_close();
+      map_end();
       dipo_close();
       dipo_release_owner();
       ending = 2;
@@ -533,7 +528,6 @@ static DWORD carplay_worker(void *unused)
         continue;
       }
       active = 1;
-      cluster_wake();
       looked = now - 250;
     }
     dipo_state before_poll;
@@ -570,6 +564,7 @@ poll_again:
       polled = 1;
     }
     pinch_poll(now);
+    map_poll(now);
 observed:
 #if IPLAYVIEW_DIAG
     if (polled) trace_usb_poll();
@@ -896,7 +891,6 @@ pump:
         live_since = now;
         covered_at = 0;
         decoder_set_cover_ts(0);
-        cluster_wake();
       }
       carplay_live = CARPLAY_LIVE_ACTIVE;
       if (now - since > 5000) tries = 0;
@@ -1018,10 +1012,7 @@ void carplay_set_wanted(int on)
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
   wanted = on;
   factory_until = 0;
-  if (!on) {
-    camera_back = CAMERA_NONE;
-    cluster_wake();
-  }
+  if (!on) camera_back = CAMERA_NONE;
   ring_wake();
 }
 
@@ -1031,9 +1022,7 @@ void carplay_set_layout(int full_view, unsigned layout)
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
   if (!full_view) wanted = 0;
   app_layout = layout;
-  int leaving = in_full && !full_view;
   in_full = full_view;
-  if (leaving) cluster_wake();
   ring_wake();
 }
 

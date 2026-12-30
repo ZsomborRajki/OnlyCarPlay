@@ -871,9 +871,7 @@ int dipo_poll(int refused, int recheck)
   if (dipo_st.session <= 1) unanswered_start = 0;
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
-  int disconnected = !phone && carplay_link == CARPLAY_LINK_PHONE;
   carplay_link = refused ? CARPLAY_LINK_CLOSED : (phone ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY);
-  if (disconnected) cluster_disconnect();
   return rival ? DIPO_POLL_RIVAL : DIPO_POLL_OK;
 }
 

@@ -14,7 +14,7 @@ SPEED = str(ROOT / "tests" / "test_speed.py")
 
 DIAG_STORIES = (
     "frame_schedule",
-    "clusterbounds", "clustershortmap", "clusterbadquery",
+    "clustershortmap", "clusterbadquery",
     "diag_export",
     "diag_usb_poll",
     "diag_export_error",
@@ -61,8 +61,8 @@ DIAG_STORIES = (
     "unplugread",
     "unplugstream",
     "unplugreplace",
-    "factory_display",
     "map_order",
+    "map_absent",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",
