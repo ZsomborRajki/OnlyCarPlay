@@ -481,6 +481,7 @@ static int service_direct_release_locked(void)
 {
   if (!__atomic_load_n(&direct_release_req, __ATOMIC_ACQUIRE)) return 0;
   release_direct_cache_gl();
+  if (gl_view_state < 0) gl_ready = -1;
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
   if (ev_direct_released) SetEvent(ev_direct_released);
   return 1;

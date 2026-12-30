@@ -10312,6 +10312,9 @@ def direct_wait_failure():
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
           (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+    symbols = (OUT / (EXE + ".map")).read_text()
+    ready = int(re.search(r"\s+gl_ready\s+([0-9a-f]+)\s", symbols)[1], 16)
+    check("and the picture counts as failed, as after every other GL fault", u32(ready) == 0xFFFFFFFF, u32(ready))
     host_quit()
     advance(5000)
     check_clean_exit()
