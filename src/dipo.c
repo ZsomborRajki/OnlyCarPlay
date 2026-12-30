@@ -7,12 +7,12 @@ enum {
   DIPO_UI_OFFSET = 0x730E8,
   DIPO_SCREENS_OFFSET = 0xA24FC,
   OWNER_STREAM_STOP_MS = 500,
-  CAMERA_ANSWER_MS = 1500,
   FRAME_RATE = 60,
   IPC_ROOM = 0x10400,
   IPC_FREE = 0,
   IPC_CALLED = 1,
-  IPC_DONE = 4
+  IPC_DONE = 4,
+  NO_LOAN = 99
 };
 
 enum { DISPLAY_RELEASE = 10, DISPLAY_STREAM_WAIT, DISPLAY_RELEASE_RESULT };
@@ -55,8 +55,10 @@ static u32 dipo_pid;
 static u32 dipo_screens_addr;
 static u32 pending_echo_at, handoff_screen, handoff_at;
 static u32 claimed_screen;
-static dipo_state camera_hold;
-static u32 camera_held_at;
+static u32 loan_word = NO_LOAN, loan_input;
+static int loan_echo, ipc_words_stay;
+static u32 full_input;
+static int offered_full;
 static struct {
   u32 screen, input, session;
   int restored, confirmed;
@@ -135,6 +137,7 @@ int dipo_write_u32(u32 addr, u32 v)
 void dipo_close(void)
 {
   HANDLE h;
+  dipo_end_loan();
   if (candidate) CloseHandle(candidate);
   candidate = 0;
   sys_lock_enter(&dipo_lock);
@@ -147,6 +150,7 @@ void dipo_close(void)
 
 void dipo_release_owner(void)
 {
+  dipo_end_loan();
   if (owner_mutex) {
     CloseHandle(owner_mutex);
     owner_mutex = 0;
@@ -448,6 +452,7 @@ static void finish_start(int reconciled)
 int dipo_reset_after_loss(int active)
 {
   int uncertain = active && ((IPLAYVIEW_CONNECT_MARKER && connect_mark_input) || dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
+  dipo_end_loan();
   __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
   finish_start(0);
   ipc_last_arg = ipc_news_at = 0;
@@ -456,7 +461,7 @@ int dipo_reset_after_loss(int active)
   dipo_pending_echo = 0;
   handoff_screen = 0;
   claimed_screen = 0;
-  camera_hold.screen = 0;
+  full_input = offered_full = 0;
   carplay_busy = 0;
   dipo_owned_input = input_rect.addr = thread_rect.addr = 0;
   dipo_close();
@@ -516,6 +521,20 @@ static int connect_ipc(void)
 
 static int factory_ready(const dipo_state *source, u32 status);
 
+static int always(void) { return 1; }
+
+static int is_taken(u32 word)
+{
+  return word <= SAID_POPUP && !dipo_status_available(word);
+}
+
+static int is_cover_last(void)
+{
+  return ipc_words_stay && ipc_q && !ipc_q->data[0] && is_taken(ipc_q->data[1]);
+}
+
+static int may_end_loan(void) { return !is_cover_last(); }
+
 static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged, const dipo_state *factory)
 {
   if (!ipc_q && !connect_ipc()) return 0;
@@ -569,7 +588,8 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 t = GetTickCount();
     while (ipc_q->state < 3 && GetTickCount() - t < 2000) Sleep(1);
     st = ipc_q->state;
-    if (!factory && st == IPC_DONE && status == SAID_CARPLAY) {
+    if (st == IPC_DONE && status && !ipc_q->data[0] && ipc_q->data[1] == status) ipc_words_stay = 1;
+    if (!factory && allow != always && st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
       finish_start(0);
       pending_start.confirmed = 0;
@@ -598,16 +618,16 @@ int dipo_start_unanswered(void)
   return unanswered_start;
 }
 
-static u32 resolve_told_screen(u32 client_told, u32 *screens_addr)
+static u32 resolve_told_screen(u32 client_told)
 {
-  if (!*screens_addr && dipo_bld->ui_import) {
+  if (!dipo_screens_addr && dipo_bld->ui_import) {
     u32 imp = 0;
     if (dipo_read(dipo_bld->ui_import, &imp, 4) && imp) {
       u32 lib = imp - DIPO_UI_OFFSET;
-      if (!(lib & 0xFFFu)) *screens_addr = lib + DIPO_SCREENS_OFFSET;
+      if (!(lib & 0xFFFu)) dipo_screens_addr = lib + DIPO_SCREENS_OFFSET;
     }
   }
-  u32 list = *screens_addr ? dipo_u32(*screens_addr) : 0;
+  u32 list = dipo_screens_addr ? dipo_u32(dipo_screens_addr) : 0;
   u32 first = 0;
   if (list) {
     u32 hdr[9];
@@ -626,11 +646,17 @@ static void update_pending_echo(void)
   }
 }
 
-void dipo_poll_cover(void)
+static int read_status(u32 *out)
 {
   u32 status;
-  if (!dipo_read(DIPO_STATUS, &status, 4)) return;
-  dipo_st.status = status;
+  if (!dipo_read(DIPO_STATUS, &status, 4)) return 0;
+  *out = loan_word != NO_LOAN && status == SAID_CARPLAY ? loan_word : status;
+  return 1;
+}
+
+void dipo_poll_cover(void)
+{
+  if (!read_status(&dipo_st.status)) return;
   update_pending_echo();
   carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo;
 }
@@ -647,7 +673,7 @@ static int read_touch_rects(u32 expected, u32 inp[13], u32 cur[4])
   return 1;
 }
 
-static int read_identity_with_cache(dipo_state *out, const dipo_state *expected, u32 *screens_addr)
+static int read_identity(dipo_state *out, const dipo_state *expected)
 {
   u32 globals[25];
   if (!dipo_read(dipo_bld->client, globals, 0x62)) return 0;
@@ -665,14 +691,9 @@ static int read_identity_with_cache(dipo_state *out, const dipo_state *expected,
     client_told = cli[0];
     out->settings = cli[4] ? cli[4] + 0x60 : 0;
   }
-  out->told = resolve_told_screen(client_told, screens_addr);
+  out->told = resolve_told_screen(client_told);
   if (expected && (out->settings != expected->settings || out->told != expected->told)) return 0;
   return 1;
-}
-
-static int read_identity(dipo_state *out, const dipo_state *expected)
-{
-  return read_identity_with_cache(out, expected, &dipo_screens_addr);
 }
 
 static int read_owner(dipo_state *out)
@@ -685,7 +706,7 @@ static int read_owner(dipo_state *out)
 static int read_display(dipo_state *out, int require_status)
 {
   if (!out->owner_pending && !read_owner(out)) return 0;
-  if (!dipo_read(DIPO_STATUS, &out->status, 4)) {
+  if (!read_status(&out->status)) {
     if (require_status) return 0;
     out->status = ~0u;
   }
@@ -734,6 +755,64 @@ int dipo_check_status(u32 expected, int recheck)
   return 0;
 }
 
+/* DiPO.exe passes over a word that it has noted already. So "CarPlay" is noted while the camera or a call has the screen: the menu's closing
+ * "CarPlay" then only sets the mark at input + 0x38, and cannot bring up the factory page. */
+static void lend(const dipo_state *s)
+{
+  loan_echo = dipo_pending_echo == SAID_CARPLAY && ipc_q && ipc_q->data[1] == SAID_CARPLAY;
+  if ((loan_echo && !dipo_write(dipo_bld->ask, &zero_byte, 1)) ||
+      (s->owner == OWNER_CAR && !dipo_write_u32(s->screen + 0x1C, OWNER_CALL)) ||
+      !dipo_write_u32(s->input + 0x38, 0) || dipo_u32(DIPO_STATUS) != s->status ||
+      !dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) return;
+  loan_word = s->status;
+  loan_input = s->input;
+}
+
+void dipo_end_loan(void)
+{
+  u32 word = loan_word, input;
+  loan_word = NO_LOAN;
+  if (word == NO_LOAN || dipo_u32(DIPO_STATUS) != SAID_CARPLAY || !dipo_write_u32(DIPO_STATUS, word)) return;
+  if (!loan_echo && (input = dipo_u32(DIPO_INPUT)) && dipo_u32(input + 0x38) == 1) notify_screen(SAID_CARPLAY, word, always, 0, 0);
+}
+
+static void track_loan(dipo_state *s, int refused)
+{
+  u32 status, mark;
+  int keeps = !refused && (s->session == 3 || s->session == 4) && s->screen && s->input &&
+              carplay_lends(s->input == full_input);
+  if (loan_word != NO_LOAN) {
+    if (!keeps || s->input != loan_input) {
+      dipo_end_loan();
+      return;
+    }
+    if (!dipo_read(DIPO_STATUS, &status, 4) || !dipo_read(s->input + 0x38, &mark, 4)) return;
+    if (status == SAID_CARPLAY) {
+      if (mark == 1 && loan_echo) {
+        loan_echo = 0;
+        dipo_write_u32(s->input + 0x38, 0);
+        return;
+      }
+      if (mark == 1) {
+        if (!notify_screen(SAID_OTHER, SAID_CARPLAY, may_end_loan, 0, 0)) return;
+        dipo_wait_status(SAID_OTHER);
+        dipo_pending_echo = 0;
+        s->selected = 1;
+      } else if (s->owner != OWNER_CAR) {
+        return;
+      } else if (is_cover_last()) { /* the connection has ended and come back */
+        if (dipo_write_u32(s->screen + 0x1C, OWNER_CALL)) s->owner = OWNER_CALL;
+        return;
+      } else if (!dipo_write_u32(DIPO_STATUS, SAID_OTHER)) return;
+      if (!dipo_read(DIPO_STATUS, &status, 4) || status == SAID_CARPLAY || !read_owner(s)) return;
+    }
+    loan_word = NO_LOAN;
+    s->status = status;
+  }
+  if (keeps && is_taken(s->status) &&
+      (s->owner == OWNER_LENT || s->owner == OWNER_CALL || (s->owner == OWNER_CAR && s->status <= SAID_CALL && is_cover_last()))) lend(s);
+}
+
 int dipo_poll(int refused, int recheck)
 {
   dipo_state next = {0};
@@ -744,8 +823,10 @@ int dipo_poll(int refused, int recheck)
                        next.session <= 1 && !next.stream && next.screen == dipo_st.screen;
   if (!read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
   if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
+  if (next.session < dipo_st.session) full_input = 0;
+  next.selected = next.status == SAID_CARPLAY;
+  if (!recheck) track_loan(&next, refused);
   dipo_st = next;
-  if (camera_hold.screen && dipo_st.owner != OWNER_PHONE) camera_hold.screen = 0;
   update_pending_echo();
   if (handoff_screen != dipo_st.screen || (dipo_st.owner != OWNER_LENT && dipo_st.owner != OWNER_CALL) ||
       (dipo_st.status <= SAID_OTHER && !dipo_status_available(dipo_st.status))) handoff_screen = 0;
@@ -841,6 +922,9 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
         memcmp(cur, visible, sizeof cur)) return DIPO_SIZE_ERR;
   }
   if (!ok) return DIPO_SIZE_ERR;
+  if (on && dipo_st.session > 1) {
+    if (carplay_w == FULL_W || offered_full) full_input = carplay_w == FULL_W && carplay_h != FULL_H ? 0 : dipo_st.input;
+  } else offered_full = on && !update_told && !update_settings;
   return on ? (visible_full ? 2 : 1) : 0;
 }
 
@@ -1101,29 +1185,6 @@ int dipo_usb_ready(int streaming)
          dipo_read(DIPO_STREAM, &stream, 1) && !!stream == streaming;
 }
 
-int dipo_camera_ready(const dipo_state *source, int reserved)
-{
-  dipo_state current;
-  u8 ask;
-  u32 screens_addr = 0;
-  volatile ipc_queue *queue = __atomic_load_n(&ipc_q, __ATOMIC_ACQUIRE);
-  return read_identity_with_cache(&current, source, &screens_addr) &&
-         dipo_read(dipo_bld->ask, &ask, 1) && !ask &&
-         read_owner(&current) && (!reserved || current.owner == OWNER_PHONE) &&
-         dipo_u32(current.input + 0x38) == 1 && (!queue || queue->state == IPC_FREE) &&
-         dipo_u32(DIPO_STATUS) == SAID_CARPLAY && dipo_u32(current.screen + 0x58) == SAID_CARPLAY;
-}
-
-static int camera_menu_ready(void)
-{
-  u32 thread = dipo_u32(dipo_st.input + 8);
-  return dipo_st.status == SAID_CARPLAY && !dipo_pending_echo && !dipo_taken &&
-         dipo_release_pending && !pending_start.screen && stop_identity() &&
-         dipo_owned_input == dipo_st.input && thread && (!thread_rect.addr || thread_rect.addr == thread + 0xF0) &&
-         dipo_u32(dipo_st.input + 0x38) == 1 && dipo_u32(dipo_st.screen + 0x58) == SAID_CARPLAY &&
-         (!ipc_q || ipc_q->state == IPC_FREE) && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
-}
-
 int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode)
 {
   dipo_state current;
@@ -1133,22 +1194,14 @@ int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode)
       (dipo_st.session != 3 && dipo_st.session != 4) || dipo_own_status || unanswered_start ||
       (mode == DIPO_USB_GAP && (!dipo_taken || !dipo_release_pending || pending_start.screen || !stop_identity())) ||
       !read_identity(&current, &dipo_st) || current.stream) return 0;
-  if (!(mode == DIPO_CAMERA_RETURN ? camera_menu_ready() : usb_menu_ready())) return DIPO_COVERED;
+  if (!usb_menu_ready()) return DIPO_COVERED;
   if (!dipo_read(dipo_bld->ask, &ask, 1) || ask || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
       dipo_u32(DIPO_INPUT) != dipo_st.input || !dipo_read(DIPO_STREAM, &stream, 1) || stream ||
-      (mode == DIPO_CAMERA_RETURN && (!read_identity(&current, &dipo_st) || current.stream || !camera_menu_ready())) ||
       !dipo_read(dipo_st.screen + 0x1C, &owner, 4) || owner != OWNER_CAR ||
       dipo_u32(DIPO_STATUS) != dipo_st.status || !allow() ||
       !dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) return 0;
   if (mode == DIPO_USB_GAP) dipo_taken = dipo_release_pending = 0;
   dipo_st.owner = OWNER_PHONE;
-  if (mode == DIPO_CAMERA_RETURN) {
-    camera_hold = dipo_st;
-    camera_held_at = GetTickCount();
-    dipo_prev_status = SAID_CARPLAY;
-    if (!read_identity(&current, &dipo_st) || !camera_menu_ready() ||
-        dipo_u32(dipo_st.screen + 0x1C) != OWNER_PHONE || !allow()) return 0;
-  }
   return 1;
 }
 
@@ -1300,37 +1353,13 @@ static int await_phone_start(int *had_view, int *timed_out, u32 wait_ms)
 static int release_display(int had_view, int had_own, int *issue)
 {
   int own_start = pending_start.screen && pending_start.restored && had_view && dipo_prev_status == SAID_CARPLAY;
-  for (;;) {
-    if (!dipo_st.screen || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
-        !dipo_read(DIPO_STATUS, &dipo_st.status, 4) ||
-        !dipo_read(dipo_st.screen + 0x1C, &dipo_st.owner, 4)) return 0;
-    if (!camera_hold.screen || dipo_st.owner != OWNER_PHONE) break;
-    dipo_state current;
-    dipo_state expected = camera_hold;
-    if (!dipo_read(DIPO_SESSION, &expected.session, 4) || (expected.session != 3 && expected.session != 4) ||
-        !read_identity(&current, &expected)) return 0;
-    if (expected.session != camera_hold.session) {
-      int native = 0;
-      return !current.stream && dipo_yield_phone(&expected, &native) && dipo_display_released();
-    }
-    int returning = !carplay_factory_layout() && dipo_st.status == SAID_CARPLAY &&
-                    dipo_u32(dipo_st.screen + 0x58) == SAID_CARPLAY;
-    if (current.stream) {
-      if (returning) had_view = own_start = 1;
-      break;
-    }
-    if (!returning || GetTickCount() - camera_held_at >= CAMERA_ANSWER_MS) {
-      int native = 0;
-      return dipo_yield_phone(&camera_hold, &native) && dipo_display_released();
-    }
-    Sleep(10);
-  }
+  if (!dipo_st.screen || dipo_u32(DIPO_SCREEN) != dipo_st.screen || !read_status(&dipo_st.status) || !read_owner(&dipo_st)) return 0;
   diag_handoff(DISPLAY_RELEASE, dipo_prev_status, dipo_st.status, dipo_st.owner);
   if (dipo_st.status == SAID_CARPLAY && !own_start) {
     return (!dipo_pending_echo && !had_own) || dipo_display_released();
   }
   if (!had_view || dipo_st.status != dipo_prev_status || !dipo_status_available(dipo_st.status)) {
-    return dipo_status_available(dipo_st.status) ? wait_display_released(1500) : dipo_display_released();
+    return dipo_status_available(dipo_st.status) || dipo_st.owner == OWNER_CALL ? wait_display_released(1500) : dipo_display_released();
   }
   if (dipo_st.owner < OWNER_PHONE) {
     *issue = owner_release_issue();
@@ -1436,6 +1465,5 @@ int dipo_release_display(enum dipo_release_mode mode)
     }
   }
   finish_start(released && !timed_out);
-  camera_hold.screen = 0;
   return released && (mode == DIPO_RETRY || (!timed_out && !unanswered_start));
 }

@@ -62,7 +62,7 @@ enum {
 
 typedef struct {
   u32 client, settings, told, screen, input, session, status, owner, stream;
-  int owner_pending;
+  int owner_pending, selected;
 } dipo_state;
 
 extern dipo_state dipo_st;
@@ -78,6 +78,7 @@ int dipo_rival_running(void);
 int dipo_is_alive(void);
 void dipo_close(void);
 void dipo_release_owner(void);
+void dipo_end_loan(void);
 int dipo_read(u32 addr, void *dst, u32 n);
 u32 dipo_u32(u32 addr);
 HANDLE dipo_process(void);
@@ -101,12 +102,11 @@ int dipo_apply_sizes(int on, int allow_now, int recheck);
 int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck);
 int dipo_restore_touch_rects(void);
 int dipo_claim_display(int (*allow)(void));
-enum dipo_prevention { DIPO_USB_CONNECT, DIPO_USB_GAP, DIPO_CAMERA_RETURN };
+enum dipo_prevention { DIPO_USB_CONNECT, DIPO_USB_GAP };
 int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode);
 int dipo_yield_phone(const dipo_state *source, int *native);
 int dipo_resume_factory(const dipo_state *source, int (*allow)(void));
 int dipo_usb_ready(int streaming);
-int dipo_camera_ready(const dipo_state *source, int reserved);
 int dipo_adopt_display(int (*allow)(void));
 void dipo_confirm_start(void);
 int dipo_start_unanswered(void);

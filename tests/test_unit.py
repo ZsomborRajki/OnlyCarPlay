@@ -86,14 +86,19 @@ STORIES = [
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
-    "camera_dismiss_fast", "camera_dismiss_mid", "camera_staged_call", "camera_staged_camera",
+    "camera_dismiss_fast", "camera_dismiss_mid",
     "camera_dismiss_usb", "camera_dismiss_adapter", "camera_dismiss_slow", "camera_dismiss_stock",
-    "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout", "camera_hold_silent",
+    "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout",
     "camera_hold_call", "camera_hold_camera", "camera_hold_other", "camera_hold_rival",
     "camera_grant_ipc", "camera_grant_media", "camera_grant_replaced",
     "camera_grant_nogl", "camera_grant_silent", "camera_grant_session", "camera_grant_home",
-    "camera_grant_late", "camera_grant_cancel", "camera_grant_other", "camera_grant_reopen",
-    "camera_hold_session", "camera_hold_race", "camera_hold_menu", "camera_hold_busy",
+    "camera_grant_late", "camera_grant_cancel", "camera_grant_other", "camera_grant_reopen", "camera_hold_session",
+    "camera_home_carplay", "camera_home_other", "camera_home_media", "camera_home_retry", "camera_home_twice",
+    "camera_home_late", "camera_idle_tile", "camera_idle_launcher", "camera_idle_stock", "camera_idle_unknown",
+    "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread",
+    "camera_other_app", "camera_in_place", "camera_call", "camera_loan_exit", "camera_loan_exit_idle",
+    "camera_loan_exit_word", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
+    "camera_loan_busy",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "unplugmidstop", "unplugmidgrant", "unplugcluster", "swapinputrect", "swapthreadrect",
@@ -141,8 +146,8 @@ STORIES = [
     "connecting3", "lateword", "sametime", "callreturn",
     "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
     "calltomedia", "calltoother", "calltooff", "calltocamera",
-    "callmediaunread", "callmediafallback", "callmenulost", "callcamerafallback",
-    "callownerknown", "callownerinput", "callownerscreen",
+    
+    
     "rival_reply", "rival_reply_pid", "rival_reply_owner", "rival_reply_session",
     "claimreadlost", "claimreadowner", "claimreadinput", "claimreadscreen", "claimreadunplug",
     "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordcleanup", "wordinstall",
@@ -1348,14 +1353,7 @@ def on_call(_uc, at, _size, _):
             Car.poll_reads.append(a)
         if Car.on_read:
             Car.on_read(a)
-        if STORY == "callownerscreen" and a == Car.SCREEN + 0x58 and Car.get(0xC2ADC) == 2:
-            Car.put(0xD03A8, Car.SCREEN + 0x400)
-            Car.blocked_read, Car.failed_reads = 0xD03AC, 1
-        if STORY == "callownerknown" and a == 0xC2ADC and Car.failed_reads and Car.menu_on_reclaim is None and Car.status_failures < 2:
-            Car.status_failures += 1
-        elif STORY == "callmenulost" and a == 0xC2ADC and Car.failed_reads and Car.menu_on_reclaim is None:
-            Car.status_failures += 1
-        elif a == Car.blocked_read and Car.failed_reads:
+        if a == Car.blocked_read and Car.failed_reads:
             Car.failed_reads -= 1
             if STORY == "readcamera":
                 Car.said(0)
@@ -1385,17 +1383,7 @@ def on_call(_uc, at, _size, _):
                 Car.said(1 if STORY == "callclaim" else 0)
             if STORY == "claimbounce" and a == 0xC2ADC and size == 4 and u32(arg(2)) == 0:
                 Car.said(3)
-            reclaim_menu = None
-            if (Car.menu_on_reclaim is not None and a == Car.SCREEN + 0x1C and size == 4 and
-                    u32(arg(2)) == 3 and Car.get(a) in (1, 2) and Car.get(0xC2ADC) == 3):
-                reclaim_menu, Car.menu_on_reclaim = Car.menu_on_reclaim, None
-                if STORY not in ("callownerknown", "callownerinput"):
-                    Car.said(reclaim_menu)
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
-            if reclaim_menu is not None and STORY in ("callownerknown", "callownerinput"):
-                Car.said(reclaim_menu)
-                if STORY == "callownerinput":
-                    Car.blocked_read, Car.failed_reads = 0xD03AC, 1
             Car.written.append((a, size))
             if STORY == "readverify" and a == Car.THREAD + 0xF0:
                 Car.blocked_read, Car.failed_reads = a, 1
@@ -1585,7 +1573,7 @@ def on_call(_uc, at, _size, _):
         activations.append(now)
     elif n == "?hide@QWindow@@QAAXXZ":
         layout_events.append("hide")
-        if STORY not in ("direct_hidden", "direct_hidden_stalled", "glcamera") and "sceneGraphInvalidated()" in links:
+        if STORY not in ("direct_hidden", "direct_hidden_stalled") and "sceneGraphInvalidated()" in links:
             soon_done.append((now + .03, lambda: emit("sceneGraphInvalidated()")))
     elif n.startswith("?reportDidSetWidgetStateCompleted"):
         layout_events.append("did")
@@ -1887,8 +1875,7 @@ class Car:
     ASK = 0xD03B9 + SHIFT
     ASK_NOT = 0xD03BC + SHIFT
     STREAM = 0xD03ED + SHIFT
-    status_failures = 0
-    menu_on_reclaim = None
+    menu_on_return = None
     correction_read = False
     correction_transition = None
     word_handoff = 0
@@ -1914,6 +1901,17 @@ class Car:
 
     def get(a): return struct.unpack_from("<I", Car.mem, a)[0]
     def put(a, *v): struct.pack_into("<%dI" % len(v), Car.mem, a, *v)
+
+    def word(): return Car.get(Car.SCREEN + 0x58)
+
+    def wrote(since):
+        left, note, i = Car.written[since:], [(Car.INPUT + 0x38, 4), (Car.STATUS, 4)], 0
+        while i < len(left):
+            if left[i:i + 2] == note:
+                del left[i:i + 2]
+            else:
+                i += 1
+        return left
 
     def begin():
         c, total = Car, 0x811C9DC5
@@ -1990,6 +1988,9 @@ class Car:
             c.says.append(v)
             slow, c.slow = c.slow, 0
             c.todo += [lambda: setattr(c, "busy", now + slow), lambda: c.said(v)]
+            if v == 6 and c.menu_on_return is not None:
+                c.todo.append(lambda word=c.menu_on_return: c.said(word))
+                c.menu_on_return = None
             w32(q + 8, 0, 0)
             w32(q + 16, 4)
             c.locked = True
@@ -2014,6 +2015,7 @@ class Car:
 
     def menu(v):
         Car.waits = False
+        w32(Car.QUEUE + 20, 0, v)
         Car.event(lambda: Car.said(v))
 
     def said(v):
@@ -2022,18 +2024,21 @@ class Car:
             owner, popup = c.get(c.SCREEN + 0x1C), c.get(c.SCREEN + 0x58) == 3 and v == 5
             if popup:
                 pass
-            elif v in (2, 4, 6):
+            elif v in (2, 6):
                 c.car_takes(0)
+            elif v in (4, 5):
+                c.car_takes(1)
             elif v in (0, 1):
                 c.car_takes(2)
             elif v == 3 and owner != 3:
+                c.put(c.SCREEN + 0x1C, 0)
                 c.mem[c.ASK] = 1
             if not popup:
                 c.put(c.SCREEN + 0x58, v)
             c.put(c.STATUS, v)
         if not c.phone():
             return
-        c.put(c.INPUT + 0x38, int(v == 3))
+        c.put((c.get(c.INPUT_PTR) or c.INPUT) + 0x38, int(v == 3))
         if v == 3 and not c.get(c.INPUT + 8):
             c.put(c.INPUT + 8, c.THREAD)
             c.mem[c.THREAD + 0xF0:c.THREAD + 0x100] = c.mem[c.INPUT + 0xC:c.INPUT + 0x1C]
@@ -4092,7 +4097,7 @@ def menu():
         n = len(Car.says)
         Car.menu(first)
         advance(wait)
-        check(name + ": left alone", len(Car.says) == n and Car.get(0xC2ADC) == first, Car.says)
+        check(name + ": left alone", len(Car.says) == n and (Car.get(0xC2ADC) if first == 5 else Car.word()) == first, Car.says)
         before = drawn["n"], len(Car.fingers)
         emit("afterRendering()")
         press(3, 1)
@@ -4121,17 +4126,17 @@ def audio():
     connected()
     live()
     advance(1000)
-    Car.menu(0)
+    Car.menu(int(STORY == "collapse"))
     advance(2100)
     before = drawn["n"]
     emit("afterRendering()")
-    check("a forced repaint cannot redraw CarPlay while reversing", drawn["n"] == before and props["live"] == 3)
+    check("a forced repaint cannot redraw CarPlay while reversing or in a call", drawn["n"] == before and props["live"] == 3)
     if STORY == "collapse":
         place(3)
         advance(1400)
         Car.menu(6)
         advance(4000)
-        check("no request to regain the display after losing the layout",
+        check("no request to regain the display after losing the layout in a call",
               not requests and not props["requested"] and not Car.stream and picture_size() == Car.UNIT, props)
         return
     if STORY == "audio":
@@ -4143,7 +4148,7 @@ def audio():
           until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2000), props)
     advance(7500)
     check("no stock page switch, interrupted stream or delayed retry",
-          not Car.asked_menu and Car.says == [3] and Car.stream and drawn["n"] > before + 370, (Car.says, drawn, props))
+          not Car.asked_menu and Car.says == [3, 6, 3] and Car.stream and drawn["n"] > before + 370, (Car.says, drawn, props))
     edge(748, 856)
 
 
@@ -4198,8 +4203,8 @@ def displaced(state=2, overlay=0):
                   Car.poll_reads == [Car.CLIENT + 0x160, Car.CLIENT + 0x160, 0xC2ADC, 0xD038C], Car.poll_reads)
         if during_poll:
             check("camera takeover during the settings read pauses playback without writes",
-                  not camera_on_read[0] and Car.get(0xC2ADC) == 0 and props["live"] == 3
-                  and len(Car.written) == writes, (props, Car.written[writes:]))
+                  not camera_on_read[0] and Car.word() == 0 and props["live"] == 3
+                  and not Car.wrote(writes), (props, Car.written[writes:]))
         before = drawn["n"], len(activations)
         place(state)
     advance(1100)
@@ -4220,25 +4225,24 @@ def camerahidden():
         advance(500)
         check("a grant alone cannot clear the camera", not requests and not props["pictureHeight"] and
               props["covered"] and drawn["n"] == before, props)
-    Car.car_takes(0)
-    writes = len(Car.written)
+    small = STORY == "camerasmall"
+    asked = len(Car.asked_phone)
     Car.menu(3)
     if STORY == "camerabounce":
         place(2)
     if STORY != "cameragrant":
         check("one full-screen request after the camera clears", until(lambda: requests, 1800)
               and len(requests) == 1 and not props["covered"], (props, requests))
-        advance(1200)
+        advance(800)
         Car.touch(9, (55, 60), (200, 200))
         press(3, 1)
         emit("afterRendering()")
         advance(100)
-        expected = [(Car.SCREEN + 0x1C, 4)] if height == 856 else []
-        check("only the full-height stream needs the phone owner before the grant",
-              Car.stream and Car.player != "failed" and Car.written[writes:] == expected
-              and not Car.fingers and drawn["n"] == before and not props["pictureHeight"], (props, Car.written[writes:]))
+        check("nothing is asked of a full-height phone, shown or touched before the grant",
+              Car.stream == small and Car.player != "failed" and len(Car.asked_phone) == asked + small
+              and not Car.fingers and drawn["n"] == before and not props["pictureHeight"], (props, Car.asked_phone))
         check("only a stock stream can select the factory page while waiting",
-              len(Car.asked_menu) == int(height == 480), Car.asked_menu)
+              len(Car.asked_menu) == small, Car.asked_menu)
         if STORY == "cameraslowgrant":
             advance(1800)
             layout = (10, 56, 748, 856, 10, 56, 4)
@@ -4248,17 +4252,18 @@ def camerahidden():
         place(3)
         advance(6000)
         check("Home during the return cannot start another attempt", len(requests) == 1
-              and not props["requested"] and props["live"] == 0 and Car.says == [3, 6]
+              and not props["requested"] and props["live"] == 0
               and not Car.stream and not Car.get(Car.SCREEN + 0x1C), (props, requests, Car.says))
         return
     check("the interrupted session resumes on fresh frames without a tap",
-          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000)
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 4000 if small else 2000)
           and drawn["at"] == place_of(10, 56 + (856 - height) // 2, 748, height), props)
     advance(15500 if STORY == "camerastill" else 3500)
-    reconfigurations = int(STORY == "camerapollsize")
-    check("no stream restart, extra decoder teardown, repeated request or replayed touch",
-          Car.says == [3] and len(Car.asked_phone) == 2 and Car.stream and Decoder.freed == reconfigurations
-          and not Car.fingers and len(requests) == int(STORY != "cameragrant"), (props, Car.says, requests, Decoder.freed))
+    freed = Decoder.freed
+    check("one new stream, with no repeated request or replayed touch",
+          Car.says == [3, 6, 3] and len(Car.asked_phone) == asked + 1 + small and Car.stream
+          and freed == 1 + int(STORY == "camerapollsize") and not Car.fingers and len(requests) == int(STORY != "cameragrant"),
+          (props, Car.says, Car.asked_phone, requests, Decoder.freed))
     edge(748, height)
     if STORY == "cameratwice":
         Car.menu(0)
@@ -4269,13 +4274,14 @@ def camerahidden():
         check("the next camera gets its own request", until(lambda: len(requests) == 2, 1800), requests)
         place(4)
         advance(1900)
-        check("a second return reuses the same session", props["pictureHeight"] == 856 and len(requests) == 2
-              and Car.says == [3] and not Decoder.freed, (props, Car.says, requests))
+        check("a second return plays just the same", props["pictureHeight"] == 856 and len(requests) == 2
+              and Car.says == [3, 6, 3, 6, 3] and not Car.asked_menu, (props, Car.says, requests))
+        freed += 1
     place(3)
     advance(1200)
     check("Home after a return restores the normal launcher and sizing",
           now_is("requested", "live", "size") == (0, 0, 0) and picture_size() == Car.UNIT
-          and told() == Car.UNIT[:4] and Decoder.freed == reconfigurations + 1, (props, Decoder.freed))
+          and told() == Car.UNIT[:4] and Decoder.freed == freed + 1, (props, Decoder.freed))
 
 
 cameratile = cameragrant = cameraquick = camerakey = cameraslowgrant = camerabounce = camerahidden
@@ -4304,10 +4310,10 @@ def camera_dismiss_usb():
     advance(2400)
     before, played = drawn["n"], Car.played
     check("the camera owns the display until dismissed", props["covered"] and not Cluster.active()
-          and Car.get(owner) == 2 and not requests and len(Car.written) == writes, props)
+          and Car.get(owner) == 2 and not requests and not Car.wrote(writes), props)
     Car.grant_delay = {"usb": 100, "slow": 900, "fast": 15, "mid": 50}.get(kind, 300)
     cleared = now + (35 if kind in ("fast", "mid") else 50)
-    soon_done.append((cleared, lambda: (Car.car_takes(0), Car.menu(3))))
+    soon_done.append((cleared, lambda: Car.menu(3)))
     place(3)
     until(lambda: Car.asked_menu or requests, 1800)
     if Car.asked_menu:
@@ -4321,24 +4327,23 @@ def camera_dismiss_usb():
         check("Sensus can play a 480-line phone on its factory page", layout[-1] == 7 and Car.played > played
               and Car.player != "failed" and not requests and not props["requested"], props)
         return
-    check("one delayed return keeps fresh 856-line video without selecting the factory page",
-          len(requests) == 1 and 500 <= requests[0] - cleared < 750 and layout[-1] == 4 and
-          not Car.asked_menu and Car.player != "failed" and Car.says == [3] and len(Car.asked_phone) == 2 and
-          Car.written[writes:] == [(owner, 4)] and drawn["n"] > before + 5 and
-          now_is("live", "pictureHeight") == (2, 856), (props, requests, Car.asked_menu, Car.written[writes:]))
+    check("one delayed return brings fresh 856-line video without selecting the factory page",
+          len(requests) == 1 and 500 <= requests[0] - cleared < 1000 and layout[-1] == 4 and
+          not Car.asked_menu and Car.player != "failed" and Car.says == [3, 6, 3] and len(Car.asked_phone) == 2 and
+          drawn["n"] > before + 5 and now_is("live", "pictureHeight") == (2, 856), (props, requests, cleared, Car.asked_menu, Car.asked_phone))
     edge(748, 856)
     place(3)
     advance(6200)
     check("a subsequent Home stops the protected stream without reopening iPlayView",
           len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
-          Car.says == [3, 6] and not Car.stream and not Car.get(owner) and picture_size() == Car.UNIT and
+          Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and picture_size() == Car.UNIT and
           told() == Car.UNIT[:4] and not Cluster.active(), (props, Car.says))
     if diag_enabled:
         log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        check("the trace shows the camera, protection and request in order",
+        check("the trace shows the camera, its end and the request in order",
               re.findall(r"event=(6[567] .*?)\n", log) == [
-                  "65 from=1 to=0 reason=2", "65 from=2 to=3 reason=0", "66 from=4 to=856 reason=1",
-                  "65 from=3 to=3 reason=3", "67 from=3 to=4 reason=1"], log)
+                  "65 from=1 to=0 reason=2", "65 from=2 to=6 reason=0",
+                  "65 from=3 to=6 reason=0", "67 from=3 to=4 reason=1"], log)
 
 
 camera_dismiss_fast = camera_dismiss_mid = camera_dismiss_usb
@@ -4349,85 +4354,38 @@ def camera_hold_cancel():
     kind = STORY.removeprefix("camera_hold_")
     owner = Car.SCREEN + 0x1C
     before = displaced()
-    writes = len(Car.written)
-    Car.car_takes(0)
-    if kind in ("rival", "session", "race", "menu", "busy"):
-        Car.mem[Car.ASK_NOT] = 1
-        Car.said(3)
-        if kind == "rival":
-            running.append("Lysview.exe")
-        elif kind == "session":
-            Car.put(Car.SESSION, 3)
-        elif kind == "busy":
-            Car.mem[Car.ASK] = 1
-        else:
-            def interrupt(a):
-                if a == Car.ASK:
-                    Car.on_read = None
-                    if kind == "race":
-                        Car.put(owner, 1)
-                    else:
-                        Car.said(1)
-            Car.on_read = interrupt
-        advance(1900)
-        check("an unverified return never changes the owner or asks for fullscreen",
-              not Car.on_read and not requests and not props["requested"] and Car.says == [3] and
-              not any(a in (Car.ASK, Car.STATUS, owner) for a, _ in Car.written[writes:]) and
-              Car.get(owner) == {"race": 1, "menu": 2}.get(kind, 0), (props, Car.written[writes:]))
-        return
-    Car.phone_sends = kind != "silent"
+    writes, asked = len(Car.written), len(Car.asked_phone)
     Car.menu(3)
     advance(140)
-    check("only the phone marker changes after a verified clear", Car.get(owner) == 3 and not Car.stream
-          and not requests and Car.written[writes:] == [(owner, 4)], (props, Car.written[writes:]))
+    check("the car has its screen back and the phone is not asked yet", not Car.get(owner) and not Car.stream and
+          not requests and not any(a in (Car.ASK, owner) for a, _ in Car.written[writes:]), (props, Car.written[writes:]))
     if kind in ("call", "camera", "other"):
         advance(275)
-        Car.said({"call": 1, "camera": 0, "other": 6}[kind])
+        Car.menu({"call": 1, "camera": 0, "other": 2}[kind])
     elif kind == "cancel":
         press(2, 0)
     elif kind == "quit":
         host_quit()
+    elif kind == "rival":
+        running.append("Lysview.exe")
+    elif kind == "session":
+        Car.put(Car.SESSION, 3)
     advance(6400)
     check("an interrupted or expired return cannot replay video or touches",
-          drawn["n"] == before and not Car.fingers and not Car.stream and not Car.asked_menu and
-          len(requests) == int(kind in ("timeout", "silent")) and not Cluster.active(), (props, Car.says, requests))
-    check("a verified stream stops once and other menus keep their owners",
-          Car.get(owner) == (2 if kind in ("call", "camera") else 0) and
-          Car.says == ([3, 6] if kind in ("timeout", "cancel", "quit") else [3]), (Car.says, Car.get(owner)))
+          drawn["n"] == before and not Car.fingers and not Car.stream and not Car.asked_menu and len(Car.asked_phone) == asked and
+          len(requests) == int(kind in ("timeout", "rival")) and not Cluster.active(), (props, Car.says, requests))
+    check("other menus keep their owners", Car.get(owner) == (2 if kind in ("call", "camera") else 0) and Car.says == [3, 6],
+          (Car.says, Car.get(owner)))
     if kind == "quit":
-        check("quit finishes after the outstanding phone answer", exit_state.get("rc") == 0, exit_state)
-    elif kind != "camera":
+        check("the app ends", exit_state.get("rc") == 0, exit_state)
+    else:
         check("the request ends and stock geometry returns", now_is("live", "requested", "size") == (0, 0, 0)
               and picture_size() == Car.UNIT and told() == Car.UNIT[:4], props)
 
 
-camera_hold_quit = camera_hold_timeout = camera_hold_silent = camera_hold_cancel
+camera_hold_quit = camera_hold_timeout = camera_hold_cancel
 camera_hold_call = camera_hold_camera = camera_hold_other = camera_hold_rival = camera_hold_cancel
-camera_hold_session = camera_hold_race = camera_hold_menu = camera_hold_busy = camera_hold_cancel
-
-
-def camera_staged_call():
-    owner = Car.SCREEN + 0x1C
-    selected = Car.SCREEN + 0x58
-    call = STORY == "camera_staged_call"
-    before = displaced(3)
-    Car.grant_delay = 2500
-    Car.car_takes(0)
-    Car.menu(3)
-
-    def switch_menu(addr):
-        if addr == (owner if call else Car.STATUS) and Car.get(owner) == 3:
-            Car.on_read = None
-            Car.put(selected, int(call))
-
-    Car.on_read = switch_menu
-    advance(1800)
-    check("the staged system menu prevents fullscreen and releases the temporary marker",
-          not Car.on_read and Car.get(selected) == int(call) and Car.get(Car.STATUS) == 3 and not Car.get(owner)
-          and not requests and not props["requested"] and drawn["n"] == before and Car.says == [3], props)
-
-
-camera_staged_camera = camera_staged_call
+camera_hold_session = camera_hold_cancel
 
 
 def camera_grant_nogl():
@@ -4435,64 +4393,522 @@ def camera_grant_nogl():
     owner = Car.SCREEN + 0x1C
     before = displaced(3)
     Car.phone_sends = kind != "silent"
-    Car.grant_delay = {"session": 40000, "replaced": 40000, "other": 300, "media": 300}.get(kind, 940)
-    Car.car_takes(0)
     Car.menu(3)
-    advance(140)
-    check("the return holds the display before the phone answers", Car.get(owner) == 3 and not Car.stream)
     if kind in ("session", "replaced"):
+        advance(140)
         Car.put(Car.SESSION, 3)
         if kind == "replaced":
             Car.put(0xD03AC, Car.INPUT + 0x400)
         advance(1900)
-        if kind == "replaced":
-            check("a replacement input prevents rolling back another connection's owner",
-                  not requests and Car.says == [3] and Car.get(owner) == 3 and not props["requested"], props)
-            return
-        check("a changed session releases only the stopped marker", not requests and Car.says == [3]
-              and Car.get(owner) == 0 and not Car.stream and now_is("live", "requested") == (0, 0), props)
+        check("another connection ends the return", not requests and not props["requested"] and not Car.stream and
+              not Car.get(owner) and not Car.asked_menu, props)
         return
     if kind == "ipc":
+        advance(5)
         Car.locked = True
         w32(Car.QUEUE + 16, 2)
         advance(600)
         check("busy screen IPC prevents a fullscreen request", not requests and drawn["n"] == before, props)
         w32(Car.QUEUE + 16, 0)
         Car.locked = False
-    check("the camera return requests fullscreen once", until(lambda: requests, 1000), requests)
+    check("the camera return requests fullscreen", until(lambda: requests, 2000), requests)
     if kind in ("nogl", "home"):
         Direct.delay_render_until = now + 15000
         emit("sceneGraphInvalidated()")
-    if kind in ("late", "cancel", "other", "media", "reopen"):
-        if kind in ("other", "media"):
-            Car.said(6 if kind == "other" else 2)
-        elif kind != "late":
+    if kind in ("other", "media"):
+        Car.menu(6 if kind == "other" else 2)
+        place(2)
+        advance(6400)
+        check("another app opened during the return keeps the screen", len(requests) == 1 and not props["requested"] and
+              not Car.stream and not Car.get(owner), (requests, props))
+        return
+    if kind in ("late", "cancel", "reopen"):
+        if kind != "late":
             press(2, 0)
         advance(6400)
-        check("the original request has ended", not props["requested"] and not Car.stream and not Car.get(owner), props)
+        check("the original request has ended", len(requests) == (4 if kind == "late" else 1) and not props["requested"] and
+              not Car.stream and not Car.get(owner), (requests, props))
+        if kind == "cancel":
+            return
         if kind == "reopen":
             emit("fullScreenAsked()")
+    asked = len(requests)
     place(4)
     if kind == "home":
         advance(600)
         place(3)
     advance(6500)
-    if kind == "ipc":
-        check("the return proceeds once screen IPC is free", len(requests) == 1 and drawn["n"] > before, props)
+    if kind in ("ipc", "reopen"):
+        check("the return or a new manual request plays", drawn["n"] > before and props["pictureHeight"] == 856 and
+              len(requests) == asked, (requests, props))
         return
-    if kind == "reopen":
-        check("a new manual request can still start fresh playback",
-              len(requests) == 2 and drawn["n"] > before and props["pictureHeight"] == 856, props)
-        return
-    check("an unusable or stale grant releases the display without retrying",
-          len(requests) == 1 and drawn["n"] == before and not Car.stream and not Car.get(owner)
-          and not Cluster.active() and now_is("live", "requested", "size") == (0, 0, 0)
-          and len(Car.asked_phone) == 2 and not Car.asked_menu, (requests, props, Car.says, Car.asked_menu))
+    check("a late or unusable grant shows no picture", len(requests) == asked and drawn["n"] == before and not Car.stream and
+          not Cluster.active() and not props["pictureHeight"] and not Car.asked_menu, (requests, props, Car.says, Car.asked_menu))
+    if kind not in ("nogl", "silent"):
+        check("and nothing is claimed", not Car.get(owner) and now_is("live", "requested", "size") == (0, 0, 0), props)
 
 
 camera_grant_ipc = camera_grant_media = camera_grant_replaced = camera_grant_nogl
 camera_grant_silent = camera_grant_session = camera_grant_home = camera_grant_nogl
 camera_grant_late = camera_grant_cancel = camera_grant_other = camera_grant_reopen = camera_grant_nogl
+
+
+def not_black(): return not Car.asked_menu and Car.player != "failed" and layout[-1] != 7
+
+
+def camera_on(word=0, ms=1500):
+    Car.menu(word)
+    advance(ms)
+    check("the camera has the screen, with no picture or touch of ours", props["covered"] and not props["pictureHeight"]
+          and not Car.stream and Car.get(Car.SCREEN + 0x1C) == (1 if word == 4 else 2) and not Cluster.active(), props)
+    return drawn.get("n", 0)
+
+
+def home_with(word, after=30):
+    soon_done.append((now + 50 + after, lambda: Car.menu(word)))
+    advance(50)
+    place(3)
+
+
+def back_in_full(before, ms=2500):
+    asked = len(requests)
+    until(lambda: len(requests) > asked or not not_black(), 2500)
+    if len(requests) == asked:
+        return False
+    place(4)
+    return until(lambda: now_is("live", "pictureHeight") == (2, 856) and drawn["n"] > before + 5, ms) and not_black()
+
+
+def home_exits():
+    asked = len(requests)
+    advance(700)
+    place(3)
+    advance(7000)
+    check("Home during normal playback exits and stays out", len(requests) == asked and
+          now_is("requested", "live", "pictureHeight", "size") == (0, 0, 0, 0) and not Car.stream and
+          not Car.get(Car.SCREEN + 0x1C) and picture_size() == Car.UNIT and told() == Car.UNIT[:4], (requests, props))
+
+
+def camera_home_carplay():
+    word = {"carplay": 3, "other": 6, "media": 2}[STORY.removeprefix("camera_home_")]
+    connected()
+    live()
+    for after, grant in ((30, 300), (30, 15), (30, 50), (30, 100), (-40, 50), (150, 50), (900, 100)):
+        advance(700)
+        before = camera_on()
+        Car.grant_delay = grant
+        home_with(word, after)
+        what = "%d ms from Home, phone answers in %d ms" % (after, grant)
+        if not back_in_full(before):
+            check("Home dismisses the camera and full-screen CarPlay comes back: " + what, False,
+                  (props, requests, Car.asked_menu, Car.player))
+            return
+    check("Home dismisses the camera and full-screen CarPlay comes back every time", len(requests) == 7, requests)
+    edge(748, 856)
+    home_exits()
+
+
+camera_home_other = camera_home_media = camera_home_carplay
+
+
+def camera_home_retry():
+    connected()
+    live()
+    advance(700)
+    before = camera_on()
+    home_with(6)
+    did = did_reports[-1]
+    check("the return waits for the tile to settle", until(lambda: requests, 2000) and requests[0] - did >= 350, (requests, did))
+    advance(1100)
+    check("a dropped full-screen request is sent again", len(requests) == 2 and requests[1] - requests[0] >= 1000, requests)
+    place(4)
+    check("the second request brings the video back", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2500), props)
+    advance(700)
+    camera_on()
+    home_with(3)
+    advance(9000)
+    check("requests that are never granted end like those of a normal launch", len(requests) == 6 and
+          now_is("requested", "live", "launching") == (0, 0, 0) and not_black(), (requests, props))
+    place(4)
+    advance(1000)
+    check("a late grant shows the launcher only", now_is("requested", "layoutState") == (0, 4), props)
+
+
+def camera_idle_tile():
+    connected()
+    live()
+    advance(700)
+    if STORY == "camera_idle_launcher":
+        press(2, 0)
+    else:
+        place(3)
+    advance(5000)
+    for grant in (15, 50, 100, 300):
+        for word in (3, 6):
+            asked, writes = len(Car.asked_phone), len(Car.written)
+            camera_on()
+            Car.grant_delay = grant
+            Car.menu(word)
+            advance(2500)
+            check("an 856-line phone stays off the factory page after the camera (%d, %d ms)" % (word, grant),
+                  not_black() and len(Car.asked_phone) == asked and not Car.stream and not Car.get(Car.SCREEN + 0x1C)
+                  and Car.get(Car.STATUS) == 6 and not props["covered"] and not requests, (props, Car.asked_menu))
+            check("only the note and the touch mark were written",
+                  set(Car.written[writes:]) <= {(Car.STATUS, 4), (Car.INPUT + 0x38, 4)}, Car.written[writes:])
+    Car.menu(3)
+    check("CarPlay chosen in the menu still opens the factory page", until(lambda: Car.asked_menu, 1000))
+    Car.asked_menu.clear()
+    Car.menu(6)
+    advance(500)
+    if STORY == "camera_idle_launcher":
+        press(2, 1)
+    else:
+        emit("fullScreenAsked()")
+        place(4)
+    check("CarPlay can be opened again", until(lambda: now_is("live", "pictureHeight") == (2, 856), 4000), props)
+
+
+camera_idle_launcher = camera_idle_tile
+
+
+def camera_idle_stock():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(700)
+    place(3)
+    advance(5000)
+    writes, says = len(Car.written), len(Car.says)
+    camera_on()
+    Car.menu(3)
+    check("a 480-line phone is left to the factory page", until(lambda: Car.asked_menu and Car.stream, 1500), props)
+    place(7)
+    advance(1500)
+    check("which plays it, with nothing written or said", Car.player != "failed" and Car.played > 30 and
+          len(Car.written) == writes and len(Car.says) == says and not requests and not props["requested"], props)
+
+
+def camera_idle_unknown():
+    connected(first_size=False)
+    Car.size = (748, 856)
+    advance(200)
+    press(2, 0)
+    advance(1000)
+    writes = len(Car.written)
+    camera_on()
+    Car.menu(3)
+    advance(1500)
+    check("a phone whose size was never seen is left alone", len(Car.written) == writes and Car.asked_menu, Car.written[writes:])
+
+
+def camera_then_home():
+    connected()
+    live()
+    Car.grant_delay = 1500
+    for word in (3, 6):
+        advance(700)
+        camera_on()
+        Car.menu(word)
+        advance(900)
+        place(3)
+        advance(7000)
+        check("Home while CarPlay is on its way back after the camera exits (%d)" % word, not requests and
+              now_is("requested", "live", "covered") == (0, 0, 0) and not Car.stream and not_black(), (requests, props))
+        emit("fullScreenAsked()")
+        place(4)
+        requests.clear()
+        live()
+
+
+def camera_home_popup():
+    connected()
+    live()
+    advance(700)
+    Car.menu(5)
+    advance(600)
+    before = camera_on()
+    home_with(6)
+    check("a message before the camera does not lose the return", back_in_full(before), (props, requests))
+    home_exits()
+
+
+def camera_home_linger():
+    connected()
+    live()
+    stopped = Car.stop
+    for ms in (60, 300):
+        advance(700)
+
+        def late():
+            running_stream = Car.mem[Car.STREAM]
+            stopped()
+            if running_stream:
+                Car.mem[Car.STREAM] = 1
+                soon_done.append((now + ms, lambda: Car.mem.__setitem__(Car.STREAM, 0)))
+
+        Car.stop = late
+        Car.menu(0)
+        advance(20)
+        place(3)
+        advance(1000)
+        Car.stop = stopped
+        before = drawn["n"]
+        check("Home just after the camera waits for the stream to end (%d ms)" % ms, props["live"] == 0 and props["car"] == 2, props)
+        Car.menu(6)
+        check("and CarPlay comes back after the camera (%d ms)" % ms, back_in_full(before), (props, requests))
+
+
+def camera_other_app():
+    connected()
+    live()
+    for word, state in ((6, 2), (2, 2), (6, 7), (2, 7)):
+        advance(700)
+        camera_on()
+        place(state)
+        advance(300)
+        Car.menu(word)
+        advance(1000)
+        place(2)
+        advance(400)
+        place(3)
+        advance(200)
+        check("another app opened during the camera keeps the screen (%d, layout %d)" % (word, state),
+              not requests and not props["requested"] and not Car.stream and not Car.asked_menu, (requests, props))
+        advance(6000)
+        emit("fullScreenAsked()")
+        requests.clear()
+        place(4)
+        live()
+
+
+def camera_in_place():
+    connected()
+    live()
+    for word, grant in ((3, 300), (3, 15), (3, 50), (3, 100), (6, 100), (2, 100)):
+        for first in (0, 1, 4):
+            advance(700)
+            before = camera_on(first)
+            Car.grant_delay = grant
+            Car.menu(word)
+            if not until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2000) or not not_black() or requests:
+                check("CarPlay comes back in full view after %d, %d, %d ms" % (first, word, grant), False,
+                      (props, Car.asked_menu, Car.player, requests))
+                return
+    check("CarPlay comes back in full view after every camera, call and dark screen", True)
+    home_exits()
+
+
+def camera_home_twice():
+    connected()
+    live()
+    for ms in (30, 120, 300, 480, 520, 600, 900):
+        advance(700)
+        before = camera_on()
+        home_with(3)
+        advance(ms)
+        Car.menu(0)
+        advance(100)
+        requests.clear()
+        advance(1500)
+        check("no request or picture during the second camera, %d ms after the first" % ms,
+              props["covered"] and not requests and drawn["n"] == before and not Car.stream, (requests, props))
+        Car.menu(6 if ms % 200 else 3)
+        if not back_in_full(before):
+            check("full-screen CarPlay comes back after the second camera, %d ms" % ms, False, (props, requests, Car.asked_menu))
+            return
+    check("full-screen CarPlay comes back after every second camera", True)
+    home_exits()
+
+
+def camera_home_late():
+    connected()
+    live()
+    advance(700)
+    camera_on()
+    home_with(3)
+    advance(9000)
+    count = len(requests)
+    camera_on()
+    Car.menu(3)
+    advance(6000)
+    check("a camera long after the return was given up leaves the tile alone",
+          len(requests) == count and not props["requested"] and not_black(), (requests, props))
+
+
+def camera_call():
+    connected()
+    live()
+    advance(700)
+    before = camera_on()
+    Car.menu(1)
+    advance(1500)
+    check("a call during the camera keeps CarPlay away", props["covered"] and drawn["n"] == before and not Car.stream, props)
+    Car.menu(0)
+    advance(1000)
+    Car.grant_delay = 50
+    Car.menu(3)
+    check("in full view CarPlay is back after both", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2500)
+          and not_black() and not requests, (props, Car.asked_menu))
+    advance(700)
+    camera_on()
+    place(3)
+    Car.menu(1)
+    advance(1500)
+    Car.menu(3)
+    advance(6000)
+    check("a call in the tile ends the return, and the factory page stays shut", not requests and not_black() and
+          now_is("requested", "live", "covered") == (0, 0, 0) and not Car.get(Car.SCREEN + 0x1C), (requests, props))
+
+
+def camera_loan_exit():
+    kind = STORY.removeprefix("camera_loan_")
+    connected()
+    live()
+    advance(700)
+    if kind == "exit_idle":
+        place(3)
+        advance(4000)
+    camera_on()
+    noted = Car.get(Car.STATUS)
+    check("CarPlay is noted while the screen is lent", noted == 3, noted)
+    if kind == "exit_word":
+        Car.said(3)
+    host_quit()
+    until(lambda: "rc" in exit_state, 4000)
+    check("the app ends cleanly", exit_state.get("rc") == 0 and picture_size() == Car.UNIT, exit_state)
+    if kind == "exit_word":
+        advance(1000)
+        check("DiPO takes in the word that it had passed over", Car.get(Car.STATUS) == 3 and Car.says[-1] == 3 and
+              Car.get(Car.SCREEN + 0x58) == 3, (Car.says, Car.get(Car.STATUS)))
+        return
+    check("the note is the camera's again", Car.get(Car.STATUS) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and
+          not Car.get(Car.INPUT + 0x38), Car.get(Car.STATUS))
+    Car.menu(3)
+    advance(1000)
+    check("the menu's next word is news to DiPO", Car.asked_menu and Car.get(Car.STATUS) == 3, Car.get(Car.STATUS))
+
+
+camera_loan_exit_idle = camera_loan_exit_word = camera_loan_exit
+
+
+def camera_loan_unplug():
+    connected()
+    live()
+    advance(700)
+    before = camera_on()
+    if STORY == "camera_loan_unplug_home":
+        place(3)
+        advance(500)
+    Car.unplug()
+    advance(600)
+    check("without a phone the camera's word is noted again", Car.get(Car.STATUS) == 0 and props["covered"], Car.get(Car.STATUS))
+    if STORY == "camera_loan_unplug_home":
+        Car.menu(3)
+        advance(1000)
+        Car.connect()
+        advance(6000)
+        check("an unplugged phone ends the return", not requests and now_is("requested", "live", "covered") == (0, 0, 0), props)
+        return
+    Car.connect()
+    advance(2500)
+    check("a phone that comes back during the camera is not asked", props["covered"] and drawn["n"] == before and
+          not Car.stream and Car.says == [3], (props, Car.says))
+    Car.grant_delay = 50
+    Car.menu(3)
+    check("and plays after it without the factory page", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 8000)
+          and not_black() and tap(), (props, Car.asked_menu))
+
+
+camera_loan_unplug_home = camera_loan_unplug
+
+
+def camera_loan_flap():
+    connected()
+    live()
+    for word in (3, 6):
+        advance(700)
+        before = camera_on()
+        Car.put(Car.SCREEN + 0x1C, 0)
+        advance(1000)
+        check("a connection that came back unseen leaves the camera its screen", props["covered"] and drawn["n"] == before and
+              not Car.stream and Car.get(Car.SCREEN + 0x1C) == 2, (props, Car.get(Car.SCREEN + 0x1C)))
+        Car.grant_delay = 50
+        Car.menu(word)
+        check("and CarPlay comes back after it (%d)" % word, until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2500)
+              and not_black(), (props, Car.asked_menu))
+
+
+def camera_loan_unread():
+    connected()
+    live()
+    for place_of_failure in (Car.STATUS, Car.INPUT + 0x38):
+        advance(700)
+        before = camera_on()
+        Car.blocked_read, Car.failed_reads = place_of_failure, 1000
+        Car.menu(3)
+        advance(400)
+        check("nothing is drawn or asked for while DiPO cannot be read", drawn["n"] == before and not Car.stream and
+              not_black() and not requests, props)
+        Car.blocked_read, Car.failed_reads = None, 0
+        check("CarPlay comes back once it can be read", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2500)
+              and not_black(), props)
+    Car.blocked_write = Car.STATUS
+    advance(700)
+    Car.menu(0)
+    advance(1000)
+    check("a note that cannot be written leaves the camera alone", props["covered"] and Car.get(Car.STATUS) == 0 and
+          Car.get(Car.SCREEN + 0x1C) == 2, props)
+    Car.blocked_write = None
+    advance(300)
+    Car.menu(3)
+    check("and is made up for later", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2500) and not_black(), props)
+
+
+def camera_loan_rival():
+    connected()
+    live()
+    advance(700)
+    camera_on()
+    running.append("Lysview.exe")
+    check("the other app gets the display with the camera's word in place",
+          until(lambda: props["car"] == -3, 3500) and Car.get(Car.STATUS) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and
+          props["covered"], (props, Car.get(Car.STATUS)))
+    Car.menu(6)
+    advance(6000)
+    check("and nothing is asked for after it", not requests and not props["requested"] and not props["covered"], (requests, props))
+
+
+def camera_loan_lost():
+    connected()
+    live()
+    advance(700)
+    camera_on()
+    place(3)
+    advance(500)
+    Car.lives = False
+    running.remove("DiPO.exe")
+    advance(3000)
+    check("DiPO ends during the camera: no request, no session", not requests and not props["requested"] and
+          props["car"] <= 0, (requests, props))
+
+
+def camera_loan_busy():
+    connected()
+    live()
+    advance(700)
+    before = camera_on()
+    Car.slow = 2500
+    Car.grant_delay = 50
+    home_with(3)
+    check("a slow DiPO at the end of the camera delays the return", back_in_full(before, 6000) or
+          back_in_full(before, 6000), (props, requests, Car.asked_menu))
+    advance(700)
+    camera_on()
+    Car.menu(3)
+    advance(5)
+    Car.menu(0)
+    advance(1500)
+    check("a camera that is on again before the word is answered keeps the screen", props["covered"] and not Car.stream and
+          Car.get(Car.SCREEN + 0x1C) == 2 and not_black(), (props, Car.get(Car.SCREEN + 0x1C), Car.get(Car.STATUS)))
 
 
 def cameralate():
@@ -4504,7 +4920,6 @@ def cameralate():
     if STORY == "camerasilent":
         advance(8500)
         layout = (0, 0, 0, 0, 0, 0, 2)
-    Car.car_takes(0)
     Car.menu(3)
     advance(100)
     if STORY == "cameraswitch":
@@ -4517,8 +4932,8 @@ def cameralate():
     check("a delayed factory page displacement gets one request", until(lambda: requests, 1800), requests)
     place(4)
     advance(2000)
-    check("the original stream continues", props["pictureHeight"] == 856 and len(requests) == 1
-          and Car.says == [3] and not Decoder.freed, (props, Car.says))
+    check("the picture is back in full view", props["pictureHeight"] == 856 and len(requests) == 1
+          and Car.says == [3, 6, 3] and not Car.asked_menu, (props, Car.says))
 
 
 cameraswitch = camerasilent = cameralate
@@ -4563,17 +4978,18 @@ def cameradenied():
         until(lambda: requests, 1800)
         layout = (10, 56, 748, 480, 10, 56, 4)
         emit("notifyDidSetWidgetState()")
+    says = {"cameranewinput": [3, 3], "cameraother": [3], "cameraunplug": [3], "cameraread": [3]}.get(STORY, [3, 6])
     count = int(STORY in ("cameradenied", "cameraagain", "camerabadlayout"))
     advance(7500)
     check("the request budget expires and the session is cleaned up",
           len(requests) == count and not props["requested"] and not props["pictureHeight"]
-          and props["live"] == (-6 if STORY in ("cameraread", "cameranewinput") else 0)
+          and props["live"] == (-6 if STORY == "cameraread" else 0)
           and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
-          and Car.says == [3] and Decoder.freed == 1, (props, Car.says, requests))
+          and Car.says == says and not props["covered"] and Decoder.freed == 1, (props, Car.says, requests))
     place(4)
     advance(1000)
     check("a later layout cannot restart the session", not props["requested"] and
-          drawn["n"] == before and Car.says == [3] and len(requests) == count, props)
+          drawn["n"] == before and Car.says == says and len(requests) == count, props)
 
 
 cameracancel = cameraunplug = callhidden = cameraagain = cameraother = cameradenied
@@ -4928,7 +5344,7 @@ def handoff():
     w32(Car.QUEUE + 16, 0)
     Car.locked = False
     advance(1200)
-    check("a pending request yields to the camera", not Car.says and Car.get(0xC2ADC) == 0 and not Car.fingers
+    check("a pending request yields to the camera", not Car.says and Car.word() == 0 and not Car.fingers
           and props["live"] == 3 and props["requested"] == 1, (props, Car.says))
     check("a handoff never overwrites the camera's ownership", Car.get(Car.SCREEN + 0x1C) == 2)
     Car.menu(6)
@@ -4962,8 +5378,8 @@ def cameragive():
     place(3)
     advance(1800)
     check("camera during Home cleanup is not a restore failure", now_is("car", "live", "requested") == (2, 0, 0)
-          and Car.get(0xC2ADC) == 0 and Car.says == [3, 6]
-          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], (props, Car.says, Car.get(0xC2ADC)))
+          and Car.word() == 0 and Car.says == [3, 6]
+          and picture_size() == Car.UNIT and told() == Car.UNIT[:4], (props, Car.says, Car.word()))
     Car.menu(6)
     place(4)
     live()
@@ -5158,8 +5574,8 @@ def pendingdeadline():
         check("the abort leaves the menu status untouched",
               Car.get(0xC2ADC) == 6 and not any(a == 0xC2ADC for a, _ in Car.written[before:]))
     else:
-        check("no request or status writes after takeover",
-              not any(a in (0xD03B9, 0xC2ADC) for a, _ in Car.written[before:]))
+        check("no request after takeover, and only the camera's word is put back",
+              [a for a, _ in Car.written[before:] if a in (Car.ASK, Car.STATUS)] == ([Car.STATUS] if STORY == "pendingecho" else []))
         if STORY == "pendingrace":
             check("the input changed before release", Car.get(0xD03AC) != Car.INPUT)
         else:
@@ -5937,7 +6353,7 @@ def popuprelease():
         Car.menu(target)
         Car.locked = False
     advance(1500)
-    check("Home leaves the system overlay in control", Car.get(0xC2ADC) == target and props["covered"] == 1 and not props["requested"])
+    check("Home leaves the system overlay in control", (Car.get(0xC2ADC) if target else Car.word()) == target and props["covered"] == 1 and not props["requested"])
     if target == 0:
         check("confirmed camera takeover is clean", not Car.stream and Car.get(Car.SCREEN + 0x1C) == 2
               and now_is("live", "car") == (0, 2), props)
@@ -5966,7 +6382,7 @@ def lingeringowner():
     else:
         Car.blocked_read, Car.failed_reads = 0xD03ED, 1000
     place(3)
-    advance(1600)
+    advance(2200)
     check("Home requires both a released owner and a confirmed stopped stream",
           now_is("live", "car", "requested") == (-6, -1, 0) and Car.says == [3], props)
     check("the camera state was preserved", Car.get(0xC2ADC) == 0 and props["covered"] == 1)
@@ -6009,8 +6425,8 @@ def ownerstop():
     check("only a stopped stream on the same display confirms release",
           now_is("live", "car", "stopping") == ((0, 2, 0) if ok else (-6, -1, 0)), props)
     check("release sends no stop and never edits the owner, stream or menu",
-          Car.says == [3] and Car.get(Car.STATUS) == (6 if overlay is None else overlay) and
-          not any(a in (Car.ASK, Car.STATUS, Car.SCREEN + 0x1C, Car.STREAM) for a, _ in Car.written[before:]),
+          Car.says == [3] and (Car.word() if overlay in (0, 1) else Car.get(Car.STATUS)) == (6 if overlay is None else overlay) and
+          not any(a in (Car.ASK, Car.STATUS, Car.SCREEN + 0x1C, Car.STREAM) for a, _ in Car.wrote(before)),
           (Car.says, Car.written[before:]))
     if diag_enabled:
         log = Path(real(HOME + r"data\handoff.txt")).read_text()
@@ -6053,7 +6469,7 @@ def latecamera():
     before = drawn.get("n", 0)
     advance(4000)
     if queued:
-        check("the menu's queued camera retains control", Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2)
+        check("the menu's queued camera retains control", Car.word() == 0 and Car.get(Car.SCREEN + 0x1C) == 2)
     else:
         check("the delayed action really ran after the camera", Car.get(0xC2ADC) == (6 if home else 3))
     Car.touch(9, (55, 60), (200, 200))
@@ -6343,7 +6759,7 @@ def readcamerarace():
     Car.on_read = cover
     advance(1000)
     check("a system view arriving during confirmation keeps the request covered",
-          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
+          not Car.on_read and not Car.failed_reads and not Car.wrote(before) and Car.says == [3]
           and now_is("car", "live", "requested", "covered", "pictureHeight") == (2, 3, 1, 1, 0), props)
     if view == 1:
         return
@@ -6351,19 +6767,17 @@ def readcamerarace():
     if view == 0:
         place(2)
         advance(600)
-        check("hiding during camera cover retains the request without drawing or claiming the display",
-              now_is("live", "requested", "covered") == (3, 1, 1) and not requests and drawn["n"] == frames
-              and len(Car.written) == before, props)
-        Car.car_takes(0)
+        check("hiding during camera cover draws, asks for and claims nothing",
+              now_is("live", "requested", "covered") == (0, 0, 1) and not requests and drawn["n"] == frames
+              and not any(a in (owner, Car.ASK) for a, _ in Car.written[before:]), props)
     Car.menu(3)
     if view == 0:
         check("camera clear requests exactly one full-screen grant",
-              until(lambda: requests, 1800) and len(requests) == 1 and props["requested"]
-              and Car.says == [3] and Car.written[before:] == [(owner, 4)] and not Car.asked_menu, props)
+              until(lambda: requests, 1800) and len(requests) == 1 and Car.says == [3, 6] and not Car.asked_menu, props)
         place(4)
-    check("fresh frames resume the covered session without a restart",
-          until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and not Decoder.freed
-          and Car.says == [3] and len(requests) == int(view == 0), props)
+    check("fresh frames come back without a tap or another request",
+          until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and Decoder.freed == int(view == 0)
+          and Car.says == ([3, 6, 3] if view == 0 else [3]) and len(requests) == int(view == 0), props)
     press(2, 0)
     advance(1500)
     check("stop after cover restores both geometries", now_is("car", "live", "requested") == (2, 0, 0)
@@ -6401,7 +6815,7 @@ def readowner():
     check("the read failure was exercised", Car.failed_reads < (1000 if STORY in persistent else 1))
     if STORY == "readcamera":
         check("the camera keeps control during the recheck", now_is("car", "live", "requested", "covered") == (2, 3, 1, 1)
-              and Car.get(0xC2ADC) == 0 and Car.says == [3] and len(Car.written) == before, props)
+              and Car.word() == 0 and Car.says == [3] and not Car.wrote(before), props)
         return
     if STORY == "readtake":
         check("a confirmed handoff ends playback without reclaiming the display",
@@ -6565,7 +6979,7 @@ def cameratouch():
     camera_on_read[0] = True
     advance(600)
     check("a camera transition blocks a pending touch rectangle update",
-          not camera_on_read[0] and len(Car.written) == before, Car.written[before:])
+          not camera_on_read[0] and not Car.wrote(before), Car.written[before:])
     check("transient status change during sizes() pauses instead of refusing",
           props["car"] == 2 and props["live"] == 3 and props["requested"] == 1, props)
     Car.menu(6)
@@ -6588,7 +7002,7 @@ def steadypoll():
     advance(600)
     check("a camera transition blocks a pending rate correction",
           not camera_on_read[0] and props["live"] == 3 and Car.get(Car.TOLD + 0x10) == 30
-          and len(Car.written) == before, props)
+          and not Car.wrote(before), props)
 
 
 def own():
@@ -8984,11 +9398,9 @@ def glhome():
         if STORY == "glcamera":
             Car.menu(0)
             advance(600)
-            place(2)
+            place(2 if lost else 3)
             advance(1200)
             before = drawn["n"]
-            if lost:
-                lose_context()
             Car.menu(3)
             check("camera release requests full screen", until(lambda: requests, 1800))
         else:
@@ -9324,13 +9736,13 @@ def popupcamera():
     Car.menu(0)
     advance(1500)
     check("popup-to-camera preserves camera takeover without DiPO mutations",
-          Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and not Car.stream and
-          now_is("live", "covered") == (3, 1) and Car.says == [3] and len(Car.written) == before_writes,
-          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), Car.stream, props, Car.says, Car.written[before_writes:]))
+          Car.word() == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and not Car.stream and
+          now_is("live", "covered") == (3, 1) and Car.says == [3] and not Car.wrote(before_writes),
+          (Car.word(), Car.get(Car.SCREEN + 0x1C), Car.stream, props, Car.says, Car.written[before_writes:]))
     before = drawn["n"]
     Car.menu(3)
     check("return from popup-to-camera resumes cleanly",
-          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and Car.says == [3] and tap(),
+          until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and Car.says == [3, 6, 3] and tap(),
           (props, Car.says, Car.touches))
     Car.menu(5)
     advance(400)
@@ -10408,13 +10820,10 @@ def rival_late_grant():
           len(process_scans) == scans and not Car.get(Car.INPUT + 0x38), process_scans)
     running.append("Lysview.exe")
     Car.put(Car.INPUT + 0x38, 1)
-    frames, menus = drawn["n"], len(Car.asked_menu)
-    advance(50)
-    check("a delayed input grant rechecks ownership before resuming",
-          len(process_scans) == scans + 1 and Car.get(Car.SCREEN + 0x1C) == 0, process_scans)
-    advance(300)
+    frames = drawn["n"]
+    advance(600)
     check("the phone can take ownership without iPlayView reclaiming or drawing",
-          len(Car.asked_menu) == menus + 1 and props["car"] == -3 and drawn["n"] == frames and
+          len(Car.asked_menu) == 1 and props["car"] == -3 and drawn["n"] == frames and
           (Car.SCREEN + 0x1C, 4) not in Car.written[before:], (props, Car.written[before:]))
 
 
@@ -10671,7 +11080,7 @@ def ownerbounce():
     connected()
     advance(1800)
     check("the camera returns between status reads",
-          not Car.camera_on_echo and Car.get(0xC2ADC) == Car.get(Car.SCREEN + 0x58) == 3, props)
+          not Car.camera_on_echo and Car.word() == 3, props)
     check("the in-place return resumes without another claim",
           until(lambda: props["live"] == 2, 6000) and Car.says == [3], (props, Car.says))
 
@@ -10697,7 +11106,7 @@ def ownerfirst():
     connected()
     advance(1800)
     check("the owner can precede the camera menu without losing the request",
-          now_is("requested", "covered", "live") == (1, 1, 3) and Car.get(0xC2ADC) == 0 and Car.says == [3],
+          now_is("requested", "covered", "live") == (1, 1, 3) and Car.word() == 0 and Car.says == [3],
           (props, Car.says))
     Car.menu(3 if STORY == "ownerreturn" else 6)
     check("the pending request resumes when the camera clears", until(lambda: props["live"] == 2, 5000), props)
@@ -10711,8 +11120,8 @@ def callclaim():
     connected()
     advance(1800)
     check("a call during claim keeps its actual menu status",
-          not Car.camera_on_status_restore and Car.get(Car.SCREEN + 0x58) == Car.get(0xC2ADC) == 1 and
-          now_is("requested", "covered", "live") == (1, 1, 3), (props, Car.get(0xC2ADC)))
+          not Car.camera_on_status_restore and Car.word() == 1 and
+          now_is("requested", "covered", "live") == (1, 1, 3), (props, Car.word()))
 
 
 def callagain():
@@ -10722,12 +11131,12 @@ def callagain():
     advance(300)
     if STORY == "callloan":
         Car.put(Car.SCREEN + 0x1C, 1)
-    Car.menu_on_reclaim = 1
+    Car.menu_on_return = 1
     Car.menu(3)
     advance(150)
-    check("a renewed call wins during the owner write",
-          Car.get(0xC2ADC) == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and now_is("covered", "live") == (1, 3),
-          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+    check("a renewed call wins over the word that ends the loan",
+          Car.menu_on_return is None and Car.word() == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and now_is("covered", "live") == (1, 3),
+          (Car.word(), Car.get(Car.SCREEN + 0x1C), props))
 
 
 callloan = callagain
@@ -10739,13 +11148,13 @@ def calltomedia():
     Car.menu(1)
     advance(300)
     menu = {"calltomedia": 2, "calltoother": 6, "calltooff": 4, "calltocamera": 0}[STORY]
-    Car.menu_on_reclaim = menu
+    Car.menu_on_return = menu
     Car.menu(3)
     advance(125)
     check("the new menu keeps its stock owner during call return",
-          Car.menu_on_reclaim is None and Car.get(0xC2ADC) == Car.get(Car.SCREEN + 0x58) == menu and
-          Car.get(Car.SCREEN + 0x1C) == (2 if menu == 0 else 0) and props["requested"],
-          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+          Car.menu_on_return is None and Car.word() == menu and
+          Car.get(Car.SCREEN + 0x1C) == {0: 2, 4: 1}.get(menu, 0) and props["requested"],
+          (Car.word(), Car.get(Car.SCREEN + 0x1C), props))
     if menu in (0, 4):
         check("the camera or blank screen remains covered", now_is("covered", "live") == (1, 3), props)
         Car.menu(3)
@@ -10753,37 +11162,6 @@ def calltomedia():
 
 
 calltoother = calltooff = calltocamera = calltomedia
-
-
-def callmediaunread():
-    connected()
-    live()
-    Car.menu(1)
-    advance(300)
-    camera = STORY == "callcamerafallback"
-    menu, owner = (0, 2) if camera else (2, 0)
-    Car.blocked_read = Car.SCREEN + 0x58
-    Car.failed_reads = 1 if STORY == "callmediaunread" else 1000
-    Car.menu_on_reclaim = menu
-    Car.menu(3)
-    advance(125)
-    check("the new menu interrupts reclaim and the screen read fails",
-          Car.menu_on_reclaim is None and Car.failed_reads == (0 if STORY == "callmediaunread" else 998) and
-          Car.get(0xC2ADC) == Car.get(Car.SCREEN + 0x58) == menu, (Car.failed_reads, props))
-    if STORY == "callmenulost":
-        check("unavailable menu and status stop the request without guessing the owner",
-              until(lambda: now_is("requested", "live") == (0, -6), 500) and
-              Car.status_failures and Car.get(Car.SCREEN + 0x1C) == 3, (Car.status_failures, props))
-        return
-    check("the active menu has its stock owner after rollback",
-          Car.get(Car.SCREEN + 0x1C) == owner and props["requested"], (Car.get(Car.SCREEN + 0x1C), props))
-    press(2, 0)
-    advance(100)
-    check("cancellation preserves the active menu and owner",
-          Car.get(0xC2ADC) == menu and Car.get(Car.SCREEN + 0x1C) == owner and not props["requested"], props)
-
-
-callmediafallback = callmenulost = callcamerafallback = callmediaunread
 
 
 def rival_reply():
@@ -10860,43 +11238,14 @@ def claimreadlost():
 claimreadowner = claimreadinput = claimreadscreen = claimreadunplug = claimreadlost
 
 
-def callownerknown():
-    connected()
-    live()
-    Car.menu(1)
-    advance(300)
-    if STORY == "callownerknown":
-        Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x58, 2
-    Car.menu_on_reclaim = 2
-    Car.menu(3)
-    advance(125)
-    check("media takes over during call return", Car.menu_on_reclaim is None and Car.get(0xC2ADC) == 2, props)
-    if STORY == "callownerscreen":
-        check("a replaced screen ends rollback before the input read",
-              Car.get(0xD03A8) != Car.SCREEN and Car.get(Car.SCREEN + 0x1C) == 3 and Car.failed_reads == 1, props)
-        Car.put(0xD03A8, Car.SCREEN)
-        Car.car_takes(0)
-    else:
-        check("stock ownership needs no rollback menu or input reads",
-              Car.get(Car.SCREEN + 0x1C) == 0 and Car.failed_reads == (2 if STORY == "callownerknown" else 1),
-              (Car.failed_reads, props))
-    check("the completed handoff allows playback to resume",
-          until(lambda: props["live"] == 2, 5000) and props["requested"], (Car.failed_reads, props))
-    if STORY == "callownerinput":
-        check("the first later input read really failed", not Car.failed_reads, Car.failed_reads)
-
-
-callownerinput = callownerscreen = callownerknown
-
-
 def sametime():
     Car.camera_on_status_restore = True
     connected()
     advance(1800)
     check("simultaneous camera takeover during claim restores camera status and pauses cleanly",
-          not Car.camera_on_status_restore and Car.get(0xC2ADC) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and
+          not Car.camera_on_status_restore and Car.word() == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and
           props.get("covered") == 1 and props.get("live") == 3,
-          (Car.camera_on_status_restore, Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+          (Car.camera_on_status_restore, Car.word(), Car.get(Car.SCREEN + 0x1C), props))
     Car.menu(6)
     check("CarPlay resumes once the simultaneous camera clears",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
@@ -10910,22 +11259,21 @@ def callreturn():
     advance(1500)
     before = drawn["n"]
     check("in-place phone call pauses CarPlay with owner=2",
-          Car.get(0xC2ADC) == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("live") == 3,
-          (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+          Car.word() == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("live") == 3,
+          (Car.word(), Car.get(Car.SCREEN + 0x1C), props))
     if STORY == "glreclaim":
         Direct.delay_render_until = now + 5000
         lose_context()
     Car.menu(3)
     if STORY == "glreclaim":
-        writes = len(Car.written)
-        advance(400)
+        advance(1500)
         check("return from a call waits for replacement validation",
-              len(Car.written) == writes and Car.get(Car.SCREEN + 0x1C) == 2 and Car.says == [3], props)
+              Car.get(Car.SCREEN + 0x1C) == 0 and not Car.stream and Car.says == [3, 6], props)
         Direct.delay_render_until = 0
         emit("afterRendering()")
-    check("returning from a call to SAID_CARPLAY reclaims ownership before DiPO asks the menu",
+    check("returning from a call to SAID_CARPLAY never has DiPO ask the menu for its page",
           until(lambda: props.get("live") == 2 and drawn["n"] > before + 5, 2000) and
-          not Car.asked_menu and Car.says == [3] and Car.get(Car.SCREEN + 0x1C) == 3,
+          not Car.asked_menu and Car.says == [3, 6, 3] and Car.get(Car.SCREEN + 0x1C) == 3,
           (props, Car.asked_menu, Car.says, Car.get(Car.SCREEN + 0x1C)))
 
 
