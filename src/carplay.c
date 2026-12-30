@@ -50,6 +50,9 @@ static int refused, release_after_loss, worker_started;
 static volatile int stuck;
 static u32 drain_started;
 static volatile u32 retry_ms, retry_from;
+static dipo_state before_poll;
+static u32 looked, changed, covered_at, since, tries, decoded, decoded_at, given, searched, usb_stopping;
+static int rival, ready, live_open, lent, was_busy, resuming;
 
 static int is_requested(void) { return wanted && in_full && !ending; }
 
@@ -168,11 +171,16 @@ static void try_later(void)
   wanted = 0;
 }
 
-static void mark_restore_failed(void)
+static void refuse(void)
 {
   try_later();
   refused = 1;
   carplay_link = CARPLAY_LINK_CLOSED;
+}
+
+static void mark_restore_failed(void)
+{
+  refuse();
   carplay_live = CARPLAY_LIVE_RESTORE_FAILED;
 }
 
@@ -191,7 +199,7 @@ static void end_session(int reason)
   ring_reset_stream();
 }
 
-static int restore_sizes(int *rival)
+static int restore_sizes(void)
 {
   dipo_state before = dipo_st;
   if (dipo_poll(refused, 0)) {
@@ -200,7 +208,7 @@ static int restore_sizes(int *rival)
     if (!same_identity(&before)) return 0;
   }
   int result = dipo_poll(refused, 1);
-  if (result == DIPO_POLL_RIVAL) *rival = 1;
+  if (result == DIPO_POLL_RIVAL) rival = 1;
   return result != DIPO_POLL_FAILED && dipo_apply_sizes(DIPO_SIZES_OFF, 0, 1) == 0;
 }
 
@@ -251,51 +259,47 @@ static void leave_adapter(void)
   adapter = 0;
 }
 
-static void give_back_sizes(int ready, int *rival)
+static void give_back_sizes(void)
 {
-  if (!ready || !restore_sizes(rival)) mark_restore_failed();
+  if (!ready || !restore_sizes()) mark_restore_failed();
   else carplay_size = dipo_resized = 0;
 }
 
-static void offer_sizes(const dipo_state *before)
+static void offer_sizes(void)
 {
   if ((carplay_size == 2 || (carplay_size && dipo_st.session > 2)) &&
-      before->settings == dipo_st.settings && before->told == dipo_st.told) return;
+      before_poll.settings == dipo_st.settings && before_poll.told == dipo_st.told) return;
   int size = dipo_apply_sizes(DIPO_SIZES_OFFERED, 0, 0);
   if (size > 0) carplay_size = size;
-  else if (size == DIPO_SIZE_ERR) {
-    refused = 1;
-    carplay_link = CARPLAY_LINK_CLOSED;
-    try_later();
-  }
+  else if (size == DIPO_SIZE_ERR) refuse();
 }
 
-static void handle_dipo_lost(int *ready, int *live_open, int *lent)
+static void handle_dipo_lost(void)
 {
   int ended = dipo_ended();
   try_later();
   if (active && !ended) return;
   usb_phase = USB_OFF;
-  adapter = *ready = 0;
+  adapter = ready = 0;
   if (ended) {
     dipo_forget();
     ring_forget();
     pinch_close();
     map_gone();
     into_gone();
-    active = refused = stuck = shown = phone_left = *lent = 0;
+    active = refused = stuck = shown = phone_left = lent = 0;
     camera_back = CAMERA_NONE;
     ring_set_all_policy();
     decoder_set_cover_ts(0);
-    if (*live_open) end_session(CARPLAY_LIVE_IDLE);
-    *live_open = 0;
+    if (live_open) end_session(CARPLAY_LIVE_IDLE);
+    live_open = 0;
   } else dipo_close();
   carplay_link = refused ? CARPLAY_LINK_CLOSED : CARPLAY_LINK_NONE;
   if (draining || !cluster_released()) release_after_loss = 1;
   else if (!refused) dipo_release_owner();
 }
 
-static int can_pump_popup(int live_open)
+static int can_pump_popup(void)
 {
   return live_open && !dipo_pending_echo && !decoder_failed &&
          carplay_link == CARPLAY_LINK_PHONE &&
@@ -304,33 +308,41 @@ static int can_pump_popup(int live_open)
          dipo_st.input && dipo_st.input == dipo_owned_input;
 }
 
-static int rival_at_transition(u32 now, u32 *searched)
+static void yield_to_rival(void)
 {
-  if (*searched == now) return 0;
-  *searched = now;
-  return dipo_rival_running();
+  rival = 1;
+  wanted = 0;
 }
 
-static int resume_after_pause(int *lent, u32 changed, u32 *since, u32 *decoded, u32 *decoded_at, u32 *given)
+static int rival_at_transition(u32 now)
 {
-  *decoded = decoder_frames;
-  dipo_taken = dipo_release_pending = 1;
-  dipo_prev_status = SAID_CARPLAY;
-  *since = *decoded_at = changed;
-  *given = ring_frames_in();
-  decoder_watch_output();
-  *lent = 0;
+  if (searched == now) return 0;
+  searched = now;
+  if (!dipo_rival_running()) return 0;
+  yield_to_rival();
   return 1;
 }
 
-static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
+static void resume_after_pause(void)
+{
+  decoded = decoder_frames;
+  dipo_taken = dipo_release_pending = 1;
+  dipo_prev_status = SAID_CARPLAY;
+  since = decoded_at = changed;
+  given = ring_frames_in();
+  decoder_watch_output();
+  lent = 0;
+  resuming = 1;
+}
+
+static int sync_touch_and_size(u32 now, int recheck)
 {
   const u32 rect[4] = { (u32)carplay_x, (u32)carplay_y, (u32)carplay_w, (u32)carplay_h };
   int status = recheck ? dipo_check_status(dipo_prev_status, 1) : dipo_st.status == dipo_prev_status;
   if (status < 0) return status;
   if (!status) {
     carplay_live = CARPLAY_LIVE_PAUSED;
-    *looked = now - 250;
+    looked = now - 250;
     return 0;
   }
   if (carplay_size != (carplay_h == FULL_H ? 2 : 1)) {
@@ -338,13 +350,11 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
     if (sz == DIPO_UNAVAILABLE || sz == DIPO_COVERED) return sz;
     if (sz == DIPO_SIZE_RETRY) {
       if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
-      *looked = now - 250;
+      looked = now - 250;
       return 0;
     }
     if (sz < 0) {
-      refused = 1;
-      carplay_link = CARPLAY_LINK_CLOSED;
-      try_later();
+      refuse();
       return 0;
     }
     carplay_size = sz;
@@ -353,13 +363,11 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
   if (placed == DIPO_UNAVAILABLE || placed == DIPO_COVERED) return placed;
   if (placed == -1) {
     touch_pending = 1;
-    *looked = now - 250;
+    looked = now - 250;
     return 0;
   }
   if (placed <= 0) {
-    refused = 1;
-    carplay_link = CARPLAY_LINK_CLOSED;
-    try_later();
+    refuse();
     return 0;
   }
   touch_pending = 0;
@@ -367,7 +375,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
   return 1;
 }
 
-static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
+static DWORD worker_wait_ms(int wait_for_poll)
 {
   if (usb_waiting() || usb_phase == USB_ASKED ||
       (usb_phase == USB_PROMPT && dipo_st.session == 2 && GetTickCount() - usb_started < USB_CONNECT_MS)) return 4;
@@ -393,13 +401,13 @@ static int playing_undisturbed(u32 now)
          gl_view_context_ready() && ring_wakes_worker() && !dipo_ipc_news(now);
 }
 
-static void worker_wait(int ready, int wait_for_poll, u32 looked)
+static void worker_wait(int wait_for_poll)
 {
-  ring_wait(worker_wait_ms(ready, wait_for_poll, looked));
+  ring_wait(worker_wait_ms(wait_for_poll));
   if (wait_for_poll != WAIT_PICTURE) return;
   for (u32 now; now = GetTickCount(), now - looked < ACTIVE_POLL_MS && playing_undisturbed(now);) {
     ring_pump(now);
-    ring_wait(playing_undisturbed(now) ? worker_wait_ms(ready, wait_for_poll, looked) : 4);
+    ring_wait(playing_undisturbed(now) ? worker_wait_ms(wait_for_poll) : 4);
   }
 }
 
@@ -423,21 +431,18 @@ static int wait_for_shell(void)
 
 static DWORD carplay_worker(void *unused)
 {
-  u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
-  u32 usb_stopping = 0;
-  int rival = 0, draining_disconnect = 0;
-  int ready = 0, live_open = 0, lent = 0, was_busy = 0, resuming = 0;
+  int draining_disconnect = 0;
   (void)unused;
   sys_touch_stack(8);
   if (!wait_for_shell()) return 0;
-  for (int wait_for_poll = 0, resume_picture = 0;; worker_wait(ready, wait_for_poll, looked)) {
+  for (int wait_for_poll = 0, resume_picture = 0;; worker_wait(wait_for_poll)) {
     resume_picture = 0;
     wait_for_poll = WAIT_SHORT;
     u32 now = GetTickCount();
     if (refused && ready && !active && !draining && !ending && now - retry_from >= retry_ms) {
       stuck = decoder_stopped() != 1 ? CARPLAY_FAULT_DECODER : cluster_released() ? 0 : CARPLAY_FAULT_CLUSTER;
       if (stuck || gl_view_state < 0 || !dipo_poll(0, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
-          (dipo_resized && !restore_sizes(&rival))) try_later();
+          (dipo_resized && !restore_sizes())) try_later();
       else {
         dipo_clear_connect();
         refused = dipo_resized = 0;
@@ -481,7 +486,7 @@ static DWORD carplay_worker(void *unused)
       active = 0;
       adapter_held = now | 1u;
     }
-    if (dipo_resized && (ending || rival || (!active && carplay_fault()))) give_back_sizes(ready, &rival);
+    if (dipo_resized && (ending || rival || (!active && carplay_fault()))) give_back_sizes();
     if (factory_until && !active) {
       if (!ready || rival || refused || ending || wanted || carplay_busy || (int)(factory_until - now) <= 0)
         factory_until = 0;
@@ -545,7 +550,6 @@ static DWORD carplay_worker(void *unused)
       active = 1;
       looked = now - 250;
     }
-    dipo_state before_poll;
     int recheck = 0, polled;
 poll_again:
     polled = 0;
@@ -565,15 +569,14 @@ poll_again:
           continue;
         }
         ready = dipo_poll(refused, 0);
-        if (!ready) handle_dipo_lost(&ready, &live_open, &lent);
+        if (!ready) handle_dipo_lost();
         continue;
       }
       if (!recheck) before_poll = dipo_st;
       int result = dipo_poll(refused, recheck);
       if (result == DIPO_POLL_FAILED) goto unavailable;
       if (result == DIPO_POLL_RIVAL && !refused) {
-        rival = 1;
-        wanted = 0;
+        yield_to_rival();
         continue;
       }
       polled = 1;
@@ -605,18 +608,14 @@ observed:
       }
     }
     if ((usb_waiting() || usb_phase == USB_ASKED) && polled && dipo_st.owner == OWNER_CAR && !dipo_st.stream) {
-      if (rival_at_transition(now, &searched)) {
-        rival = 1;
-        wanted = 0;
-        continue;
-      }
+      if (rival_at_transition(now)) continue;
       if (dipo_prevent_takeover(allow_prevention, DIPO_USB_CONNECT) != 1 && usb_waiting()) {
         try_later();
         continue;
       }
     }
     if (polled) {
-      if ((!active || carplay_busy) && !refused && !ending && !carplay_fault()) offer_sizes(&before_poll);
+      if ((!active || carplay_busy) && !refused && !ending && !carplay_fault()) offer_sizes();
       if (adapter) hold_adapter(now);
       if (camera_back || shown || is_requested() || retry_ms) track_camera(now);
       if (live_open) ring_on_poll(active, dipo_st.stream);
@@ -643,7 +642,7 @@ observed:
                        dipo_st.status == SAID_OFF || dipo_st.status == SAID_POPUP);
       if (live_open && polled && !dipo_st.stream) ring_discard();
       else if (live_open && dipo_st.stream &&
-               ((!carplay_busy && dipo_st.status == SAID_CARPLAY) || can_pump_popup(live_open))) {
+               ((!carplay_busy && dipo_st.status == SAID_CARPLAY) || can_pump_popup())) {
         ring_pump(now);
       }
       continue;
@@ -662,11 +661,7 @@ observed:
       continue;
     }
     if (carplay_live == CARPLAY_LIVE_PAUSED) {
-      if (lent && rival_at_transition(now, &searched)) {
-        rival = 1;
-        wanted = 0;
-        continue;
-      }
+      if (lent && rival_at_transition(now)) continue;
       carplay_live = live_open ? CARPLAY_LIVE_ASKING : CARPLAY_LIVE_IDLE;
     }
     if (polled) {
@@ -678,9 +673,7 @@ observed:
         continue;
       }
       if (sz < 0) {
-        refused = 1;
-        carplay_link = CARPLAY_LINK_CLOSED;
-        try_later();
+        refuse();
         continue;
       }
       carplay_size = sz;
@@ -703,11 +696,7 @@ observed:
     if (polled && usb_phase == USB_PROMPT && !live_open && !dipo_st.stream &&
         (dipo_st.status == SAID_OTHER || dipo_st.status == SAID_MEDIA) &&
         dipo_st.owner == OWNER_CAR && dipo_st.screen && dipo_st.input) {
-      if (rival_at_transition(now, &searched)) {
-        rival = 1;
-        wanted = 0;
-        continue;
-      }
+      if (rival_at_transition(now)) continue;
       if (!ring_open()) {
         try_later();
         carplay_live = CARPLAY_LIVE_NO_RING;
@@ -762,19 +751,13 @@ observed:
     int due = (dipo_st.status == SAID_MEDIA || dipo_st.status == SAID_OTHER)
             ? (now - changed > 500)
             : (dipo_st.status == SAID_CARPLAY && now - changed > 3000);
-    if (!dipo_taken && (due || (stream_ready && dipo_st.owner == OWNER_PHONE)) && rival_at_transition(now, &searched)) {
-      rival = 1;
-      wanted = 0;
-      continue;
-    }
+    if (!dipo_taken && (due || (stream_ready && dipo_st.owner == OWNER_PHONE)) && rival_at_transition(now)) continue;
     if (carplay_busy) {
       if (is_requested()) carplay_live = CARPLAY_LIVE_PAUSED;
       looked = now - 250;
       continue;
     }
-    if (stream_ready && dipo_st.owner == OWNER_PHONE) {
-      resuming = resume_after_pause(&lent, changed, &since, &decoded, &decoded_at, &given);
-    }
+    if (stream_ready && dipo_st.owner == OWNER_PHONE) resume_after_pause();
     if (!dipo_taken && due) {
       if (!allow_display_claim()) continue;
       if (dipo_st.status == SAID_CARPLAY && dipo_st.stream) {
@@ -803,8 +786,7 @@ observed:
         goto unavailable;
       }
       if (claim == DIPO_CLAIM_RIVAL) {
-        rival = 1;
-        wanted = 0;
+        yield_to_rival();
         continue;
       }
       if (claim < 0) {
@@ -876,7 +858,7 @@ pump:
     int have_picture = (resume_picture || resuming || decoder_frames != decoded) && decoder_latest_frame(&seq, &ts);
     int fresh = have_picture && (resuming && ts ? (int)(ts - covered_at) > 0 : seq != decoded);
     if (gl_view_context_ready() && carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
-      int synced = sync_touch_and_size(now, &looked, recheck || usb_phase == USB_ADOPTING);
+      int synced = sync_touch_and_size(now, recheck || usb_phase == USB_ADOPTING);
       if (synced == DIPO_COVERED) goto observed;
       if (synced == DIPO_UNAVAILABLE) goto unavailable;
       if (!synced) continue;
@@ -927,11 +909,7 @@ pump:
         usb_phase = USB_OFF;
         continue;
       }
-      if (rival_at_transition(now, &searched)) {
-        rival = 1;
-        wanted = 0;
-        continue;
-      }
+      if (rival_at_transition(now)) continue;
       if (ring_open() && dipo_prevent_takeover(allow_prevention, DIPO_USB_GAP) == 1) {
         usb_phase = USB_GAP;
         usb_started = now;
@@ -978,7 +956,7 @@ restart:
 
 unavailable:
     if (recheck || (polled && !same_identity(&before_poll))) {
-      handle_dipo_lost(&ready, &live_open, &lent);
+      handle_dipo_lost();
       was_busy = 0;
       covered_at = 0;
       continue;
