@@ -48,6 +48,9 @@ SOURCES = (
 )
 
 
+ONLY_8_BIT = ("h264qpel.c", "h264dsp.c", "h264pred.c")
+
+
 def map_decoder(tc):
     soft = CORE / "h264"
     if not (soft / "decoder.h").exists():
@@ -62,7 +65,10 @@ def map_decoder(tc):
 
     def compile_one(src):
         obj = objdir / ("-".join(src.relative_to(CORE).parts) + ".o")
-        subprocess.run(tc.cc + flags + ["-c", "-o", obj, src], check=True)
+        extra = ["-include", SRC / "map_errno.h"] if src.suffix == ".c" else []
+        if src.name in ONLY_8_BIT:
+            extra += ["-Dswitch(x)=switch(only_##x)", "-Donly_bit_depth=8", "-Donly_codec_id=AV_CODEC_ID_H264"]
+        subprocess.run(tc.cc + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:

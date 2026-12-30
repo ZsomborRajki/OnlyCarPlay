@@ -1,6 +1,6 @@
 {
   "waiting": {
-    "code": 408486,
+    "code": 402110,
     "copied": 0,
     "uploaded": 0,
     "gl": 0,
@@ -11,46 +11,46 @@
     "cluster_writes": 0
   },
   "full view": {
-    "code": 341184878,
+    "code": 340011964,
     "copied": 31521300,
     "uploaded": 0,
     "gl": 2760,
     "redraws": 120,
-    "calls": 15569,
-    "wakes": 1540,
+    "calls": 14629,
+    "wakes": 1074,
     "looks": 975,
     "cluster_writes": 30
   },
   "hidden, with the map": {
-    "code": 704655974,
+    "code": 704585304,
     "copied": 58982400,
     "uploaded": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 14033,
-    "wakes": 431,
-    "looks": 458,
+    "calls": 13645,
+    "wakes": 172,
+    "looks": 457,
     "cluster_writes": 60
   },
   "hidden": {
-    "code": 107648,
+    "code": 47182,
     "copied": 0,
     "uploaded": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 595,
-    "wakes": 292,
+    "calls": 182,
+    "wakes": 33,
     "looks": 69,
     "cluster_writes": 0
   },
   "full view (8-inch cluster)": {
-    "code": 2497454,
+    "code": 1397562,
     "copied": 2030100,
     "uploaded": 0,
     "gl": 2760,
     "redraws": 120,
-    "calls": 8860,
-    "wakes": 1466,
+    "calls": 7956,
+    "wakes": 1015,
     "looks": 778,
     "cluster_writes": 0
   }

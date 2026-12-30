@@ -31,7 +31,7 @@ int h264_parse_avcc(h264_frame *out, u8 *buf, u32 len)
     if (!nal_len || nal_len > len - at - 4) break;
   }
   if (!len || at != len) return 0;
-  memset(out, 0, sizeof *out);
+  *out = (h264_frame){0};
   int bad = 0;
   for (at = 0; at < len; at += 4 + nal_len) {
     nal_len = read_be32(buf + at);
@@ -51,7 +51,7 @@ static u32 parse_annexb(h264_frame *out, const u8 *buf, u32 len, int complete, h
 {
   u32 at = 0, from = 0;
   int open = 0, bad = 0;
-  memset(out, 0, sizeof *out);
+  *out = (h264_frame){0};
   int starts = len > 4 && !buf[0] && !buf[1] && (buf[2] == 1 || (!buf[2] && buf[3] == 1));
   for (;;) {
     int code = at + 3 <= len && !buf[at] && !buf[at + 1] && buf[at + 2] == 1;

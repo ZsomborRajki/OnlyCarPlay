@@ -1,10 +1,6 @@
 """The head-unit toolchain, driven from Python with zig. From SPAppstore, by aaayd: see LICENSE.md.
-
-Compiles and links Windows CE 7 Thumb-2 programs with zig's bundled clang,
-lld-link, dlltool and ar: the compiler flags, the import-thunk scheme and the
-post-link fix-ups that the unit's loader needs (see openihu/README.md for where
-they come from). Runs on Windows with no make. Everything it generates goes
-under the build folder."""
+The compiler flags, the import-thunk scheme and the post-link fix-ups that the
+unit's loader needs come from the OpenIHU SDK: see NOTICE.txt."""
 import os
 import re
 import struct
@@ -100,7 +96,6 @@ class Ihu:
         return lib
 
     def imports(self, name, specs, prelude=""):
-        """C imports from .spec files: a header that routes each call through a thunk, the thunks, an import lib"""
         funcs = parse_spec(specs)
         H = ["/* generated from %s - do not edit */" % ", ".join(os.path.basename(s) for s in specs), "#pragma once", prelude]
         for dll, ret, fn, alist in funcs:
@@ -145,7 +140,7 @@ class Ihu:
                 libs.append(self._implib(dll, syms, True, name + "_"))
             for i, n in enumerate(names):
                 if n.endswith(" data"):
-                    continue                      # reached through __imp_ by hand (see qt_min.h)
+                    continue                      # reached through __imp_ by hand (see src/qt.h)
                 text += THUNK.format(n="%s_%d" % (re.sub(r"\W", "_", dll), i), sym=n, imp=n)
         libs.append(self._asm("thunks_" + name, text + slots))
         self.libs[name] = libs
@@ -169,7 +164,6 @@ class Ihu:
 
 
 def pe_info(path):
-    """Return relocation types, imports by DLL and entry address of a PE file."""
     with open(path, "rb") as binary:
         b = binary.read()
     pe = struct.unpack_from("<I", b, 0x3C)[0]
