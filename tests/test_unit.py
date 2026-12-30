@@ -90,7 +90,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupunread",
     "glhome", "glcamera",
-    "glcontextwait",
+    "glcontextwait", "glfirstdraw", "glqueryloss",
     "glvertices",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck",
@@ -148,7 +148,12 @@ MISSING_RENDERER = {
     "direct_no_fence": "eglCreateSyncKHR", "graphics_no_error": "glGetError",
     "graphics_no_target": "glEGLImageTargetTexture2DOES", "graphics_no_proc": "eglGetProcAddress",
 }
+QUERY_ERRORS = {
+    "graphics_unit": 0x84E0, "graphics_sampler": 0x8919, "graphics_fbo": 0x8CAA,
+    "graphics_buffer": 0x88EF, "graphics_pixel": 0x0CF5,
+}
 GRAPHICS_STORIES = [
+    *QUERY_ERRORS, "graphics_fence_retry",
     "graphics_lost", "graphics_retry", "graphics_exhausted", "graphics_no_error", "graphics_no_target", "graphics_no_proc",
     "graphics", "graphics_partial", "graphics_link_failure", "graphics_bad_pixels", "graphics_incomplete", "graphics_error", "graphics_bounds", "graphics_no_context",
 ]
@@ -406,6 +411,7 @@ class Graphics:
     attempts = 0
     writes = []
     calls = Counter()
+    failed_query = QUERY_ERRORS.get(STORY)
     vao = 42
     sampler = 0
     buffers = {0x88EB: 0, 0x88EC: 0}
@@ -679,7 +685,7 @@ if STORY.startswith("allocation") or STORY == "backlog_boundary":
     from allocation_profile import AllocationProfile
     profile = AllocationProfile()
 
-gl_calls = [] if STORY in ("glhome", "glcamera", "glcontextwait", "es2", "glvertices", "direct_context", "direct_probe_loss") else None
+gl_calls = [] if STORY in ("glhome", "glcamera", "glcontextwait", "glqueryloss", "es2", "glvertices", "direct_context", "direct_probe_loss") else None
 
 
 def on_call(_uc, at, _size, _):
@@ -1455,6 +1461,9 @@ def on_call(_uc, at, _size, _):
         w32(arg(2), 0)
     elif n in ("glGetShaderiv", "glGetProgramiv"):
         w32(arg(2), int(STORY != "noshader"))
+    elif n == "glGetIntegerv" and arg(0) == Graphics.failed_query:
+        Direct.gl_error = 0x507 if STORY == "glqueryloss" else 0x502
+        Graphics.failed_query = None
     elif n == "glGetIntegerv":
         w32(arg(1), *{
             **{k: (v,) for k, v in Graphics.pixel.items()},
@@ -1558,7 +1567,7 @@ def on_call(_uc, at, _size, _):
         r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
-        if Direct.destroy_sync_failures and Direct.reads:
+        if Direct.destroy_sync_failures and (Direct.reads or STORY == "graphics_fence_retry"):
             if Direct.destroy_sync_failures > 0:
                 Direct.destroy_sync_failures -= 1
             r = 0
@@ -2351,6 +2360,8 @@ def graphics():
         for mount in ("UH", "UH0other", "UH12", "UH13"):
             put("\\" + mount + "\\keep", b"test")
         put("\\UH1", b"regular file")
+    if STORY == "graphics_fence_retry":
+        Direct.destroy_sync_failures = 1
     if STORY in ("graphics_error", "graphics_lost"):
         Direct.gl_error = 0x507 if STORY == "graphics_lost" else 0x502
     frame_trace.bindings = {0x84C0: 76, 0x84C1: 77}
@@ -2390,6 +2401,20 @@ def graphics():
         press(2, 1)
         advance(1200)
         check("playback disabled", now_is("car", "requested") == (-1, 0) and not Car.written and not Car.says and not Direct.images, props)
+    elif STORY in QUERY_ERRORS:
+        check("failed snapshot never mutates transfer state or binds an FBO",
+              Graphics.failed_query is None and not any(calls[n] for n in
+              ("glBindBuffer", "glPixelStorei", "glBindFramebuffer", "glGenFramebuffers", "glReadPixels")))
+        if STORY in ("graphics_unit", "graphics_sampler"):
+            check("failed Qt snapshot only unwinds a temporary texture switch",
+                  report["offscreen.snapshot"] == "failed" and calls["glActiveTexture"] == (2 if STORY == "graphics_sampler" else 0)
+                  and not any(calls[n] for n in ("glDisable", "glBindSampler", "glUseProgram", "glBindTexture", "glViewport")))
+        else:
+            check("failed transfer snapshot restores Qt", report["framebuffer.rgba"] == "failed" and report["offscreen.restore"] == "passed")
+    elif STORY == "graphics_fence_retry":
+        check("diagnostic retries the same live fence once and reports both results",
+              calls["eglDestroySyncKHR"] == 2 and calls["eglCreateSyncKHR"] == 1
+              and report["fence.destroy"] == "failed" and report["fence.destroy_retry"] == "passed")
     elif STORY == "graphics_retry":
         check("probes only run once", calls["eglCreateSyncKHR"] == calls["glGenVertexArrays"] == 1)
     elif STORY == "graphics_no_context":
@@ -2449,6 +2474,7 @@ def graphics():
     check("single capture across redraws and context rebuild", Graphics.writes == expected and calls["eglQueryString"] <= 4)
 
 
+graphics_unit = graphics_sampler = graphics_fbo = graphics_buffer = graphics_pixel = graphics_fence_retry = graphics
 graphics_retry = graphics_exhausted = graphics_no_error = graphics_no_target = graphics_no_proc = graphics
 graphics_lost = graphics_partial = graphics_error = graphics_bounds = graphics_no_context = graphics
 graphics_link_failure = graphics_bad_pixels = graphics_incomplete = graphics
@@ -6853,14 +6879,33 @@ def glhome():
 glcamera = glhome
 
 
+def glfirstdraw():
+    Direct.delay_render_until = now + 5000
+    start()
+    place(4)
+    Car.connect()
+    advance(1200)
+    check("requested playback waits for Qt before taking over DiPO",
+          props["requested"] and not Car.written and not Car.says and picture_size() == Car.UNIT, props)
+    Direct.delay_render_until = 0
+    emit("afterRendering()")
+    live((10, 244, 748, 480))
+
+
 def glcontextwait():
     connected()
     live()
     lose_context()
     before = drawn["n"]
     gl_calls.clear()
-    Direct.gl_error = 0x0507
+    if STORY == "glqueryloss":
+        Graphics.failed_query = 0x8919
+    else:
+        Direct.gl_error = 0x0507
     emit("afterRendering()")
+    if STORY == "glqueryloss":
+        check("no Qt restoration on a lost context", Graphics.failed_query is None and
+              not any(n in gl_calls for n in ("glDisable", "glBindSampler", "glBindTexture", "glViewport")))
     check("context loss before importing suspends GL without closing playback",
           gl_calls[-1:] == ["glGetError"] and not Direct.images
           and drawn["n"] == before and props["live"] == 2 and Car.stream, (gl_calls, props))
@@ -6875,6 +6920,9 @@ def glcontextwait():
     if drawn["n"] > before:
         check_pipeline(True)
         edge(748, 856)
+
+
+glqueryloss = glcontextwait
 
 
 def glvertices():
@@ -6913,11 +6961,16 @@ def glvertices():
 
 
 def es2():
+    Direct.delay_render_until = now + 5000
     start()
     place(4)
     Car.connect()
     press(2, 1)
     advance(1200)
+    check("no takeover before the first render", not gl_calls and not Car.written and not Car.says)
+    Direct.delay_render_until = 0
+    emit("afterRendering()")
+    advance(500)
     check("ES 2 refuses playback before touching factory CarPlay",
           now_is("car", "requested") == (-1, 0) and not Car.written and not Car.says and not Direct.images, props)
     check("ES 2 never enters an ES 3 probe or a fallback renderer", set(gl_calls) <= {"glGetString", "glGetError"}, gl_calls)

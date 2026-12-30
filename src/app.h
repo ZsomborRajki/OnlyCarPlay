@@ -126,6 +126,7 @@ int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t b
 int decoder_end_mirror_flip(void);
 
 int gl_view_init(void);
+int gl_view_context_ready(void);
 #if IPLAYVIEW_GRAPHICS_DIAG
 int gl_view_can_play(void);
 #endif

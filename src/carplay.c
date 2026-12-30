@@ -319,7 +319,7 @@ static DWORD carplay_worker(void *unused)
         dipo_poll(0, 0);
       }
     }
-    int activating = ready && !refused && !draining && !active && is_requested();
+    int activating = ready && !refused && !draining && !active && is_requested() && gl_view_context_ready();
     if (ready && !refused && !rival && !ending && !draining && (activating || now - searched >= SEARCH_MS)) {
       searched = now;
       rival = dipo_rival_running();

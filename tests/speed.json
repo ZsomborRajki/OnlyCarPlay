@@ -1,6 +1,6 @@
 {
   "waiting": {
-    "code": 306676,
+    "code": 310088,
     "written": 704,
     "uploaded": 0,
     "gl": 0,
@@ -11,18 +11,18 @@
     "cluster_writes": 0
   },
   "full view": {
-    "code": 70109794,
+    "code": 70144704,
     "written": 38901260,
     "uploaded": 0,
-    "gl": 2520,
+    "gl": 2760,
     "redraws": 120,
-    "calls": 16071,
+    "calls": 16311,
     "wakes": 1497,
     "looks": 778,
     "cluster_writes": 30
   },
   "hidden": {
-    "code": 90504,
+    "code": 90996,
     "written": 704,
     "uploaded": 0,
     "gl": 0,
@@ -33,12 +33,12 @@
     "cluster_writes": 0
   },
   "full view (8-inch cluster)": {
-    "code": 2219032,
+    "code": 2253942,
     "written": 2037292,
     "uploaded": 0,
-    "gl": 2520,
+    "gl": 2760,
     "redraws": 120,
-    "calls": 8612,
+    "calls": 8852,
     "wakes": 1466,
     "looks": 778,
     "cluster_writes": 0

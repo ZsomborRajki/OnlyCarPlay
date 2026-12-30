@@ -153,6 +153,7 @@ static const char *probe_egl_sync(void *display)
   int status = test_egl_fence(display, &live);
   if (status < 0) return "create failed";
   line("fence.destroy", live ? "failed" : "passed");
+  if (live) line("fence.destroy_retry", egl_api.destroy_sync(display, live) ? "passed" : "failed");
   if (status == EGL_CONDITION_SATISFIED_KHR) return "signaled";
   return status == EGL_TIMEOUT_EXPIRED_KHR ? "pending" : "failed";
 }
@@ -203,9 +204,12 @@ static const char *probe_nv12(int order)
 
 static void probe_offscreen(void)
 {
-  qt_state qt;
+  qt_state qt = {0};
   probe_target target = {0};
-  save_qt(&qt);
+  if (!save_qt(&qt)) {
+    line("offscreen.snapshot", "failed");
+    return;
+  }
   int complete = begin_probe(&target, PROBE_WIDTH);
   line("framebuffer.rgba", complete ? "passed" : "failed");
   if (complete) {

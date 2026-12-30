@@ -118,7 +118,8 @@ static struct {
 
 static sys_lock view_lock, draw_lock;
 static int vx, vy, vw, vh;
-static int gl_inited, gl_ready, gl_closed, gl_visible;
+static int gl_inited, gl_closed, gl_visible;
+static _Atomic int gl_ready;
 static direct_prog_t direct_progs[2];
 static int direct_order = -1;
 static int direct_looks;
@@ -195,6 +196,11 @@ int gl_view_init(void)
   ev_direct_released = CreateEventW(0, 1, 0, 0);
   gl_inited = 1;
   return 1;
+}
+
+int gl_view_context_ready(void)
+{
+  return gl_ready > 0;
 }
 
 void gl_view_set_visible(int visible)
@@ -540,19 +546,25 @@ typedef struct {
   unsigned char enabled[sizeof caps / sizeof *caps];
 } qt_state;
 
-static void save_qt(qt_state *q)
+static int save_qt(qt_state *q)
 {
   glGetIntegerv(GL_VIEWPORT, q->viewport);
   glGetIntegerv(GL_CURRENT_PROGRAM, &q->program);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &q->unit);
+  if (drain_errors()) return 0;
   if (q->unit != GL_TEXTURE0) glActiveTexture(GL_TEXTURE0);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &q->texture);
   glGetIntegerv(GL_SAMPLER_BINDING, &q->sampler);
+  for (unsigned i = 0; i < sizeof q->enabled; i++) q->enabled[i] = glIsEnabled(caps[i]);
+  if (drain_errors()) {
+    if (gl_ready > 0 && q->unit != GL_TEXTURE0) glActiveTexture(q->unit);
+    return 0;
+  }
   if (q->sampler) glBindSampler(0, 0);
   for (unsigned i = 0; i < sizeof q->enabled; i++) {
-    q->enabled[i] = glIsEnabled(caps[i]);
     if (q->enabled[i]) glDisable(caps[i]);
   }
+  return 1;
 }
 
 static void restore_qt(const qt_state *q)
@@ -583,15 +595,16 @@ static int begin_probe(probe_target *t, int width)
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &t->read);
   glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &t->pack);
   glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &t->unpack);
+  for (unsigned i = 0; i < sizeof pixel_store / sizeof *pixel_store; i++) glGetIntegerv(pixel_store[i], &t->pixel[i]);
+  if (drain_errors()) return 0;
+  glGenFramebuffers(1, &t->fbo);
+  if (drain_errors() || !t->fbo) return 0;
   if (t->pack) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
   if (t->unpack) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
   for (unsigned i = 0; i < sizeof pixel_store / sizeof *pixel_store; i++) {
-    glGetIntegerv(pixel_store[i], &t->pixel[i]);
     int alignment = pixel_store[i] == GL_PACK_ALIGNMENT || pixel_store[i] == GL_UNPACK_ALIGNMENT;
     glPixelStorei(pixel_store[i], alignment ? 4 : 0);
   }
-  glGenFramebuffers(1, &t->fbo);
-  if (drain_errors() || !t->fbo) return 0;
   glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
   make_nearest_tex(&t->texture);
   if (drain_errors() || !t->texture) return 0;
@@ -603,10 +616,10 @@ static int begin_probe(probe_target *t, int width)
 
 static void end_probe(const probe_target *t)
 {
-  if (gl_ready < 0) return;
+  if (gl_ready < 0 || !t->fbo) return;
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->draw);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, t->read);
-  if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
+  glDeleteFramebuffers(1, &t->fbo);
   if (t->texture) glDeleteTextures(1, &t->texture);
   if (t->pack) glBindBuffer(GL_PIXEL_PACK_BUFFER, t->pack);
   if (t->unpack) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, t->unpack);
@@ -753,7 +766,7 @@ static void draw_locked(void)
 #endif
 
   int gpu_slot = -1, fatal = 0;
-  qt_state qt;
+  qt_state qt = {0};
   if (drain_errors() < 0) goto release;
   for (int i = 0; i < 2; i++) {
     if (direct_order >= 0 && direct_order != i) continue;
@@ -765,7 +778,10 @@ static void draw_locked(void)
       }
     }
   }
-  save_qt(&qt);
+  if (!save_qt(&qt)) {
+    fatal = 1;
+    goto release;
+  }
   direct_slot *slot = ensure_cached_slot(&image);
   if (!slot) {
     if (gl_ready > 0) fatal = 1;
