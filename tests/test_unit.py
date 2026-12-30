@@ -81,9 +81,13 @@ STORIES = [
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
+    "camera_dismiss_fast", "camera_dismiss_mid", "camera_staged_call", "camera_staged_camera",
     "camera_dismiss_usb", "camera_dismiss_adapter", "camera_dismiss_slow", "camera_dismiss_stock",
     "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout", "camera_hold_silent",
     "camera_hold_call", "camera_hold_camera", "camera_hold_other", "camera_hold_rival",
+    "camera_grant_ipc", "camera_grant_media", "camera_grant_replaced",
+    "camera_grant_nogl", "camera_grant_silent", "camera_grant_session", "camera_grant_home",
+    "camera_grant_late", "camera_grant_cancel", "camera_grant_other", "camera_grant_reopen",
     "camera_hold_session", "camera_hold_race", "camera_hold_menu", "camera_hold_busy",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
@@ -3862,8 +3866,8 @@ def camera_dismiss_usb():
     before, played = drawn["n"], Car.played
     check("the camera owns the display until dismissed", props["covered"] and not Cluster.active()
           and Car.get(owner) == 2 and not requests and len(Car.written) == writes, props)
-    Car.grant_delay = {"usb": 100, "slow": 900}.get(kind, 300)
-    cleared = now + 50
+    Car.grant_delay = {"usb": 100, "slow": 900, "fast": 15, "mid": 50}.get(kind, 300)
+    cleared = now + (35 if kind in ("fast", "mid") else 50)
     soon_done.append((cleared, lambda: (Car.car_takes(0), Car.menu(3))))
     place(3)
     until(lambda: Car.asked_menu or requests, 1800)
@@ -3898,6 +3902,7 @@ def camera_dismiss_usb():
                   "65 from=3 to=3 reason=3", "67 from=3 to=4 reason=1"], log)
 
 
+camera_dismiss_fast = camera_dismiss_mid = camera_dismiss_usb
 camera_dismiss_adapter = camera_dismiss_slow = camera_dismiss_stock = camera_dismiss_usb
 
 
@@ -3960,6 +3965,95 @@ def camera_hold_cancel():
 camera_hold_quit = camera_hold_timeout = camera_hold_silent = camera_hold_cancel
 camera_hold_call = camera_hold_camera = camera_hold_other = camera_hold_rival = camera_hold_cancel
 camera_hold_session = camera_hold_race = camera_hold_menu = camera_hold_busy = camera_hold_cancel
+
+
+def camera_staged_call():
+    owner = Car.SCREEN + 0x1C
+    selected = Car.SCREEN + 0x58
+    call = STORY == "camera_staged_call"
+    before = displaced(3)
+    Car.grant_delay = 2500
+    Car.car_takes(0)
+    Car.menu(3)
+
+    def switch_menu(addr):
+        if addr == (owner if call else Car.STATUS) and Car.get(owner) == 3:
+            Car.on_read = None
+            Car.put(selected, int(call))
+
+    Car.on_read = switch_menu
+    advance(1800)
+    check("the staged system menu prevents fullscreen and releases the temporary marker",
+          not Car.on_read and Car.get(selected) == int(call) and Car.get(Car.STATUS) == 3 and not Car.get(owner)
+          and not requests and not props["requested"] and drawn["n"] == before and Car.says == [3], props)
+
+
+camera_staged_camera = camera_staged_call
+
+
+def camera_grant_nogl():
+    kind = STORY.removeprefix("camera_grant_")
+    owner = Car.SCREEN + 0x1C
+    before = displaced(3)
+    Car.phone_sends = kind != "silent"
+    Car.grant_delay = {"session": 40000, "replaced": 40000, "other": 300, "media": 300}.get(kind, 940)
+    Car.car_takes(0)
+    Car.menu(3)
+    advance(140)
+    check("the return holds the display before the phone answers", Car.get(owner) == 3 and not Car.stream)
+    if kind in ("session", "replaced"):
+        Car.put(Car.SESSION, 3)
+        if kind == "replaced":
+            Car.put(0xD03AC, Car.INPUT + 0x400)
+        advance(1900)
+        if kind == "replaced":
+            check("a replacement input prevents rolling back another connection's owner",
+                  not requests and Car.says == [3] and Car.get(owner) == 3 and not props["requested"], props)
+            return
+        check("a changed session releases only the stopped marker", not requests and Car.says == [3]
+              and Car.get(owner) == 0 and not Car.stream and now_is("live", "requested") == (0, 0), props)
+        return
+    if kind == "ipc":
+        Car.locked = True
+        w32(Car.QUEUE + 16, 2)
+        advance(600)
+        check("busy screen IPC prevents a fullscreen request", not requests and drawn["n"] == before, props)
+        w32(Car.QUEUE + 16, 0)
+        Car.locked = False
+    check("the camera return requests fullscreen once", until(lambda: requests, 1000), requests)
+    if kind in ("nogl", "home"):
+        Direct.delay_render_until = now + 15000
+        emit("sceneGraphInvalidated()")
+    if kind in ("late", "cancel", "other", "media", "reopen"):
+        if kind in ("other", "media"):
+            Car.said(6 if kind == "other" else 2)
+        elif kind != "late":
+            press(2, 0)
+        advance(6400)
+        check("the original request has ended", not props["requested"] and not Car.stream and not Car.get(owner), props)
+        if kind == "reopen":
+            emit("fullScreenAsked()")
+    place(4)
+    if kind == "home":
+        advance(600)
+        place(3)
+    advance(6500)
+    if kind == "ipc":
+        check("the return proceeds once screen IPC is free", len(requests) == 1 and drawn["n"] > before, props)
+        return
+    if kind == "reopen":
+        check("a new manual request can still start fresh playback",
+              len(requests) == 2 and drawn["n"] > before and props["pictureHeight"] == 856, props)
+        return
+    check("an unusable or stale grant releases the display without retrying",
+          len(requests) == 1 and drawn["n"] == before and not Car.stream and not Car.get(owner)
+          and not Cluster.active() and now_is("live", "requested", "size") == (0, 0, 0)
+          and len(Car.asked_phone) == 2 and not Car.asked_menu, (requests, props, Car.says, Car.asked_menu))
+
+
+camera_grant_ipc = camera_grant_media = camera_grant_replaced = camera_grant_nogl
+camera_grant_silent = camera_grant_session = camera_grant_home = camera_grant_nogl
+camera_grant_late = camera_grant_cancel = camera_grant_other = camera_grant_reopen = camera_grant_nogl
 
 
 def cameralate():

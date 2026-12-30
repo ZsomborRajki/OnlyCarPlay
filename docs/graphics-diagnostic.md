@@ -74,7 +74,11 @@ On the test unit, `event=31 from=4 to=7` appeared as Sensus left fullscreen. A l
 
 Event 65 records camera state changes observed by the playback worker. State 1 means the camera interrupted playback. State 2 means Sensus has cleared the camera and selected CarPlay again. State 3 means the wait before a fullscreen request has elapsed. State 0 means no camera return is pending. Menu 0 is the camera, and owner 2 can also appear during a camera interruption.
 
-For a 748 × 856 session that left fullscreen, check for event 66 after the camera clears. Compare the time of event 67 with the next layout change. A request alone does not confirm that Sensus granted fullscreen or that a fresh frame appeared. If playback stayed fullscreen, a return request may be unnecessary.
+For a 748 × 856 session, look for event 66 with `reason=1` after the camera clears. This can happen between events 30 and 31 while Home is still changing the layout. iPlayView waits until the layout settles and the camera has been clear for at least 500 ms before it requests fullscreen. Event 67 records that request. Check the subsequent layout, video and touch to confirm the return succeeded. If playback stayed fullscreen or used a 748 × 480 stream, a reservation may be unnecessary.
+
+If a call or another camera view starts during the return, note its timing. A popup that keeps the phone stream open can cause a restore warning in the emulator. Preserve any `restore_failures` line along with the events from that launch.
+
+### Read startup timing
 
 The startup section records the first occurrence of each stage per process. `discovery` marks the early read-only startup step before Qt. `early_phone` indicates a connected phone was observed during that step. Its absence is normal when the phone connects later. `worker` marks the point when normal processing can begin after QML setup.
 

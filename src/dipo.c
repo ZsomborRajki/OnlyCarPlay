@@ -440,7 +440,7 @@ static void finish_start(int reconciled)
 int dipo_reset_after_loss(int active)
 {
   int uncertain = active && ((IPLAYVIEW_CONNECT_MARKER && connect_mark_input) || dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
-  ipc_q = 0;
+  __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
   finish_start(0);
   ipc_last_arg = ipc_news_at = 0;
   connect_attempt_input = connect_mark_input = connect_stage = 0;
@@ -500,7 +500,7 @@ static int connect_ipc(void)
   ipc_wake = wake_h;
   ipc_mutex = lock_h;
   ipc_event = ev_h;
-  ipc_q = q;
+  __atomic_store_n(&ipc_q, q, __ATOMIC_RELEASE);
   ipc_last_arg = q->data[1];
   ipc_news_at = 0;
   return 1;
@@ -590,16 +590,16 @@ int dipo_start_unanswered(void)
   return unanswered_start;
 }
 
-static u32 resolve_told_screen(u32 client_told)
+static u32 resolve_told_screen(u32 client_told, u32 *screens_addr)
 {
-  if (!dipo_screens_addr && dipo_bld->ui_import) {
+  if (!*screens_addr && dipo_bld->ui_import) {
     u32 imp = 0;
     if (dipo_read(dipo_bld->ui_import, &imp, 4) && imp) {
       u32 lib = imp - DIPO_UI_OFFSET;
-      if (!(lib & 0xFFFu)) dipo_screens_addr = lib + DIPO_SCREENS_OFFSET;
+      if (!(lib & 0xFFFu)) *screens_addr = lib + DIPO_SCREENS_OFFSET;
     }
   }
-  u32 list = dipo_screens_addr ? dipo_u32(dipo_screens_addr) : 0;
+  u32 list = *screens_addr ? dipo_u32(*screens_addr) : 0;
   u32 first = 0;
   if (list) {
     u32 hdr[9];
@@ -639,7 +639,7 @@ static int read_touch_rects(u32 expected, u32 inp[13], u32 cur[4])
   return 1;
 }
 
-static int read_identity(dipo_state *out, const dipo_state *expected)
+static int read_identity_with_cache(dipo_state *out, const dipo_state *expected, u32 *screens_addr)
 {
   u32 globals[25];
   if (!dipo_read(dipo_bld->client, globals, 0x62)) return 0;
@@ -657,9 +657,14 @@ static int read_identity(dipo_state *out, const dipo_state *expected)
     client_told = cli[0];
     out->settings = cli[4] ? cli[4] + 0x60 : 0;
   }
-  out->told = resolve_told_screen(client_told);
+  out->told = resolve_told_screen(client_told, screens_addr);
   if (expected && (out->settings != expected->settings || out->told != expected->told)) return 0;
   return 1;
+}
+
+static int read_identity(dipo_state *out, const dipo_state *expected)
+{
+  return read_identity_with_cache(out, expected, &dipo_screens_addr);
 }
 
 static int read_owner(dipo_state *out)
@@ -1086,6 +1091,19 @@ int dipo_usb_ready(int streaming)
          dipo_read(DIPO_STREAM, &stream, 1) && !!stream == streaming;
 }
 
+int dipo_camera_ready(const dipo_state *source, int reserved)
+{
+  dipo_state current;
+  u8 ask;
+  u32 screens_addr = 0;
+  volatile ipc_queue *queue = __atomic_load_n(&ipc_q, __ATOMIC_ACQUIRE);
+  return read_identity_with_cache(&current, source, &screens_addr) &&
+         dipo_read(dipo_bld->ask, &ask, 1) && !ask &&
+         read_owner(&current) && (!reserved || current.owner == OWNER_PHONE) &&
+         dipo_u32(current.input + 0x38) == 1 && (!queue || queue->state == IPC_FREE) &&
+         dipo_u32(DIPO_STATUS) == SAID_CARPLAY && dipo_u32(current.screen + 0x58) == SAID_CARPLAY;
+}
+
 static int camera_menu_ready(void)
 {
   u32 thread = dipo_u32(dipo_st.input + 8);
@@ -1278,7 +1296,13 @@ static int release_display(int had_view, int had_own, int *issue)
         !dipo_read(dipo_st.screen + 0x1C, &dipo_st.owner, 4)) return 0;
     if (!camera_hold.screen || dipo_st.owner != OWNER_PHONE) break;
     dipo_state current;
-    if (!read_identity(&current, &camera_hold)) return 0;
+    dipo_state expected = camera_hold;
+    if (!dipo_read(DIPO_SESSION, &expected.session, 4) || (expected.session != 3 && expected.session != 4) ||
+        !read_identity(&current, &expected)) return 0;
+    if (expected.session != camera_hold.session) {
+      int native = 0;
+      return !current.stream && dipo_yield_phone(&expected, &native) && dipo_display_released();
+    }
     int returning = !carplay_factory_layout() && dipo_st.status == SAID_CARPLAY &&
                     dipo_u32(dipo_st.screen + 0x58) == SAID_CARPLAY;
     if (current.stream) {

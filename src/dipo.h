@@ -105,6 +105,7 @@ int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode);
 int dipo_yield_phone(const dipo_state *source, int *native);
 int dipo_resume_factory(const dipo_state *source, int (*allow)(void));
 int dipo_usb_ready(int streaming);
+int dipo_camera_ready(const dipo_state *source, int reserved);
 int dipo_adopt_display(int (*allow)(void));
 void dipo_confirm_start(void);
 int dipo_start_unanswered(void);
