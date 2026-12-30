@@ -18,6 +18,10 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
     "boot_wait", "full_rate",
+    "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
+    "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing", "resumed_reversing_again",
+    "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
+    "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
     "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
@@ -413,7 +417,7 @@ layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|start-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
     re.I,
 )
 
@@ -643,7 +647,7 @@ def on_call(_uc, at, _size, _):
         if Map.slowed is not None and Map.slowed is current:
             Map.slowed = None
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
-        r = int(now) & 0xFFFFFFFF
+        r = int(now) & (0xFFFFFFFE if STORY == "resumed_even_tick" else 0xFFFFFFFF)
     elif n == "LocalAlloc":
         r = 0 if profile and profile.reject_local(arg(1)) else alloc(arg(1))
     elif n == "LocalFree":
@@ -744,7 +748,7 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if STORY == "nomarker" and name.endswith("full-try"):
+                if STORY == "nomarker" and name.endswith("full-try") or STORY == "resumed_read_only" and name.endswith("start-try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
@@ -802,6 +806,8 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "WriteFile":
         data = bytes(uc.mem_read(arg(1), arg(2)))
+        if STORY == "resumed_full_disk" and files[arg(0)].name.endswith("start-try"):
+            data = b""
         files[arg(0)].write(data)
         w32(arg(3), len(data))
         r = 1
@@ -1265,6 +1271,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?requestFullScreenView"):
         layout_events.append("request")
         requests.append(now)
+        marked.append(start_mark())
     elif n.startswith("?update@"):
         updates += 1
         work["redraws"] += 1
@@ -2485,6 +2492,7 @@ def until(what, ms=20000):
 
 
 LAYOUTS = {
+    0: (0, 0, 0, 0, 0, 0, 0),
     2: (0, 0, 0, 0, 0, 0, 2),
     3: (8, 320, 748, 576, 8, 499, 3),
     4: (10, 56, 748, 856, 10, 56, 4),
@@ -2501,7 +2509,9 @@ def place(state):
 
 
 requests = []
+marked = []
 fails = []
+start_mark = lambda: os.path.exists(real(HOME + "data\\start-try"))
 
 
 def check(what, ok, detail=""):
@@ -2510,14 +2520,14 @@ def check(what, ok, detail=""):
         fails.append(what)
 
 
-def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, again=False):
+def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, again=False, by_unit=False):
     global gui, layout
     os.makedirs(real("\\HDD7\\Qt"), exist_ok=True)
     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"):
         put(HOME + "data\\out\\" + old, b"old")
     layout = LAYOUTS[initial_state]
     cmd = alloc(256)
-    wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
+    wput(cmd, '0x00000004 0x000000E5 "" "" %d:3:1:0:0x0a:2' % by_unit)
     if not again:
         Car.begin()
         if Library.there:
@@ -2556,7 +2566,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
     advance(wait_ms)
 
 
-def relaunch(killed=False):
+def relaunch(killed=False, **how):
     global exiting
     if killed:
         stacks.append(gui.place)
@@ -2571,11 +2581,11 @@ def relaunch(killed=False):
     exiting = 0
     for h in [h for h, f in files.items() if f != "thread"]:
         del files[h]
-    for state in (exit_state, locks, owned_mutexes, timers, links, props, drawn, tiles, requests, shows):
+    for state in (exit_state, locks, owned_mutexes, timers, links, props, drawn, tiles, requests, marked, shows):
         state.clear()
     uc.mem_write(base, image)
     uc.ctl_flush_tb()
-    start(again=True)
+    start(again=True, **how)
 
 
 press = lambda what, value: emit("command(int,int)", what, value)
@@ -2704,6 +2714,216 @@ def boot_wait():
     Car.connect()
     check("phone arrival starts video without a tap",
           until(lambda: props["live"] == 2 and "at" in drawn, 5000) and len(requests) == 1, props)
+
+
+def resumed(phone=True, wait_ms=1000, **how):
+    how = dict(initial_state=2, by_unit=True, wait_ms=wait_ms) | how
+    start(before=Car.connect if phone else lambda: None, **how)
+
+
+def asks_once(within, what="the bar asks once for full screen, with the mark on the disk"):
+    came = until(lambda: requests, within)
+    advance(8000)
+    check(what, came and len(requests) == 1 and marked == [True], (requests, marked, props))
+
+
+def plays_in_full():
+    place(4)
+    check("CarPlay opens in full screen without a tap", until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+
+
+def stays_out(what, ms=20000):
+    advance(ms)
+    check(what, not requests and not props["requested"] and not Car.says and not Car.written, (requests, props))
+
+
+def resumed_there():
+    resumed()
+    check("the unit gets time to show its home screen first", not requests and not start_mark(), requests)
+    check("full screen is asked for with the mark on the disk", until(lambda: requests, 3000) and marked == [True], marked)
+    plays_in_full()
+    advance(5000)
+    check("with one request", len(requests) == 1, requests)
+
+
+def resumed_later():
+    resumed(phone=False)
+    stays_out("without an iPhone the bar stays as it is", 300000)
+    check("and nothing is marked", not start_mark())
+    Car.connect()
+    check("an iPhone that comes later opens full screen", until(lambda: requests, 2000) and marked == [True], marked)
+    plays_in_full()
+    advance(5000)
+    check("with one request", len(requests) == 1, requests)
+
+
+def resumed_unanswered():
+    resumed()
+    asks_once(3000)
+    advance(100000)
+    check("the mark stays while a crash would still be a bad start", start_mark())
+    advance(20000)
+    check("and goes when it has run well", not start_mark() and len(requests) == 1, requests)
+    Car.unplug()
+    advance(3000)
+    Car.connect()
+    advance(5000)
+    check("another iPhone connection does not ask again", len(requests) == 1, requests)
+    place(3)
+    check("a tap on the bar opens it as before", until(lambda: len(requests) == 2, 1500), requests)
+    plays_in_full()
+
+
+def resumed_unplaced():
+    resumed(initial_state=0, wait_ms=2000)
+    check("nothing is asked before the app has a place", not requests and not start_mark(), requests)
+    place(2)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_tile():
+    resumed(initial_state=3)
+    check("an open tile asks as before, with the mark on the disk", len(requests) == 1 and marked == [True], marked)
+    plays_in_full()
+
+
+def resumed_camera():
+    word = {"resumed_camera": 0, "resumed_call": 1, "resumed_message": 5}[STORY]
+    start(before=lambda: (Car.connect(), Car.put(Car.STATUS, word)), initial_state=2, by_unit=True)
+    stays_out("nothing is asked while the car has the screen")
+    check("and nothing is marked", props["covered"] and not start_mark(), props)
+    Car.said(6)
+    over = now
+    asks_once(3000)
+    check("only when the car is done with the screen", requests[0] - over >= 500, (requests, over))
+    plays_in_full()
+
+
+resumed_call = resumed_message = resumed_camera
+
+
+def resumed_reversing():
+    resumed(phone=False)
+    for word, ms in ((0, 6000), (6, 400), (0, 5000), (6, 300), (0, 4000)):
+        Car.menu(word)
+        advance(ms)
+        if word:
+            check("a short stop between two gears is not the end", not requests, requests)
+        elif not Car.phone():
+            Car.connect()
+    place(7)
+    advance(500)
+    check("the camera moves the app without ending the wait", not requests and props["covered"], (requests, props))
+    place(2)
+    Car.menu(6)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_reversing_again():
+    resumed(phone=False)
+    Car.menu(0)
+    advance(3000)
+    Car.connect()
+    for ms in (450, 500, 550, 600):
+        advance(3000)
+        Car.menu(6)
+        advance(ms)
+        Car.menu(0)
+        advance(1000)
+        check("the camera keeps the screen when it comes back after %d ms" % ms, not requests and not start_mark(), requests)
+    Car.menu(6)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_by_hand():
+    start(before=Car.connect, initial_state=2)
+    stays_out("opened by hand, the bar asks for nothing")
+    place(3)
+    check("and its tile opens as before, without a mark", until(lambda: requests, 1500) and marked == [False], marked)
+    plays_in_full()
+
+
+def resumed_home():
+    resumed()
+    until(lambda: requests, 3000)
+    plays_in_full()
+    place(3)
+    advance(5000)
+    place(2)
+    advance(20000)
+    check("after Home the bar does not ask again", len(requests) == 1 and not props["requested"], (requests, props))
+
+
+def resumed_touched():
+    resumed(phone=False)
+    place({"resumed_touched": 3, "resumed_other_app": 7}[STORY])
+    advance(300)
+    place(2)
+    requests.clear()
+    Car.connect()
+    stays_out("once the driver has done something the bar is quiet")
+    check("and nothing is marked", not start_mark())
+
+
+resumed_other_app = resumed_touched
+
+
+def resumed_guard():
+    resumed()
+    until(lambda: requests, 3000)
+    if STORY == "resumed_guard_late":
+        advance(100000)
+    else:
+        plays_in_full()
+    for _ in range(2):
+        relaunch(killed=True, initial_state=2, by_unit=True)
+        advance(20000)
+        check("the start after a bad one asks for nothing", not requests and not start_mark(), (requests, props))
+        place(3)
+        check("and opens by hand as before", until(lambda: requests, 1500) and marked == [False], marked)
+        place(2)
+        relaunch(killed=True, initial_state=2, by_unit=True)
+        check("the one after that tries again", until(lambda: requests, 3000) and marked == [True], marked)
+
+
+resumed_guard_late = resumed_guard
+
+
+def resumed_guard_tile():
+    put(HOME + "data\\start-try", b"1")
+    resumed(initial_state=3, wait_ms=20000)
+    check("an open tile is quiet after a bad start, too", not requests and not start_mark(), requests)
+    emit("fullScreenAsked()")
+    check("its button works", len(requests) == 1 and marked == [False], marked)
+    plays_in_full()
+
+
+def resumed_even_tick():
+    resumed()
+    asks_once(3000)
+    check("the mark stays after the request", start_mark())
+
+
+def resumed_clean_exit():
+    resumed()
+    until(lambda: requests, 3000)
+    plays_in_full()
+    relaunch(initial_state=2, by_unit=True)
+    check("a proper end is not a bad start", not start_mark() and until(lambda: requests, 3000) and marked == [True], marked)
+
+
+def resumed_read_only():
+    resumed()
+    stays_out("without a mark on the disk nothing is asked", 130000)
+    place(3)
+    check("and the tile opens as before", until(lambda: requests, 1500), requests)
+    plays_in_full()
+
+
+resumed_full_disk = resumed_read_only
 
 
 def usb_preconnected_wired():
