@@ -19,7 +19,7 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 STORIES = [
     "boot_wait", "full_rate",
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
-    "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing",
+    "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing", "resumed_reversing_again",
     "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
     "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
@@ -2933,6 +2933,23 @@ def resumed_reversing():
     advance(500)
     check("the camera moves the app without ending the wait", not requests and props["covered"], (requests, props))
     place(2)
+    Car.menu(6)
+    asks_once(3000)
+    plays_in_full()
+
+
+def resumed_reversing_again():
+    resumed(phone=False)
+    Car.menu(0)
+    advance(3000)
+    Car.connect()
+    for ms in (450, 500, 550, 600):
+        advance(3000)
+        Car.menu(6)
+        advance(ms)
+        Car.menu(0)
+        advance(1000)
+        check("the camera keeps the screen when it comes back after %d ms" % ms, not requests and not start_mark(), requests)
     Car.menu(6)
     asks_once(3000)
     plays_in_full()

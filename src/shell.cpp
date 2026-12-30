@@ -403,6 +403,10 @@ private:
       return;
     }
     if ((int)(now - bar_ready_at) < 0) return;
+    if (carplay_covered()) {
+      bar_ready_at = now + BAR_READY_MS;
+      return;
+    }
     syncLayout();
     if (!unattended || !markStart()) return;
     rearm_on_open = true;
