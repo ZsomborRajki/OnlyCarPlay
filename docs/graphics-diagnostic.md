@@ -1,6 +1,6 @@
 # Collect a diagnostic report on IHU 3.2
 
-The [beta.6 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.6) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
+The [beta.7 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.7) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
 
 ## Compare the beta builds
 
@@ -66,10 +66,13 @@ The rolling `handoff` lines survive normal app restarts independently of the two
 | 55 | Milliseconds since release | Phone session | Stream flag |
 | 56 | Milliseconds since release | Phone session | Early retry skipped |
 | 57 | Buffer origin | Available bytes | Saved position valid |
+| 58 | Milliseconds since release | Display claim succeeded | Claim result |
 
 After the loading picture, look for event 40. Event 41 means the worker saw a possible replacement stream or display request opportunity. Event 42 confirms the fullscreen layout. At event 43, a stream flag of 1 means the app is trying to use an existing stream. A flag of 0 means it is preparing to request video. Event 44 confirms that a fresh picture reached the app. If event 45 appears instead, keep its reason and the nearby layout events. Continuous adapter power alone cannot tell us whether the CarPlay session changed.
 
-Event 53 marks the start of the one-second wait for a newly connected phone. Event 54 checks for a short burst of three to five full-height pictures followed by at least three seconds of silence. A reason of 1 makes the session a candidate for one early retry. The worker must confirm release and check fullscreen, identity and ownership again. Event 55 records the attempt. Compare its tick with the first event 30. A retry can still be followed by a layout change or a host exit without a grant.
+Event 53 marks the start of the one-second wait for a newly connected phone. Event 54 checks for three to five full-height pictures within 500 ms followed by at least three seconds of silence. For exactly four pictures, beta 7 also accepts a pause of at least 1.5 seconds if at least three seconds have passed since the initial display claim. A reason of 1 makes the session a candidate for one early retry. The worker must confirm release and check fullscreen, identity and ownership again. Event 55 records the attempt. Compare its tick with the first event 30.
+
+Event 58 records the result of that attempt. Reason 0 means the display claim succeeded, 1 means it did not complete, 2 means another viewer appeared and 3 means another error occurred. Look for event 44 to confirm that fresh video arrived. Sensus can still change the layout or close the app without granting fullscreen.
 
 Event 56 explains a skipped retry. Reason 1 means the state, owner or identity changed, 2 means the retry window expired, 3 means the final display checks failed, 4 means a layout transition or graphics pause and 5 means another viewer appeared.
 
@@ -112,7 +115,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-Use `iPlayView_v1.2.6-beta.6-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.6-graphics` and the last reads `report_complete=1`.
+Use `iPlayView_v1.2.6-beta.7-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.7-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -127,7 +130,7 @@ Use `iPlayView_v1.2.6-beta.6-graphics.vbf` only when investigating graphics supp
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BR
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BU
 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 
