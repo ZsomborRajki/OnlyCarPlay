@@ -19,11 +19,11 @@ FFmpeg developers (LGPL-2.1-or-later). See ffmpeg-COPYING.LGPLv2.1 and ffmpeg-CR
 Source and build files are in the matching iPlayView revision, including its
 third_party/carplay-core submodule.
 
-The two-contact HID descriptor and report layout in src/pinch.c are adapted from
-CarPlay Core by nis057489 (GPL-2.0), including the removal of the two-finger Home
-gesture in a62ac742bca98ed83584305b17cd41362e021b88. The live provider uses that
-project's injection helper and library report hook. The second-contact research
-is credited to mazzarin's Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps,
-GPL-2.0). See CarPlay-Core.txt for the full upstream notices.
+Two-finger zoom is CarPlay Core's: its unmodified core/inside.c runs in DiPO.exe, src/into.c is
+its core/into.c with the IHU 3.2 library only, and src/pinch.c and the handling of a finger that
+stays in src/touch.c follow its core/pinch.c and core/carplay.c. The removal of the two-finger
+Home gesture is its a62ac742bca98ed83584305b17cd41362e021b88. The second-contact research is
+credited to mazzarin's Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps, GPL-2.0).
+See CarPlay-Core.txt for the full upstream notices.
 
 No vehicle firmware, CarPlay implementation, or Qt libraries are included.

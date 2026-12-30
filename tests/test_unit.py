@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -48,8 +49,9 @@ STORIES = [
     "touchorder",
     "touchhistory",
     "library",
-    "pinch", "pinch_history", "pinch_cancel", "pinch_fallback", "pinch_failure", "pinch_incomplete", "pinch_stock",
-    "pinch_reconnect", "pinch_handoff", "pinch_press",
+    "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
+    "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
+    "pinch_leftover", "pinch_leftover_ended",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -331,7 +333,7 @@ while u32(o + 12):
     o += 20
 
 now, stop, in_call, ended = 1000.0, None, 0, None
-threads, current, stacks, born, pending = [], None, list(range(32)), [], []
+gui, threads, current, stacks, born, pending = None, [], None, list(range(32)), [], []
 
 
 class Thread:
@@ -639,48 +641,6 @@ class Direct:
         return bytes(out)
 
 
-class TouchLink:
-    offers, accepted, closed, reports = [], [], [], []
-    allow = True
-    fail = 0
-
-    @classmethod
-    def install(cls):
-        symbols = (OUT / (EXE + ".map")).read_text()
-        address = int(re.search(r"\s+multitouch\s+([0-9a-f]+)\s", symbols)[1], 16)
-        w32(address, stub("pinch.offer"), stub("pinch.accepted"),
-            0 if STORY == "pinch_incomplete" else stub("pinch.report"), stub("pinch.close"))
-
-    @classmethod
-    def exchange(cls, name):
-        if name == "pinch.offer":
-            assert Car.get(Car.SESSION) <= 1 and Car.SUM == 0x4971FD1F
-            desc = bytes(uc.mem_read(arg(0), arg(1)))
-            assert len(desc) == 119 and desc[:6] == bytes.fromhex("05 0d 09 04 a1 01")
-            assert desc[6:62] == desc[62:118] and desc[-1] == 0xc0
-            assert bytes.fromhex("09 38") in desc and bytes.fromhex("26 ff 7f") in desc
-            cls.offers.append(now)
-            return len(cls.offers)
-        token = arg(0)
-        assert token == len(cls.offers) and token not in cls.closed
-        if name == "pinch.accepted":
-            assert Car.phone()
-            cls.accepted.append(token)
-            return cls.allow
-        if name == "pinch.close":
-            cls.closed.append(token)
-            return 0
-        assert name == "pinch.report" and token in cls.accepted and arg(2) == 12
-        if cls.fail:
-            cls.fail -= 1
-            return 0
-        a, b = struct.iter_unpack("<BBHH", uc.mem_read(arg(1), arg(2)))
-        assert (a[0], b[0]) == (0, 1)
-        assert all(d in (0, 1) and x <= 32767 and y <= 32767 for _, d, x, y in (a, b))
-        cls.reports.append((a[1:], b[1:]))
-        return 1
-
-
 class Feed:
     data = OUT.parents[1] / "third_party/carplay-core/tests/data"
     opens, drawn = [], []
@@ -884,9 +844,7 @@ def on_call(_uc, at, _size, _):
             Car.yield_after_read = False
             return pause("let the ring guard handle the resolution change", now + 1)
         return
-    if n.startswith("pinch."):
-        r = TouchLink.exchange(n)
-    elif n == "map.open":
+    if n == "map.open":
         assert (arg(0), arg(1), arg(2)) == (640, 384, 15)
         Feed.opens.append((now, len(Car.sent)))
         Feed.event = arg(3)
@@ -1336,7 +1294,7 @@ def on_call(_uc, at, _size, _):
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
         assert Library.may_write(a, size), "it writes to %x, %d bytes" % (a, size)
-        if Car.lives and STORY != "refused" and not (Library.on_write and Library.on_write(a, size)):
+        if Car.lives and STORY != "refused" and not (Library.refuses and Library.refuses(a)):
             uc.mem_write(a, bytes(uc.mem_read(arg(2), size)))
             w32(arg(4), size)
             r = 1
@@ -1349,7 +1307,7 @@ def on_call(_uc, at, _size, _):
             Car.poll_reads.append(now)
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
             Car.put(0xD03AC, Car.INPUT + 0x400)
-        if (STORY == "touchhistory" or STORY.startswith("pinch")) and Car.LIST <= a < Car.LIST + 2000:
+        if STORY == "touchhistory" and Car.LIST <= a < Car.LIST + 2000:
             assert size <= 64 * 20 and a + size == Car.get(Car.THREAD + 0x10C), (a, size)
             Car.touch_reads.append(a)
         if STORY == "steadypoll" and a in (0xD038C, 0xC2ADC, 0xD03AC):
@@ -1952,6 +1910,7 @@ class Car:
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
     normalized = []
+    at, keeps_passed = {}, False  # where each finger is, and whether the list also has the one that is passed on
 
     def get(a): return struct.unpack_from("<I", Car.mem, a)[0]
     def put(a, *v): struct.pack_into("<%dI" % len(v), Car.mem, a, *v)
@@ -2295,11 +2254,13 @@ class Car:
             ax, ay, w, h = struct.unpack_from("<4I", c.mem, t + 0xF0)
             if not (ax <= x <= ax + w and ay <= y <= ay + h):
                 x, y, down = ax, ay, 0
-            if c.get(t + 0x100) == finger:
+            c.at[finger] = down, x, y
+            passed = c.get(t + 0x100) == finger
+            if passed:
                 c.record(down, x - ax, y - ay)
                 if not down:
                     c.put(t + 0x100, 0)
-            else:
+            if not passed or c.keeps_passed:
                 end = c.get(t + 0x10C)
                 c.put(end, finger, int(now) & 0xFFFF, down, x, y)
                 end += 20
@@ -2343,12 +2304,13 @@ class Library:
         "setup_from", "setup_caller", "requests",
     }
     there = listens = False
-    on_write = None         # (address, bytes) of a write by the app: true refuses it
-    room_at = ROOM
+    refuses = None          # by address: a write by the app that fails
+    room_at, room, rooms = ROOM, 1, 0
     at, names, word = {}, {}, {}
     things, count = {}, 0   # dictionaries, lists and words by handle: [value, how often it is kept]
     went_on = []            # the library's own functions that were reached through a hook
-    reports = []            # what goes to the iPhone, as bytes
+    reports, sizes = [], [] # what goes to the iPhone, as bytes, and how large the picture was for it
+    passed = []             # for each of them when it was, the finger that DiPO.exe passed on, and where all are
     told, answer = {}, {}   # the answers to /info and to SETUP
     # the map stream
     packets, commands = [], []
@@ -2361,7 +2323,7 @@ class Library:
         handle = 0
 
     @classmethod
-    def begin(cls):
+    def begin(cls, known=True):
         uc.mem_map(cls.LIB, cls.END - cls.LIB)
         uc.mem_map(Car.CLIENT, 0x8000)
         cls.there = True
@@ -2382,7 +2344,7 @@ class Library:
         for a in words[:-1]:
             total = (total ^ u32(cls.LIB + a)) * 0x01000193 & 0xFFFFFFFF
         want = int(re.search(r"SUM_32 (0x\w+)u", source)[1], 16)
-        w32(cls.LIB + words[-1], total ^ (want * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF))
+        w32(cls.LIB + words[-1], total ^ (want * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if known else 5)
         uc.hook_add(UC_HOOK_CODE, cls.called, begin=cls.LIB, end=cls.LIB + 0x7FFFF)
 
     @classmethod
@@ -2476,6 +2438,7 @@ class Library:
         elif n == "event":
             assert a[:3] == [cls.TOUCH, 2, 0] and a[5] == cls.SESSION
             cls.reports.append(bytes(uc.mem_read(a[3], a[4])))
+            cls.sizes.append(picture_size()[:2])
         elif n == "add_stream":
             thing(a[0]).setdefault("streams", []).append(cls.value(a[1]))
         elif n == "listen":
@@ -2590,17 +2553,24 @@ class Library:
         """The library's report of the finger that DiPO.exe passes on, in the picture's own dots."""
         if not cls.listens:
             return
-        w, h = Car.get(Car.CLIENT + 0x160), Car.get(Car.CLIENT + 0x164)
+        w, h = picture_size()[:2]
         at = cls.LIB + 0xAD000
+        left, top = struct.unpack_from("<2I", Car.mem, Car.THREAD + 0xF0)
+        cls.passed.append((now, (down, x, y), {f: (d, a - left, b - top) for f, (d, a, b) in Car.at.items()}))
         uc.mem_write(at, struct.pack("<B2H", down, x * 32767 // w, y * 32767 // h))
         cls.enter(u32(cls.TOUCH + cls.at["report"]), (cls.TOUCH, 2, 0, at), {0: 5, 4: cls.SESSION})
 
     @classmethod
+    def forget(cls):
+        cls.reports.clear()
+        cls.sizes.clear()
+        cls.passed.clear()
+
+    @classmethod
     def heard(cls):
         """The reports as the iPhone reads them: for each finger whether it is down, and where in the picture."""
-        w, h = Car.OURS[:2]
         out = []
-        for b in cls.reports:
+        for b, (w, h) in zip(cls.reports, cls.sizes, strict=True):
             if len(b) == 5:
                 fingers = [(0, *struct.unpack("<B2H", b))]
             else:
@@ -2691,6 +2661,9 @@ class Library:
     @classmethod
     def allocate(cls):
         assert files[arg(0)] == "DiPO.exe" and arg(3) == 0x3000 and arg(4) == 0x40
+        cls.rooms += 1
+        if not cls.room:
+            return 0
         r = cls.room_at
         cls.room_at += arg(2) + 0xFFFF & ~0xFFFF
         assert cls.there and cls.room_at <= cls.END
@@ -2897,8 +2870,8 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None):
     cmd = alloc(256)
     wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
     Car.begin()
-    if STORY.startswith("pinch") or STORY in ("build_0f5d5c05", "other"):
-        TouchLink.install()
+    if Library.there:
+        Library.server()
     if STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
         "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster", "build_0f5d5c05",
         "diag_matched_runs", "diag_cluster8", "frame_delay", "frame_delay8",
@@ -7851,7 +7824,6 @@ def library_on():
     place(4)
     advance(600)
     check("the size is set", now_is("car", "size") == (1, 2) and picture_size() == Car.OURS, props)
-    Library.server()
     check("the injected code is in the library's server", until(Library.hooked, 1000), props)
 
 
@@ -7861,7 +7833,7 @@ def library_phone(**more):
     Car.connect()
     live()
     advance(300)
-    Library.reports.clear()
+    Library.forget()
     Car.touches.clear()
     return Library.told["screen"]
 
@@ -7882,288 +7854,423 @@ def library():
           heard and all(len(r) == 12 for r in Library.reports) and heard[0][0] == (1, 290, 344), heard)
 
 
-def contacts(*points, pressed=False, limit=60, wait=20):
-    header = Car.THREAD + 0x10C
-    end = Car.get(header)
-    for finger, down, x, y in points:
-        assert Car.LIST <= end <= Car.LIST + limit * 20 <= Car.get(Car.THREAD + 0x110)
-        if end == Car.LIST + limit * 20:
-            Car.mem[Car.LIST:end - 20] = Car.mem[Car.LIST + 20:end]
-            end -= 20
-        Car.put(end, finger, int(now) & 0xffff, down, x, y)
-        end += 20
-    Car.put(header, end)
-    if pressed:
-        _, _, x, y = points[0]
-        press(3, ((x - 9) << 16) | (y - Car.get(Car.THREAD + 0xF4)))
-    advance(wait)
+def gesture(first, second=(), fingers=(1, 2), after=40, told=True):
+    """Two fingers, ten milliseconds from place to place, each letting go with its last one. Gives what the iPhone hears."""
+    Library.forget()
+    Car.touches.clear()
+    Car.touch(fingers[0], *first)
+    if second:
+        soon_done.append((now + after, lambda: Car.touch(fingers[1], *second)))
+    advance(3)
+    if told:
+        (x, y), (left, top) = first[0], struct.unpack_from("<2I", Car.mem, Car.THREAD + 0xF0)
+        press(3, (x - left + 1) << 16 | (y - top))
+    advance(max(10 * len(first), after + 10 * len(second)) + 100)
+    return Library.heard()
 
 
-def contact(down, x, y):
-    return down, (x - 10) * 32767 // 748, (y - 56) * 32767 // 856
+def stale(second=2):
+    """The reports that do not say where both fingers were as they were sent."""
+    def far(a, b):
+        return a[0] != b[0] or a[0] and max(abs(a[1] - b[1]), abs(a[2] - b[2])) > 1
+
+    wrong = []
+    for (when, first, others), got in zip(Library.passed, Library.heard(), strict=True):
+        down, x, y = others.get(second, (0, 0, 0))
+        if far(got[0], first) or len(got) != 2 or far(got[1], (down and first[0], x, y)):
+            wrong.append((round(when), first, others, got))
+    return wrong
 
 
-def pinch_tap(finger=9):
-    reports = TouchLink.reports
-    before = len(reports)
-    contacts((finger, 1, 300, 400), pressed=True, limit=100, wait=10)
-    contacts((finger, 0, 300, 400), limit=100, wait=40)
-    return (len(reports) == before + 2 and [a for a, _ in reports[before:]] == [
-        contact(1, 300, 400), contact(0, 300, 400)] and not any(b[0] for _, b in reports[before:]))
+def both_up(heard):
+    return bool(heard) and not heard[-1][0][0] and not heard[-1][1][0]
+
+
+def pinch_tap(x=300, y=400):
+    Library.forget()
+    tap(x, y)
+    return [[f[0] for f in r] for r in Library.heard()] == [[1, 0], [0, 0]] and not stale()
+
+
+APART = [(300 - 3 * i, 500) for i in range(50)], [(400 + 3 * i, 520 + i) for i in range(46)]
 
 
 def pinch():
-    connected()
-    live()
-    reports = TouchLink.reports
-    check("two contacts negotiated once before playback", len(TouchLink.offers) == 1 and TouchLink.accepted == [1])
-    check("one finger tap before zoom", pinch_tap(), reports)
-    contacts((9, 1, 200, 300), pressed=True)
-    contacts((8, 1, 400, 300))
-    check("landing leaves the first finger in place", reports[-1:] == [(contact(1, 200, 300), contact(1, 400, 300))], reports)
-    for x, y, radius in ((300, 300, 40), (300, 300, 170), (500, 300, 170), (510, 650, 200)):
-        before = len(reports)
-        contacts((8, 1, x + radius, y), (9, 1, x - radius, y))
-        check("both contacts travel together in one report at " + str((x, y, radius)),
-              reports[before:] == [(contact(1, x - radius, y), contact(1, x + radius, y))], reports[before:])
-    check("parallel motion stays in CarPlay", props["live"] == 2 and not requests and Car.says == [3])
-    contacts((9, 0, 310, 650), (8, 1, 711, 651))
-    check("first finger lifts without renumbering the second",
-          reports[-1] == (contact(0, 310, 650), contact(1, 711, 651)), reports)
-    contacts((8, 0, 711, 651))
-    check("last finger releases at its own position", reports[-1] == (contact(0, 310, 650), contact(0, 711, 651)))
-    contacts((9, 1, 10, 56), (8, 1, 757, 911), pressed=True)
-    check("simultaneous landing uses both edges of the picture", reports[-1] == (contact(1, 10, 56), contact(1, 757, 911)))
-    contacts((8, 0, 757, 911), (9, 1, 120, 420))
-    check("second finger lifts without interrupting a drag", reports[-1] == (contact(1, 120, 420), contact(0, 757, 911)))
-    contacts((9, 0, 130, 430))
-    check("one finger tap after zoom", pinch_tap(), reports)
-    advance(150)
-    before = len(reports)
-    Car.touch(3, (120, 400), (180, 400), (240, 400), (300, 400))
-    advance(200)
-    check("a swipe missed by Qt travels its whole path", [a for a, _ in reports[before:]] ==
-          [contact(int(x < 300), x, 400) for x in range(120, 301, 60)], reports[before:])
-    advance(150)
-    before = len(reports)
-    contacts((7, 1, 200, 300), (8, 1, 400, 300))
-    contacts((7, 1, 200, 300), (8, 1, 410, 300))
-    check("two unconfirmed fingers need more than jitter to start a gesture", len(reports) == before)
-    contacts((7, 1, 200, 300), (8, 1, 450, 300))
-    check("a pinch missed by Qt follows motion from the second finger",
-          reports[before:] == [(contact(1, 200, 300), contact(1, x, 300)) for x in (400, 410, 450)], reports[before:])
-    contacts((7, 0, 200, 300), (8, 0, 450, 300))
-    advance(150)
-    before = len(reports)
-    contacts((7, 1, 200, 300), (8, 1, 400, 20))
-    contacts((7, 1, 200, 300), (8, 1, 450, 20))
-    contacts((7, 0, 200, 300), (8, 0, 450, 20))
-    check("motion outside the picture cannot confirm a stationary tap", len(reports) == before, reports[before:])
-    check("two-contact reports never duplicate factory events", not Car.fingers and not Car.touches)
+    library_on()
+    said = library_phone()
+    check("the iPhone is told of two fingers", hid_fields(said) == [ONE_FINGER, ONE_FINGER], hid_fields(said))
+    check("one finger arrives as one", pinch_tap(), Library.heard())
+    ways = (
+        ("move apart", *APART),
+        ("come together", APART[0][::-1], APART[1][::-1]),
+        ("go to the side together", [(400 + 8 * i, 500) for i in range(40)], [(300 + 8 * i, 560) for i in range(36)]),
+        ("and back", [(700 - 8 * i, 500) for i in range(40)], [(600 - 8 * i, 560) for i in range(36)]),
+    )
+    # nobody has read whether DiPO.exe also keeps the finger that it passes on
+    for Car.keeps_passed in (False, True):
+        for name, a, b in ways:
+            Car.fingers.clear()
+            got = gesture(a, b)
+            check("two fingers that %s: every report says where both are at that moment" % name,
+                  len(got) == len(a) and sum(r[1][0] for r in got) >= len(b) - 2 and not stale(), stale()[:3])
+            check("the last report has both up, without another touch", both_up(got), got[-1:])
+            check("and only the first finger was named", Car.fingers == [1], Car.fingers)
+        check("then a tap", pinch_tap(), Library.heard())
+        got = gesture([(600 - 10 * i, 500) for i in range(40)], told=False)
+        check("a swipe that the page is not told of arrives whole", len(got) == 40 and not stale(), stale()[:3])
+        got = gesture([(600, 500)] * 80 + [(600 - 10 * i, 500) for i in range(40)], told=False)
+        Car.fingers.clear()
+        late = gesture(*APART, told=False)
+        check("two fingers that the page is not told of arrive too, as one gesture",
+              len(Car.fingers) == 1 and [f[0] for f in late[-2]] == [1, 1] and both_up(late) and
+              all(w[0] == round(Library.passed[0][0]) for w in stale(1)),
+              (Car.fingers, late[-6:]))
+        check("also after a long rest", len(got) >= 60 and got[-1][0] == (0, 200, 444), got[-1:])
+    check("full view stays", props["live"] == 2 and len(requests) == 1 and Car.says == [3], (requests, Car.says, props))
+
+
+def pinch_lift():
+    library_on()
+    library_phone()
+    for Car.keeps_passed in (False, True):
+        a, b = [(300 - 2 * i, 500) for i in range(60)], [(400 + 4 * i, 520) for i in range(20)]
+        got = gesture(a, b)
+        check("the second finger lifts first: the other one goes on alone, to its end",
+              len(got) == 60 and [r[1][0] for r in got[30:]] == [0] * 30 and not stale() and both_up(got), stale()[:3])
+        a, b = [(300 - 5 * i, 500) for i in range(20)], [(500 - 5 * i, 600) for i in range(80)]
+        for i in range(2):
+            Car.fingers.clear()
+            got = gesture(a, b)
+            check("the first finger lifts first: that ends the gesture",
+                  len(got) == 20 and not stale() and both_up(got), (len(got), stale()[:3]))
+            check("what the one that stayed still does is no touch of its own", Car.fingers == [1], Car.fingers)
+        check("then a tap", pinch_tap(), Library.heard())
+        got = gesture([(300, 400)] * 3, fingers=(2, 1))
+        check("and one of the finger that had stayed", len(got) == 3 and both_up(got) and not stale(1), stale(1))
+        advance(200)
+        got = gesture([(200 + 10 * i, 700) for i in range(40)], fingers=(2, 1), told=False)
+        check("and a swipe of it", len(got) == 40 and both_up(got) and not stale(1), (len(got), stale(1)[:3]))
+        soon_done.append((now + 300, lambda: Car.touch(1, *[(300, 500)] * 110)))
+        soon_done.append((now + 303, lambda: press(3, 291 << 16 | 444)))
+        Car.fingers.clear()
+        gesture([(300, 500)] * 20, [(500, 600)] * 60)
+        advance(900)
+        check("one that lifts during the next, long gesture", Car.fingers == [1, 1], Car.fingers)
+        check("is new when it comes again", len(gesture([(300, 400)] * 3, fingers=(2, 1))) == 3 and not stale(1), stale(1))
+        gesture([(300, 500)] * 20, [(500, 600)] * 40)
+        Car.touch(3, *[(300, 700)] * 75)
+        advance(900)
+        check("also if other touches came between", len(gesture([(300, 400)] * 3, fingers=(2, 1))) == 3 and not stale(1), stale(1))
 
 
 def pinch_history():
     global now
-    connected()
-    live()
-    now += 65536 - (int(now) & 0xffff) - 100
-    contacts((7, 1, 120, 400), (6, 1, 510, 500), pressed=True)
-    reports = TouchLink.reports
-    before = len(reports)
-    for i in range(1, 51):
-        contacts((6, 1, 510 + i, 500), (7, 1, 120 - i, 400))
-    check("rolling history and timestamp wrap neither skip nor replay paired motion", reports[before:] == [
-        (contact(1, 120 - i, 400), contact(1, 510 + i, 500)) for i in range(1, 51)], reports[before:])
-    for i in range(1, 19):
-        contacts((7, 1, 70 + i, 400), (6, 1, 560 - i, 500), limit=100)
-    check("a bounded tail follows both fingers beyond 64 samples",
-          Car.touch_reads[-1] > Car.LIST and reports[-1] == (contact(1, 88, 400), contact(1, 542, 500)), reports[-3:])
-    contacts((4, 1, 301, 200), (7, 1, 91, 405), limit=100)
-    check("a third contact cannot replace the missing sample", reports[-1] == (contact(1, 91, 405), contact(1, 542, 500)))
-    for i in range(4):
-        contacts((7, 1, 100 + i, 405), limit=100, wait=40)
-    check("stale second contact releases independently", reports[-1] == (contact(1, 103, 405), contact(0, 542, 500)), reports[-3:])
-    advance(200)
-    check("loss of the remaining samples releases the primary", reports[-1] == (contact(0, 103, 405), contact(0, 542, 500)))
-    check("a confirmed tap can reuse the expired finger", pinch_tap(7), reports[-4:])
+    library_on()
+    library_phone()
+    for Car.keeps_passed in (False, True):
+        now += 65536 - (int(now) & 0xffff) - 700
+        a = [(300 - i % 100, 500) for i in range(200)]
+        b = [(450 + i % 90, 560) for i in range(196)]
+        got = gesture(a, b)
+        check("a gesture far beyond the sixty kept touches, and across the clock's wrap, is never behind",
+              len(got) == 200 and sum(r[1][0] for r in got) >= 194 and not stale() and both_up(got), (len(got), stale()[:3]))
+        got = gesture(a, [(450, 560)] * 196)
+        check("nor is it lost while the second finger rests", len(got) == 200 and not stale(), stale()[:3])
+        check("then a tap", pinch_tap(), Library.heard())
 
 
-def pinch_cancel():
-    connected()
-    live()
-    reports = TouchLink.reports
-    for cause in ("popup", "camera", "call", "Home", "disconnect"):
-        contacts((7, 1, 250, 305), (8, 1, 500, 600), pressed=True)
-        check("both down before " + cause, reports[-1:] == [(contact(1, 250, 305), contact(1, 500, 600))], reports[-3:])
-        before = len(reports)
-        if cause == "Home":
-            place(3)
-        elif cause == "disconnect":
-            Car.unplug()
-        else:
-            Car.menu({"popup": 5, "camera": 0, "call": 1}[cause])
-        advance(120)
-        check("both contacts clear on " + cause, reports[before:] == [(contact(0, 250, 305), contact(0, 500, 600))],
-              reports[before:])
-        if cause in ("popup", "disconnect"):
-            Car.put(Car.THREAD + 0x10C, Car.LIST)
-        else:
-            contacts((7, 1, 350, 305), (8, 1, 400, 600), pressed=True)
-            contacts((7, 0, 350, 305), (8, 0, 400, 600))
-        if cause == "Home":
-            advance(1500)
-            place(4)
-        elif cause == "disconnect":
-            advance(1300)
-            Car.connect()
-        else:
-            Car.menu(3 if cause == "popup" else 6)
-        check("live after " + cause, until(lambda: props["live"] == 2, 6000), props)
-        advance(250)
-        check("no replay after " + cause, len(reports) == before + 1, reports[before:])
-        check("fresh tap after " + cause, pinch_tap(7), reports[-3:])
-    check("only disconnect renegotiates", TouchLink.accepted == [1, 2] and TouchLink.closed == [1], TouchLink.accepted)
+def pinch_edges():
+    library_on()
+    library_phone()
+    got = gesture([(300, 300 + 5 * i) for i in range(30)], [(2, 2)] * 26)
+    check("a finger outside the picture is not the iPhone's", len(got) == 30 and not any(r[1][0] for r in got), got[:3])
+    got = gesture([(10, 56)] * 30, [(757, 911)] * 26)
+    check("both corners of the picture can be reached", got[20][0] == (1, 0, 0) and got[20][1][0] == 1 and
+          got[20][1][1] >= 746 and got[20][1][2] >= 854, got[20])
+    soon_done.append((now + 100, lambda: Car.touch(3, *[(600 - 5 * i, 800) for i in range(30)])))
+    a, b = [(300 - 3 * i, 500) for i in range(50)], [(400 + 3 * i, 520) for i in range(46)]
+    got = gesture(a, b)
+    there = [r[1] for r in got if r[1][0]]
+    check("a third finger never takes the second one's place",
+          len(got) == 50 and there and all(r[2] in (463, 464, 465) for r in there) and not stale(), there[:3])
+    check("then a tap", pinch_tap(), Library.heard())
+
+
+def pinch_after():
+    """A tap right behind two fingers, before the app has looked again."""
+    library_on()
+    library_phone()
+    for Car.keeps_passed in (False, True):
+        for gap in (4, 11, 18, 30, 60):
+            for first, last in ((20, 16), (12, 24)):
+                Library.forget()
+                Car.touches.clear()
+                Car.fingers.clear()
+                end = now + 10 * max(first - 1, last + 3)
+                Car.touch(1, *[(300 - 3 * i, 500) for i in range(first)])
+                soon_done.append((now + 40, lambda: Car.touch(2, *[(400 + 3 * i, 520) for i in range(last)])))
+                advance(3)
+                press(3, 291 << 16 | 444)
+                soon_done.append((end + gap, lambda: Car.touch(1, (500, 700), (500, 700), (500, 700))))
+                advance(end + gap + 2 - now)
+                press(3, 491 << 16 | 644)
+                advance(300)
+                got = Library.heard()
+                check("a tap %d ms behind a gesture whose %s finger lifted first arrives once" %
+                      (gap, "second" if first > last else "first"),
+                      Car.fingers == [1, 1] and len(got) == first + 3 and not stale() and
+                      [r[0] for r in got[-3:]] == [(1, 490, 644), (1, 490, 644), (0, 490, 644)] and both_up(got[:first]),
+                      (Car.fingers, len(got), got[-4:]))
+
+
+def pinch_cover():
+    library_on()
+    library_phone()
+    for Car.keeps_passed in (False, True):
+        for cause in ("popup", "camera", "call", "Home"):
+            for first, last in ((60, 50), (30, 70)):
+                soon_done.append((now + 200, lambda: cause != "Home" and Car.menu({"popup": 5, "camera": 0, "call": 1}[cause])))
+                Library.forget()
+                Car.touch(1, *[(300 - 2 * i, 500) for i in range(first)])
+                soon_done.append((now + 40, lambda: Car.touch(2, *[(400 + 2 * i, 520) for i in range(last)])))
+                advance(3)
+                press(3, 291 << 16 | 444)
+                advance(200)
+                check("both fingers are down as it comes: " + cause, [f[0] for f in Library.heard()[-1]] == [1, 1])
+                if cause == "Home":
+                    place(3)
+                advance(800)
+                check("both are up behind it, without another touch", both_up(Library.heard()), Library.heard()[-1:])
+                count = len(Library.reports)
+                if cause == "Home":
+                    place(4)
+                else:
+                    Car.menu(3 if cause == "popup" else 6)
+                check("live after it", until(lambda: props["live"] == 2, 6000), props)
+                advance(300)
+                check("nothing of the gesture comes later", len(Library.reports) == count, Library.heard()[count:])
+                check("and the first tap is clean", pinch_tap(), Library.heard())
+        check("then two fingers as before", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+
+
+def pinch_pulled():
+    """The iPhone is unplugged during a gesture: what DiPO.exe's pointers lead to is gone, one after the other, while
+    a report is on its way."""
+    library_on()
+    library_phone()
+    gone = 0x0DEAD000
+    Car.touch(1, *[(300, 500)] * 60)
+    soon_done.append((now + 40, lambda: Car.touch(2, *[(400, 520)] * 80)))
+    advance(3)
+    press(3, 291 << 16 | 444)
+    advance(150)
+    check("two fingers are there", [f[0] for f in Library.heard()[-1]] == [1, 1], Library.heard()[-1:])
+    for name, at, values in (
+        ("the thread for touches", Car.INPUT + 8, (0,)), ("its memory", Car.INPUT + 8, (gone,)),
+        ("the list of touches", Car.THREAD + 0x108, (gone,)), ("its end", Car.THREAD + 0x108, (gone, gone + 40)),
+        ("all touches", Car.THREAD + 0x108, (Car.LIST, Car.LIST)), ("the input", Car.INPUT_PTR, (gone,)),
+    ):
+        was = [Car.get(at + 4 * i) for i in range(len(values))]
+        Car.put(at, *values)
+        Library.forget()
+        Library.finger(1, 290, 444)
+        Car.put(at, *was)
+        check(name + " is gone: the first finger arrives alone", Library.heard() == [[(1, 290, 444), (0, 390, 464)]],
+              Library.heard())
+    Library.listens = False
+    Car.unplug()
+    advance(1500)
+    check("the app is back at its prompt", props["car"] == 1 and props["live"] != 2, props)
+    for _ in range(2):  # the library ends its server with the connection, and has another one a while later
+        Library.server()
+        check("the next server is ours too", until(Library.hooked, 300))
+        check("the next iPhone hears of two fingers", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
+        check("its first tap is clean", pinch_tap(), Library.heard())
+        check("and two fingers arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+        Car.unplug()
+        advance(1500)
 
 
 def pinch_fallback():
-    connected(first_size=False)
-    live((10, 244, 748, 480))
-    edge(748, 480)
-    check("preconnected phone keeps its original touch reports", not TouchLink.offers and Car.fingers == [9])
-    Car.unplug()
-    advance(1200)
-    TouchLink.allow = False
-    Car.connect()
-    live()
-    TouchLink.allow = True
-    check("declining two contacts preserves the original one-finger path", tap() and TouchLink.accepted == [1]
-          and TouchLink.closed == [1] and not TouchLink.reports)
-    place(3)
-    advance(1200)
+    Library.begin()
+
+    def first():
+        Library.hello()
+        Library.info()
+        Car.connect()
+    start(before=first, wait_ms=900)
     place(4)
-    check("reopening cannot change the agreement", until(lambda: props["live"] == 2, 6000) and tap()
-          and len(TouchLink.offers) == 1 and not TouchLink.reports)
+    advance(300)
+    live((10, 244, 748, 480))
+    check("an iPhone that was there first keeps what it was told", Library.told["screen"] == Library.OWN)
+    Library.forget()
+    edge(748, 480)
+    check("and its touch as ever", Car.fingers == [9] and Library.reports and {len(r) for r in Library.reports} == {5})
+    Library.forget()
+    Car.touches.clear()
+    got = gesture([(300 - 3 * i, 500) for i in range(30)], [(400, 520)] * 26)
+    check("of two fingers it hears the first one", len(got) == 30 and {len(r) for r in Library.reports} == {5}, got[-2:])
     Car.unplug()
     advance(1200)
-    Car.connect()
-    live()
-    check("reconnection can negotiate two contacts", pinch_tap() and TouchLink.accepted == [1, 2])
-
-
-def pinch_incomplete():
-    connected()
-    live()
-    check("partial provider leaves all negotiation and input to the car", not TouchLink.offers and tap())
-
-
-def pinch_reconnect():
-    start(initial_state=4)
-    Car.put(Car.SESSION, 2)
+    Library.server()
     advance(300)
-    Car.unplug()
-    advance(800)
-    check("an aborted handshake gets a fresh offer at the USB prompt",
-          TouchLink.closed == [1] and len(TouchLink.offers) == 2, (TouchLink.closed, TouchLink.offers))
-    Car.connect()
-    live()
-    check("the new phone confirms only its own offer", TouchLink.accepted == [2] and pinch_tap())
-    contacts((7, 1, 200, 300), (8, 1, 400, 300), pressed=True)
-    Car.unplug()
-    Car.connect()  # The worker sees session 2 without an intervening idle poll.
-    advance(240)
-    check("connection setup retires the previous phone and both fingers",
-          TouchLink.closed == [1, 2] and TouchLink.reports[-1] ==
-          (contact(0, 200, 300), contact(0, 400, 300)), (TouchLink.closed, TouchLink.reports))
-    count = len(TouchLink.reports)
-    check("a phone connected without an offer uses factory touch",
-          until(lambda: props["live"] == 2, 6000) and tap() and len(TouchLink.reports) == count,
-          (Car.fingers, TouchLink.reports))
-
-
-def pinch_handoff():
-    connected()
-    live()
-    for same_phone in (True, False):
-        running.append("Lysview.exe")
-        check("the rival takes ownership", until(lambda: props["car"] == -3, 4000))
-        if not same_phone:
-            Car.unplug()
-            Car.connect()
-            advance(500)
-            TouchLink.allow = False
-        running.remove("Lysview.exe")
-        check("the receiver returns", until(lambda: props["car"] == 2, 4000))
-        if same_phone:
-            live()
-            check("reopening preserves the negotiated format for the same phone",
-                  pinch_tap() and not Car.fingers and not TouchLink.closed, TouchLink.closed)
-        else:
-            live((10, 244, 748, 480))
-            edge(748, 480)
-            check("a replacement phone rejects the old token and keeps factory touch",
-                  TouchLink.accepted == [1, 1, 1] and TouchLink.closed == [1] and Car.fingers == [9], TouchLink.accepted)
-
-
-def pinch_press():
-    connected()
-    live()
-    for delay in (5, 25):
-        before = len(TouchLink.reports)
-        contacts((1, 1, 100, 200), pressed=True)
-        contacts((1, 0, 100, 200), wait=0)
-        press(3, (291 << 16) | 344)
-        advance(delay)
-        contacts((2, 1, 300, 400))
-        contacts((2, 0, 300, 400))
-        check(f"the last release does not consume a press published {delay} ms before its samples",
-              [a for a, _ in TouchLink.reports[before:]] == [contact(1, 100, 200), contact(0, 100, 200),
-                                                            contact(1, 300, 400), contact(0, 300, 400)], TouchLink.reports)
+    check("connected again it hears of two", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
+    check("and they arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
 
 
 def pinch_stock():
-    connected()
-    Car.size = (748, 480)
+    Library.begin()
+    start()
+    check("the iPhone may come while the app is in its tile", until(Library.hooked, 1000))
+    Library.connect()
+    Car.connect()
+    advance(900)
+    place(4)
+    advance(300)
     live((10, 244, 748, 480))
-    contacts((7, 1, 384, 484), (8, 1, 757, 723), pressed=True)
-    reports = TouchLink.reports
-    check("both contacts use the smaller picture's center and edge", reports ==
-          [((1, 16383, 16383), (1, 747 * 32767 // 748, 479 * 32767 // 480))], reports)
-    contacts((8, 1, 250, 243))
-    check("leaving the picture lifts only the outside contact", reports[-1][0][0] and not reports[-1][1][0])
-    host_quit()
-    advance(3000)
-    check("exit releases input and retires its connection", not any(c[0] for c in reports[-1])
-          and TouchLink.closed == [1] and exit_state.get("rc") == 0)
+    advance(300)
+    got = gesture([(300 - 3 * i, 400) for i in range(50)], [(400 + 3 * i, 420 + i) for i in range(46)])
+    check("in the unit's own smaller picture two fingers are where they are too",
+          len(got) == 50 and sum(r[1][0] for r in got) >= 44 and not stale(), stale()[:3])
+    got = gesture([(300, 400)] * 30, [(400, 100)] * 26)
+    check("and one above it is not the iPhone's", len(got) == 30 and not any(r[1][0] for r in got), got[-3:])
 
 
-def pinch_failure():
+def pinch_other():
+    Library.begin(known=STORY != "pinch_other")
+    if STORY == "pinch_no_room":
+        Library.room = 0
+    elif STORY == "pinch_no_write":
+        Library.refuses = lambda a: a >= Library.ROOM
+    elif STORY == "pinch_half":
+        Library.refuses = lambda a: a == Library.SERVER + 0x1C
     connected()
     live()
-    contacts((7, 1, 100, 400), (6, 1, 500, 500), pressed=True)
-    TouchLink.fail = 1
-    contacts((7, 1, 130, 400), (6, 1, 470, 500))
-    check("report failure cancels without sending a different format", TouchLink.reports[-1:] ==
-          [(contact(0, 130, 400), contact(0, 470, 500))] and not Car.fingers)
-    check("a fresh tap uses the same negotiated format", pinch_tap() and TouchLink.accepted == [1])
-    contacts((5, 1, 200, 300), pressed=True)
-    TouchLink.fail = 2
-    contacts((5, 0, 200, 300), wait=60)
-    check("failed release is retried even without new input", TouchLink.reports[-1][0] == contact(0, 200, 300)
-          and not TouchLink.fail and pinch_tap())
-    contacts((1, 1, 140, 320), (2, 1, 260, 320), pressed=True)
-    contacts((3, 1, 400, 440))
-    contacts((1, 0, 140, 320), (3, 1, 450, 440))
-    check("a held third finger cannot inherit a vacated slot", TouchLink.reports[-1] ==
-          (contact(0, 140, 320), contact(1, 260, 320)))
-    before = len(TouchLink.reports)
-    contacts((2, 0, 260, 320), wait=0)
-    contacts((3, 1, 460, 440), wait=0)
-    contacts((9, 1, 300, 400), pressed=True)
-    contacts((9, 0, 300, 400))
-    check("a tap arriving with the last release ignores motion of a held third finger", TouchLink.reports[before:] == [
-        (contact(0, 140, 320), contact(0, 260, 320)),
-        (contact(1, 300, 400), contact(0, 260, 320)),
-        (contact(0, 300, 400), contact(0, 260, 320))], TouchLink.reports[before:])
+    copy = u32(Library.SERVER + 0x1C)
+    check("the library answers for itself", copy == Library.LIB + Library.at["copy"], hex(copy))
+    if STORY != "pinch_half":
+        check("nothing of it is changed", u32(Library.SERVER + 0x24) == Library.LIB + Library.at["made"])
+    check("it was tried once", Library.rooms == (STORY != "pinch_other"), Library.rooms)
+    Car.unplug()
+    advance(1500)
+    said = library_phone()
+    check("the iPhone is told what the library says", said == Library.OWN)
+    check("and has its one finger as ever", tap() and [len(r) for r in Library.reports] == [5, 5], Library.reports)
+    got = gesture([(300 - 3 * i, 500) for i in range(30)], [(400, 520)] * 26)
+    check("also while there are two", len(got) == 30 and {len(r) for r in Library.reports} == {5} and not got[-1][0][0], got[-2:])
+
+
+pinch_no_room = pinch_no_write = pinch_half = pinch_other
+
+
+def pinch_exit():
+    library_on()
+    library_phone()
+    check("two fingers arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+    running.append("Lysview.exe")
+    check("another player takes over", until(lambda: props["car"] == -3, 4000))
+    Library.forget()
+    Car.touches.clear()
+    check("this iPhone keeps the form that it was told", hid_fields(Library.info()["screen"]) == [ONE_FINGER, ONE_FINGER])
+    Library.finger(1, 100, 100)
+    check("and one finger, as nobody says where the picture is", Library.heard()[0][1][0] == 0 and len(Library.reports[0]) == 12)
+    running.remove("Lysview.exe")
+    check("and back", until(lambda: props["car"] == 2, 4000))
+    live()
+    advance(300)
+    check("two fingers arrive again", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+    place(3)
+    advance(1500)
+    Library.forget()
+    Car.touch(2, *[(400, 600)] * 5)
+    advance(30)
+    Library.finger(1, 100, 100)
+    check("the unit's own CarPlay has one finger while the app is in its tile", Library.heard()[0][1][0] == 0, Library.heard())
+    advance(200)
+    host_quit()
+    advance(3000)
+    check("the app ends as it should", exit_state.get("rc") == 0 and gui not in threads, exit_state)
+    rooms = Library.rooms
+    Library.forget()
+    Library.finger(1, 100, 100)
+    Library.finger(0, 100, 100)
+    check("the iPhone has one finger in the unit's own CarPlay", [[f[0] for f in r] for r in Library.heard()] == [[1, 0], [0, 0]])
+    Car.unplug()
+    advance(500)
+    Library.hello()
+    check("and the next one hears of one", Library.info()["screen"] == Library.OWN and Library.rooms == rooms == 1)
+
+
+def pinch_replaced():
+    """Another player with another version of the code in DiPO.exe has been there meanwhile."""
+    library_on()
+    library_phone()
+    block = u32(u32(Library.SERVER + 0x1C) + 8)
+    running.append("Lysview.exe")
+    check("another player takes over", until(lambda: props["car"] == -3, 4000))
+    w32(block, u32(block) - 1)
+    running.remove("Lysview.exe")
+    check("and back", until(lambda: props["car"] == 2, 4000))
+    live()
+    advance(300)
+    check("its code is replaced", Library.rooms == 2 and u32(u32(Library.SERVER + 0x1C) + 8) != block, Library.rooms)
+    got = gesture(*APART)
+    check("this iPhone has its first finger", len(got) == 50 and both_up(got) and not any(r[1][0] for r in got), got[-3:])
+    Car.unplug()
+    advance(1500)
+    Library.server()
+    advance(300)
+    check("the next one hears of two", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
+    check("and they arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+
+
+def pinch_leftover():
+    """iPlayView 1.3.0 is replaced while the unit runs: its block is in DiPO.exe, with a mailbox at the end and a hook
+    that sends what is in there in place of every report. The iPhone was connected through it. inside-1.3.0.z is that
+    block as the released app wrote it, packed with zlib."""
+    Library.begin()
+    block = Library.ROOM
+
+    def before():
+        data = bytearray(zlib.decompress((Path(__file__).parent / "inside-1.3.0.z").read_bytes()))
+        for i, name in enumerate(("CreateThread", "WaitForSingleObject", "CloseHandle", "accept", "recv", "closesocket",
+                                  "ioctlsocket", "select", "GetTickCount", "Sleep", "ReadProcessMemory")):
+            struct.pack_into("<I", data, 596 + 4 * i, stub(name))
+        uc.mem_write(block, bytes(data))
+        Library.room_at += 0x10000
+        w32(Library.SERVER + 0x1C, block + 468)
+        w32(Library.SERVER + 0x24, block + 468 + 16)
+        w32(block + 880, 1)  # pinch
+        Library.hello()
+        Library.info()
+        killed = STORY == "pinch_leftover"
+        w32(block + 880, int(killed))
+        mail = block + len(data) - 64
+        assert u32(mail) == 0x50494E43
+        w32(mail + 4, int(killed), 7, 7, 1, 0)
+        uc.mem_write(mail + 32, struct.pack("<BBHHBBHH", 0, 1, 9000, 9000, 1, 1, 20000, 20000))
+        Library.finger(1, 100, 100)
+        check("the block is 1.3.0's own", Library.heard()[0][0] == ((1, 205, 132) if killed else (1, 100, 100)), Library.heard())
+        Car.connect()
+    start(before=before, wait_ms=900)
+    place(4)
+    advance(300)
+    live((10, 244, 748, 480))
+    advance(300)
+    check("nothing of it is sent any more", pinch_tap(), Library.heard())
+    got = gesture([(300 - 3 * i, 400) for i in range(50)], [(400 + 3 * i, 420 + i) for i in range(46)])
+    check("two fingers arrive on the connection that it made", len(got) == 50 and sum(r[1][0] for r in got) >= 44 and not stale(),
+          stale()[:3])
+    Library.listens = False
+    Car.unplug()
+    advance(1200)
+    Library.server()
+    advance(300)
+    check("the next iPhone hears of two fingers", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
+    check("and they arrive", len(gesture(*APART)) == 50 and not stale() and pinch_tap(), stale()[:3])
+
+
+pinch_leftover_ended = pinch_leftover
 
 
 def touchorder():
@@ -8635,6 +8742,7 @@ noivi = noqml = nogl = nocommand = start
 
 
 def other():
+    Library.begin()
     start()
     place(4)
     advance(300)
@@ -8643,7 +8751,7 @@ def other():
     press(2, 1)
     advance(3000)
     check("another DiPO.exe is not touched and never asks full screen", now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and not requests, (props, Car.written, requests))
-    check("unknown firmware receives no touch offer", not TouchLink.offers)
+    check("nor is anything put into its library", not Library.rooms and u32(Library.SERVER + 0x1C) == Library.LIB + Library.at["copy"])
 
 
 def closed():
@@ -10033,12 +10141,14 @@ def direct_small():
 
 def build_0f5d5c05():
     leftover_plane()
+    Library.begin()
     connected()
     live()
     advance(1500)
     check_unrepaired()
     check("unsupported build cannot request or draw a map", not Feed.opens and not Cluster.opened_dtd)
-    check("this build keeps its original touch capability", not TouchLink.offers and not TouchLink.reports)
+    check("this build keeps its original touch capability",
+          not Library.rooms and u32(Library.SERVER + 0x1C) == Library.LIB + Library.at["copy"])
     check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
           now_is("car", "size", "live") == (2, 2, 2) and drawn["n"] > 60 and tap(),
           (props, drawn["n"]))

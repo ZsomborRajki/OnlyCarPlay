@@ -1,7 +1,6 @@
 #include "app.h"
 #include "dipo.h"
 #include "into.h"
-#include "pinch_live.h"
 #include "../third_party/carplay-core/core/inside.h"
 
 typedef struct { u32 at, words; } part;
@@ -87,8 +86,13 @@ static int install(void)
     for (which = 0; which < LIBRARIES; which++) if (dipo_read(lib + LIBRARY[which].at.client, &theirs, 4) && theirs == client) break;
     if (which == LIBRARIES) return INTO_OTHER;
     into_has_map = LIBRARY[which].map;
-    if (head[0] == INSIDE_MAGIC) { into_at = thunk[2]; return 1; }
-
+    if (head[0] == INSIDE_MAGIC) {
+      /* iPlayView 1.3.0 has a mailbox at the end, and sends what is in there in place of every report while its second word is set. */
+      u32 mail[2], at = thunk[2] + head[1] - 64, off = 0;
+      if (!dipo_read(at, mail, sizeof mail) || (mail[0] == 0x50494E43 && mail[1] && !dipo_write(at + 4, &off, 4))) return INTO_CLOSED;
+      into_at = thunk[2];
+      return 1;
+    }
     u32 copy = lib + LIBRARY[which].at.copy, session = lib + LIBRARY[which].at.made;
     if (!known(which)) return INTO_OTHER;
     if (!dipo_write(server + SERVER_COPY, &copy, 4) || !dipo_write(server + SERVER_SESSION, &session, 4)) return INTO_CLOSED;
@@ -97,20 +101,17 @@ static int install(void)
   HANDLE core = sys_load_dll("coredll.dll"), ws = sys_load_dll("ws2.dll");
   BOOL (*flush)(HANDLE, const void *, DWORD) = sys_sym(core, "FlushInstructionCache");
   static const struct { int net; const char *name; } DOES_NAME[DOES] = { { 0, "CreateThread" }, { 0, "WaitForSingleObject" }, { 0, "CloseHandle" }, { 1, "accept" }, { 1, "recv" }, { 1, "closesocket" }, { 1, "ioctlsocket" }, { 1, "select" }, { 0, "GetTickCount" }, { 0, "Sleep" }, { 0, "ReadProcessMemory" } };
-  void (*const HOOK[HOOKS])(void) = { inside_info, inside_session, inside_setup, pinch_report_hook, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
+  void (*const HOOK[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
   u32 from = (u32)inside_begin & ~1u;
   u32 code = ((u32)inside_end & ~1u) - from, data = (sizeof(inside) + 15) & ~15u, front = (data + code + 4095) & ~4095u;
-  u32 total = front + PINCH_MAIL_BYTES;
-  u8 *mine = ihu_alloc(total), *back = ihu_alloc(total);
+  u8 *mine = ihu_alloc(front), *back = ihu_alloc(front);
   inside *p = (inside *)(void *)mine;
-  pinch_mail *mail = (pinch_mail *)(void *)(mine + front);
-  for (u32 i = 0; i < PINCH_MAIL_BYTES; i++) mine[front + i] = 0;
   int is = INTO_CLOSED;
   if (!flush || !mine || !back) goto end;
   for (int i = 0; i < DOES; i++) if (!(p->does[i] = (u32)sys_sym(DOES_NAME[i].net ? ws : core, DOES_NAME[i].name))) goto end;
-  u32 at = into_room(total);
+  u32 at = into_room(front);
   if (!at) goto end;
-  p->magic = INSIDE_MAGIC; p->bytes = total; p->lib = lib; p->at = LIBRARY[which].at; p->input = dipo_bld->input;
+  p->magic = INSIDE_MAGIC; p->bytes = front; p->lib = lib; p->at = LIBRARY[which].at; p->input = dipo_bld->input;
   p->reader = at + (u32)__builtin_offsetof(inside, thunk[HOOK_READER]);
   for (int i = 0; i < HOOKS; i++) {
     p->thunk[i][0] = 0xE59FC000; p->thunk[i][1] = 0xE59FF000; p->thunk[i][2] = at;
@@ -119,9 +120,8 @@ static int install(void)
   p->listener = p->conn = ~0u;
   memcpy(p->screen, SCREEN, sizeof SCREEN);
   memcpy(mine + data, (const void *)from, code);
-  mail->magic = PINCH_MAIL_MAGIC;
-  if (!dipo_write(at, mine, total) || !dipo_read(at, back, total) || memcmp(mine, back, total)) goto end;
-  flush(dipo_process(), (void *)at, total);
+  if (!dipo_write(at, mine, front) || !dipo_read(at, back, front) || memcmp(mine, back, front)) goto end;
+  flush(dipo_process(), (void *)at, front);
   into_at = at;
   is = 1;
 end:
@@ -141,12 +141,5 @@ int into_ready(u32 now)
   int is = install();
   if (is < 0) refused = is;
   return is;
-}
-u32 into_mail(void)
-{
-  u32 bytes = 0, magic = 0;
-  if (!into_at || !dipo_read(into_at + (u32)__builtin_offsetof(inside, bytes), &bytes, 4)) return 0;
-  if (bytes < PINCH_MAIL_BYTES || !dipo_read(into_at + bytes - PINCH_MAIL_BYTES, &magic, 4)) return 0;
-  return magic == PINCH_MAIL_MAGIC ? into_at + bytes - PINCH_MAIL_BYTES : 0;
 }
 void into_gone(void) { into_at = 0; refused = 0; }

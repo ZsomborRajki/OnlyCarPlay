@@ -200,6 +200,7 @@ static void end_session(int reason)
   drain_started = GetTickCount();
   leave_active(CARPLAY_LIVE_IDLE);
   decoder_stop();
+  pinch_place(0);
   int restored = dipo_restore_touch_rects();
   int released = dipo_release_display(reason == CARPLAY_LIVE_NO_PICTURE ? DIPO_EXHAUSTED : DIPO_HANDOFF);
   if (!restored || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
@@ -209,25 +210,15 @@ static void end_session(int reason)
   ring_reset_stream();
 }
 
-/* Observe every successful poll, including disconnects during display restoration. */
-static int poll_receiver(int deny, int recheck, u32 now)
-{
-  u32 previous = dipo_st.session;
-  int result = dipo_poll(deny, recheck);
-  if (result == DIPO_POLL_OK && multitouch.offer)
-    pinch_poll(active && carplay_is_connecting(), previous, now);
-  return result;
-}
-
 static int restore_sizes(int *rival)
 {
   dipo_state before = dipo_st;
-  if (poll_receiver(refused, 0, GetTickCount())) {
+  if (dipo_poll(refused, 0)) {
     int result = dipo_apply_sizes(0, 0, 0);
     if (result != DIPO_UNAVAILABLE) return result == 0;
     if (!same_identity(&before)) return 0;
   }
-  int result = poll_receiver(refused, 1, GetTickCount());
+  int result = dipo_poll(refused, 1);
   if (result == DIPO_POLL_RIVAL) *rival = 1;
   return result != DIPO_POLL_FAILED && dipo_apply_sizes(0, 0, 1) == 0;
 }
@@ -418,6 +409,7 @@ static int sync_touch_and_size(u32 now, u32 *looked, int recheck)
     return 0;
   }
   touch_pending = 0;
+  pinch_place(rect);
   return 1;
 }
 
@@ -478,12 +470,12 @@ static DWORD carplay_worker(void *unused)
     u32 now = GetTickCount();
     if (reset_pending) {
       reset_pending = 0;
-      if (carplay_can_reset() && poll_receiver(0, 0, now) && dipo_clear_connect_mark()) {
+      if (carplay_can_reset() && dipo_poll(0, 0) && dipo_clear_connect_mark()) {
         refused = 0;
         dipo_pending_echo = 0;
         carplay_live = CARPLAY_LIVE_IDLE;
         carplay_size = 0;
-        poll_receiver(0, 0, now);
+        dipo_poll(0, 0);
       }
     }
     int activating = ready && !refused && !draining && !active && is_requested() && gl_view_context_ready();
@@ -558,7 +550,8 @@ static DWORD carplay_worker(void *unused)
     }
     if (rival) {
       if (draining) continue;
-      pinch_suspend();
+      pinch_close();
+      into_gone();
       rival = 0;
       if (!refused) {
         ready = 0;
@@ -603,16 +596,15 @@ poll_again:
         if (carplay_link < 0 && carplay_link != CARPLAY_LINK_RIVAL) continue;
         int link = dipo_attach();
         if (link <= 0) {
-          if (link != CARPLAY_LINK_RIVAL) pinch_close();
           carplay_link = link;
           continue;
         }
-        ready = poll_receiver(refused, 0, now);
+        ready = dipo_poll(refused, 0);
         if (!ready) handle_dipo_lost(&ready, &live_open, &lent, &displaced);
         continue;
       }
       if (!recheck) before_poll = dipo_st;
-      int result = poll_receiver(refused, recheck, now);
+      int result = dipo_poll(refused, recheck);
       if (result == DIPO_POLL_FAILED) goto unavailable;
       if (result == DIPO_POLL_RIVAL && !refused) {
         rival = 1;
@@ -621,6 +613,7 @@ poll_again:
       }
       polled = 1;
     }
+    pinch_poll(now);
 observed:
 #if IPLAYVIEW_DIAG
     if (polled) trace_usb_poll();
