@@ -60,7 +60,6 @@ def lzss_decompress(d):
 
 
 def lzss_compress(s):
-    """greedy hash-chain encoder; any stream it writes decodes with the routine above"""
     head, prev = {}, [0] * N
     acc, nb, out = 0, 0, bytearray()
     n, p = len(s), 0
@@ -112,13 +111,11 @@ def header_text(part, sw_version, checksum, description="", comment=""):
 
 
 def frame(addr, packed, raw):
-    """one block: address, stored length, stored bytes, then the CRC-16 of the unpacked data"""
     return struct.pack(">II", addr, len(packed)) + packed + struct.pack(">H", binascii.crc_hqx(raw, 0xFFFF))
 
 
 def build(modules, part, sw_version, desc_b="CDDB_17_13_300", desc_v="050806110F00", comment="",
           compress=lzss_compress):
-    """modules: [(base, [(path relative to base, bytes)])]; base: e.g. 'HDD3\\deploytemp\\'. Returns the VBF."""
     files = [f for _, fs in modules for f in fs]
     raw_total = sum(len(d) for _, d in files)
     packed = [compress(d) for _, d in files]
@@ -151,8 +148,6 @@ def build(modules, part, sw_version, desc_b="CDDB_17_13_300", desc_v="050806110F
 
 
 def parse(vbf):
-    """-> (header text, [(address, unpacked data, stored length)], descriptor fields, modules, header length)
-    a module is its own fields and "files": [(F, a, l)]"""
     i = vbf.index(b"header"); depth = 0
     for j in range(vbf.index(b"{", i), len(vbf)):
         ch = vbf[j:j + 1]
@@ -196,8 +191,7 @@ def parse(vbf):
 
 
 def check(vbf):
-    """re-reads a deployment VBF the way the unit would have to, and raises on any mismatch
-    -> (header text, fields, modules, [the files' bytes, module by module])"""
+    """re-reads a deployment VBF the way the unit would have to, and raises on any mismatch"""
     hdr, blocks, fields, modules, hdr_len = parse(vbf)
     payload = [b[1] for b in blocks[1:]]
     listed = sum(len(m["files"]) for m in modules)
@@ -257,7 +251,7 @@ def cmd_pack(o):
     modules = [("HDD3\\deploytemp\\", app), ("SD\\deploytemp\\", icons)]
     fname = "%s_v%s.vbf" % (tag, o.app_version)
     vbf = build(modules, o.part, o.sw_version, desc_b=o.desc_b, desc_v=o.desc_v)
-    _, _, got, payload = check(vbf)                        # read it back before it is written
+    _, _, got, payload = check(vbf)
     if ([(m["P"], [f[0] for f in m["files"]]) for m in got] != [(base, [f[0] for f in fs]) for base, fs in modules]
             or payload != [d for _, fs in modules for _, d in fs]):
         sys.exit("self-check failed for " + fname)
