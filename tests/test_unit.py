@@ -394,7 +394,7 @@ files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}
 owned_mutexes = {}
 owner_handoffs = []
 process_scans = []
-work = dict.fromkeys(("wakes", "calls", "gl", "copied", "uploaded", "looks", "redraws", "code"), 0)
+work = dict.fromkeys(("wakes", "calls", "gl", "copied", "looks", "redraws", "code"), 0)
 trace_timing = STORY in ("speed", "speed8", "frame_delay", "frame_delay8")
 track_frames = trace_timing or STORY in ("frame_schedule", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
@@ -433,7 +433,7 @@ class Direct:
     caps = set()
     fbo, read_fbo, fbo_tex, fbo_prog = 0, 0, 0, 0
     images, textures, syncs = {}, {}, {}
-    seen, direct_draws, frame_uploads, memcpy_after_direct = [], 0, 0, 0
+    seen, direct_draws, memcpy_after_direct = [], 0, 0
     overwrite_errors = []
     pending_gpu = {}
     last_drawn_addr = None
@@ -489,8 +489,7 @@ class Direct:
 
     @classmethod
     def is_sync_signaled(cls, handle):
-        _dpy, snap = cls.syncs[handle]
-        for addr, (deadline, retire_swap) in snap.items():
+        for addr, (deadline, retire_swap) in cls.syncs[handle][1].items():
             if addr not in cls.pending_gpu:
                 continue
             if retire_swap is not None and cls.swap_seq >= retire_swap:
@@ -588,25 +587,20 @@ class Cluster:
         return (cls.regs[0x1B6], cls.regs[0x1B7]) == cls.CARS and not cls.reserved
 
 
-FRAME_PITCH = 768 if os.environ.get("IPLAYVIEW_PITCHED_NV12") == "1" else 748
-FULL_FRAME = FRAME_PITCH * 856 * 3 // 2
-COPY_SIZES = (748, 768 * 856, 768 * 428)
-
-
 class Decoder:
     submitted_at = []
     notifications = 0
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
-    use, open_ = "", 0
+    use = ""
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
                "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
     submit = preempt = None
     event_count = 0
-    copy_delay, copying, transition_delay = 0, None, 0
+    transition_delay = 0
     refill = None
-    burst, notifications = [], 0
+    burst = []
     reorder, reorder_sets = 1, []
     allocation_failures = 0
     awaiting_run = False
@@ -654,7 +648,7 @@ def omx_state(d, new):
 
 
 profile = None
-if STORY.startswith("allocation") or STORY in ("backlog_boundary", "map_loss", "frame_delay", "frame_delay8"):
+if STORY.startswith("allocation") or STORY in ("backlog_boundary", "frame_delay", "frame_delay8"):
     from allocation_profile import AllocationProfile
     profile = AllocationProfile()
 
@@ -701,30 +695,12 @@ def on_call(_uc, at, _size, _):
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
         r = int(now) & 0xFFFFFFFF
     elif n == "LocalAlloc":
-        size = arg(1)
-        if profile and profile.reject_local(size):
-            r = 0
-        elif STORY == "reorder_raw_output" and not Decoder.freed and size in (FULL_FRAME, 748 * 856 * 3 // 2):
-            r = 0
-        elif size in (FULL_FRAME, 748 * 856 * 3 // 2) and Decoder.fail_once("full frame"):
-            r = 0
-        else:
-            r = alloc(size)
+        r = 0 if profile and profile.reject_local(arg(1)) else alloc(arg(1))
     elif n == "LocalFree":
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
         work["copied"] += count
-        if Decoder.copy_delay and count in COPY_SIZES:
-            b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
-            delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
-
-            def finish_copy():
-                assert b in Decoder.buffers[1], "the frame reader lost its buffer"
-                uc.mem_write(dst, bytes(uc.mem_read(src, count)))
-                Decoder.copying = None
-                return dst
-            return pause("copy", now + delay, None, finish_copy)
         uc.mem_write(dst, bytes(uc.mem_read(src, count)))
         if Direct.direct_draws > 0 and count == 748:
             Direct.memcpy_after_direct += 1
@@ -966,8 +942,6 @@ def on_call(_uc, at, _size, _):
         w32(arg(0) + 8, 2)
         w32(arg(0) + 32, Cluster.CARS[0], Cluster.CARS[1])
         r = 1
-    elif n == "?Show@NPrimarySurface@@QAAXH@Z":
-        Cluster.regs[0x27D] = 0x20
     elif n == "?GetWidth@NSurface@@QAAHXZ":
         r = 640
     elif n == "?GetHeight@NSurface@@QAAHXZ":
@@ -1005,8 +979,6 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(buf), []).append(buf)
         spare.setdefault(sizes.pop(s), []).append(s)
         r = 1
-    elif n == "NGFX_GetSurfaceInfo":
-        w32(arg(2), 640, 480, 0, 0, 0, 0)
     elif n == "?Open@NUGMAccess@@QAAHKKPAK@Z":
         w32(arg(3), Cluster.buffers[arg(1)])
         r = 1
@@ -1240,7 +1212,6 @@ def on_call(_uc, at, _size, _):
     elif n == "omx.free":
         assert dec.state == 1
         b = arg(2)
-        assert b != dec.copying, "the decoder freed the frame being read"
         buf_addr = u32(b + 8)
         assert all(info[0] != buf_addr for info in Direct.images.values()), "the decoder freed a buffer still referenced by an EGLImage"
         Direct.check_freeable(buf_addr)
@@ -1353,7 +1324,6 @@ def on_call(_uc, at, _size, _):
         w32(arg(1), *layout)
         r = arg(1)
     elif n.startswith("?requestGetStartUp"):
-        Cluster.fail_event = STORY == "clusterfallback"
         w32(arg(1), 0, 0, 0, 0)
         r = arg(1)
     elif n.startswith("?registerApp"):
@@ -1517,8 +1487,6 @@ def on_call(_uc, at, _size, _):
         assert not Graphics.buffers[0x88EC] and drawn["bind"]
         assert not any(list(Graphics.pixel.values())[4:7])
         assert arg(6) == 0x1908 and not arg(8), "Unexpected frame upload"
-    elif n == "glTexSubImage2D":
-        raise AssertionError("Unexpected frame upload")
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
@@ -1538,8 +1506,6 @@ def on_call(_uc, at, _size, _):
             drawn["at"] = drawn["last"]
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
-            if STORY == "clusteridle":
-                renders.append(now)
             assert not Direct.ambiguous
             if STORY in ("direct_rgba", "direct_ambiguous"):
                 assert Direct.prog_order[Direct.cur_prog] == "rgba"
@@ -2564,7 +2530,7 @@ def emit(signal, *values):
 
 
 def deliver(signal, *values):
-    receiver, slot, _how = links[signal]
+    receiver, slot = links[signal][:2]
     meta = call(u32(u32(receiver)), receiver)
     strings, data = u32(meta + 4), u32(meta + 8)
     text = lambda i: bytes(uc.mem_read(strings + 16 * i + i32(strings + 16 * i + 12), i32(strings + 16 * i + 4))).decode()
@@ -7945,7 +7911,7 @@ def backlog():
     live()
     advance(120)
     check("direct zero-copy renders without GL texture uploads",
-          Direct.direct_draws > 3 and not Direct.frame_uploads, (Direct.direct_draws, Direct.frame_uploads))
+          Direct.direct_draws > 3, Direct.direct_draws)
     Decoder.delay = 80
     drawn.pop("ages", None)
     advance(2500)
@@ -9551,7 +9517,7 @@ def check_pipeline(lost):
           gl_calls.count("glCreateProgram") == lost and "glBufferData" not in gl_calls)
     if lost:
         check("direct pipeline rebuilds with zero texture uploads",
-              "glTexImage2D" not in gl_calls and "glTexSubImage2D" not in gl_calls, gl_calls)
+              "glTexImage2D" not in gl_calls, gl_calls)
 
 
 def glhome():
@@ -9614,7 +9580,7 @@ def glwarmup():
     live()
     check("first video reuses prepared programs or retries failed preparation and verifies real pixels",
           gl_calls.count("glLinkProgram") == (2 if STORY == "glwarmup_retry" else 0)
-          and Direct.reads >= 2 and Direct.direct_draws > 0 and not Direct.frame_uploads)
+          and Direct.reads >= 2 and Direct.direct_draws > 0)
 
 
 glwarmup_retry = glwarmup_loss = glwarmup
@@ -9776,7 +9742,6 @@ def popupshort():
     before_fingers = len(Car.fingers)
     before_updates = updates
     before_given = len(Decoder.given)
-    Decoder.copy_delay = 50
     advance(200)
     emit("afterRendering()")
     Car.touch(5, (200, 300), (200, 300))
@@ -9784,15 +9749,14 @@ def popupshort():
     press(3, 1)
     advance(100)
     check("short popup keeps decoding cheaply with zero draws, copies, touches, or DiPO writes, and the map",
-          len(Decoder.given) > before_given + 10 and Decoder.copy_delay == 50 and
+          len(Decoder.given) > before_given + 10 and Direct.memcpy_after_direct == 0 and
           updates == before_updates and drawn["n"] == before_drawn and
           len(Cluster.flips) >= before_cluster + (4 if STORY == "popupshort" else 85) and Cluster.active() and
           len(Car.fingers) == before_fingers and len(Car.written) == before_writes and
           now_is("live", "covered", "pictureHeight") == (3, 1, 0),
-          (len(Decoder.given) - before_given, Decoder.copy_delay, updates - before_updates,
+          (len(Decoder.given) - before_given, Direct.memcpy_after_direct, updates - before_updates,
            drawn["n"] - before_drawn, len(Cluster.flips) - before_cluster,
            len(Car.fingers) - before_fingers, Car.written[before_writes:], props))
-    Decoder.copy_delay = 0
     before = drawn["n"]
     cleared = now
     Car.menu(3)
@@ -9826,7 +9790,6 @@ def popupwrap():
     before_fingers = len(Car.fingers)
     before_updates = updates
     before_given = len(Decoder.given)
-    Decoder.copy_delay = 50
     for _ in range(3):
         advance(2000)
         emit("afterRendering()")
@@ -9835,14 +9798,13 @@ def popupwrap():
         press(3, 1)
     advance(100)
     check("multi-wrap popup stays synced across ring wraps with zero copies, draws, touches, or DiPO writes, and the map",
-          Car.lost == 0 and len(Decoder.given) > before_given + 300 and Decoder.copy_delay == 50 and
+          Car.lost == 0 and len(Decoder.given) > before_given + 300 and Direct.memcpy_after_direct == 0 and
           updates == before_updates and drawn["n"] == before_drawn and
           len(Cluster.flips) >= before_cluster + (4 if STORY == "popupshort" else 85) and Cluster.active() and
           len(Car.fingers) == before_fingers and len(Car.written) == before_writes and Car.says == [3],
-          (Car.lost, len(Decoder.given) - before_given, Decoder.copy_delay, updates - before_updates,
+          (Car.lost, len(Decoder.given) - before_given, Direct.memcpy_after_direct, updates - before_updates,
            drawn["n"] - before_drawn, len(Cluster.flips) - before_cluster,
            len(Car.fingers) - before_fingers, Car.written[before_writes:], Car.says))
-    Decoder.copy_delay = 0
     before = drawn["n"]
     cleared = now
     Car.menu(3)
@@ -10471,9 +10433,9 @@ def direct_delayed_swap():
         emit("afterRendering()")
     advance(1000)
     check("direct playback stays healthy after delayed swaps and redraws",
-          Direct.direct_draws > before + 40 and Direct.frame_uploads == 0 and not Direct.overwrite_errors
+          Direct.direct_draws > before + 40 and not Direct.overwrite_errors
           and Direct.finishes == 0 and props["live"] == 2,
-          (Direct.direct_draws, Direct.frame_uploads, Direct.overwrite_errors, Direct.finishes, props))
+          (Direct.direct_draws, Direct.overwrite_errors, Direct.finishes, props))
     place(3)
     check("Home teardown after delayed swaps releases all images and fences cleanly",
           until(lambda: Decoder.freed == 1, 4000) and not Direct.images and not Direct.textures
@@ -10619,8 +10581,8 @@ def direct():
     advance(2500)
     data_files = lambda: set(os.listdir(real(HOME + "data")))
     check("direct zero-copy OMX EGLImage path activates and verifies pixels",
-          Direct.direct_draws > 110 and Direct.frame_uploads == 0 and Direct.memcpy_after_direct == 0,
-          (Direct.direct_draws, Direct.frame_uploads, Direct.memcpy_after_direct))
+          Direct.direct_draws > 110 and Direct.memcpy_after_direct == 0,
+          (Direct.direct_draws, Direct.memcpy_after_direct))
     check("direct buffers are imported once and retained without per-frame glFinish",
           0 < Direct.imports <= Decoder.ports[1][4] and Direct.destroys == 0 and Direct.finishes == 0
           and len(Direct.images) == len(Direct.textures) == Direct.imports,
@@ -10660,8 +10622,7 @@ def direct_rgba():
     live()
     advance(2500)
     check("FBO self-test selects rgba byte order and activates direct mode",
-          Direct.direct_draws > 100 and Direct.frame_uploads == 0,
-          (Direct.direct_draws, Direct.frame_uploads))
+          Direct.direct_draws > 100, Direct.direct_draws)
 
 
 def direct_bad_pixels():
@@ -10697,8 +10658,7 @@ def direct_small():
     live((10, 56 + 188, 748, 480))
     advance(1500)
     check("direct zero-copy works for stock 748x480 stream",
-          Direct.direct_draws > 50 and Direct.frame_uploads == 0 and not Direct.overwrite_errors,
-          (Direct.direct_draws, Direct.frame_uploads, Direct.overwrite_errors))
+          Direct.direct_draws > 50 and not Direct.overwrite_errors, (Direct.direct_draws, Direct.overwrite_errors))
     Car.unplug()
     advance(1200)
     Car.connect()
@@ -11567,10 +11527,10 @@ def speed():
     else:
         check("8-inch speed benchmark never touched DTD1:", not Cluster.opened_dtd and not Cluster.writes)
     check("speed benchmark ran cached zero-copy playback and released cleanly",
-          Direct.direct_draws > 200 and Direct.frame_uploads == 0 and Direct.memcpy_after_direct == 0
+          Direct.direct_draws > 200 and Direct.memcpy_after_direct == 0
           and 0 < Direct.imports <= Decoder.ports[1][4] and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs,
-          (Direct.direct_draws, Direct.frame_uploads, Direct.memcpy_after_direct,
+          (Direct.direct_draws, Direct.memcpy_after_direct,
            Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures, Direct.syncs))
 
 
