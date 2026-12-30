@@ -45,12 +45,6 @@ enum {
 
 #if IPLAYVIEW_DIAG
 
-typedef struct {
-  u32 enabled, writable, direct;
-  u32 alignment_ok, query_ok, mapping_ok, protection_ok;
-  u32 mod16, query_bytes, available, state, type, protect;
-} diag_bgra_probe;
-
 void diag_init(void);
 void diag_checkpoint(unsigned stage);
 void diag_handoff(unsigned event, unsigned from, unsigned to, unsigned reason);
@@ -64,7 +58,6 @@ void diag_reset_intervals(void);
 void diag_map_reset_interval(void);
 void diag_set_size(int w, int h);
 void diag_set_map_mode(int mode);
-void diag_on_bgra_probe(unsigned index, const diag_bgra_probe *probe);
 
 void diag_on_frame_arrive(u64 arrive_t, u32 ring_superseded);
 void diag_on_decode_feed(u64 arrive_t, u64 feed_t);
@@ -75,7 +68,7 @@ void begin_render_wait(int *pending);
 int finish_render_wait(int *pending, int rendered);
 void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh);
 void diag_on_map_decode(u64 start, u64 end);
-void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct);
+void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t);
 
 void diag_superseded_dec_queue(u32 count);
 void diag_superseded_dec_batch(void);
@@ -140,9 +133,9 @@ static inline void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64
   (void)arrive_t; (void)dec_out_t; (void)enter_t; (void)submit_t; (void)exit_t; (void)is_fresh;
 }
 static inline void diag_on_map_decode(u64 start, u64 end) { (void)start; (void)end; }
-static inline void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
+static inline void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t)
 {
-  (void)arrive_t; (void)dec_out_t; (void)conv_start_t; (void)conv_end_t; (void)flip_done_t; (void)direct;
+  (void)arrive_t; (void)dec_out_t; (void)conv_start_t; (void)conv_end_t; (void)flip_done_t;
 }
 
 static inline void diag_superseded_dec_queue(u32 count) { (void)count; }

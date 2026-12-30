@@ -75,7 +75,6 @@ static gfx_obj ugm_obj[2] __attribute__((aligned(64)));
 static int ugm_ctor_done[2], ugm_opened[2];
 static void *pixmap[2];
 static u8 *buf_virt[2];
-static int direct_bgra[2];
 static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
@@ -216,32 +215,15 @@ static int restore_plane(const u32 *saved, const u32 *factory)
   return 0;
 }
 
-static int is_writable(const u8 *p, int index)
+static int is_writable(const u8 *p)
 {
   mem_info m;
   memset(&m, 0, sizeof m);
   u32 addr = (u32)(size_t)p;
-  int valid = addr && !(addr & 3u) && addr <= 0xFFFFFFFFu - DISP_BYTES;
-  DWORD queried = valid ? gfx.vquery(p, &m, sizeof m) : 0;
-  u32 base = (u32)(size_t)m.base, off = addr - base;
-  u32 available = addr >= base && off < m.size ? m.size - off : 0;
-  int writable = queried && m.state == 0x1000 && !(m.protect & 0x101u) &&
-                 (m.protect & 0x44u) && available >= DISP_BYTES;
-  if (index >= 0) {
-    int alignment_ok = valid && !(addr & 15u);
-    int query_ok = queried == sizeof m;
-    int mapping_ok = m.state == 0x1000 && available >= DISP_BYTES && (m.type == 0x20000 || m.type == 0x40000);
-    int protection_ok = m.protect == 0x04;
-    direct_bgra[index] = writable && alignment_ok && query_ok && mapping_ok && protection_ok;
-#if IPLAYVIEW_DIAG
-    diag_bgra_probe probe = {
-      1, writable, direct_bgra[index], alignment_ok, query_ok, mapping_ok, protection_ok,
-      addr & 15u, queried, available, m.state, m.type, m.protect
-    };
-    diag_on_bgra_probe(index, &probe);
-#endif
-  }
-  return writable;
+  if (!addr || (addr & 3u) || addr > 0xFFFFFFFFu - DISP_BYTES || !gfx.vquery(p, &m, sizeof m)) return 0;
+  u32 off = addr - (u32)(size_t)m.base;
+  return m.state == 0x1000 && !(m.protect & 0x101u) && (m.protect & 0x44u) &&
+         addr >= (u32)(size_t)m.base && off < m.size && m.size - off >= DISP_BYTES;
 }
 
 void cluster_emergency_restore(void)
@@ -400,7 +382,7 @@ static int open_cluster(void)
     gfx.ugm_ctor(ugm_obj[i].body);
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
-    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, i)) {
+    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va)) {
       int permanent = !obj_intact(&ugm_obj[i]) || ugm_opened[i];
       diag_fail_map_open();
       if (permanent) diag_set_map_mode(DIAG_MAP_OFF_FAILED);
@@ -434,13 +416,12 @@ static int open_cluster(void)
 static void draw_map(const soft_picture *p)
 {
   static u32 rows[DISP_W * 2] __attribute__((aligned(64)));
-  u32 *dst = (u32 *)(void *)buf_virt[buf_idx] + DISP_W * MAP_TOP;
-  for (int r = 0; r < MAP_H; r += 2, dst += DISP_W * 2) {
-    u32 *out = direct_bgra[buf_idx] ? dst : rows;
+  u8 *dst = buf_virt[buf_idx] + DISP_W * MAP_TOP * 4;
+  for (int r = 0; r < MAP_H; r += 2, dst += sizeof rows) {
     const u8 *y = p->y + r * p->row;
     int offset = (r / 2) * p->uv_row;
-    map_rows_to_bgra(out, out + DISP_W, y, y + p->row, p->u + offset, p->v + offset, DISP_W);
-    if (out != dst) sys_copy(dst, rows, sizeof rows);
+    map_rows_to_bgra(rows, rows + DISP_W, y, y + p->row, p->u + offset, p->v + offset, DISP_W);
+    sys_copy(dst, rows, sizeof rows);
   }
 }
 
@@ -503,7 +484,7 @@ static int submit_frame(const map_picture *p, u32 token)
     close_cluster();
     return 0;
   }
-  diag_on_map_flip(p->read_at, p->decoded_at, start, converted, diag_now(), direct_bgra[buf_idx]);
+  diag_on_map_flip(p->read_at, p->decoded_at, start, converted, diag_now());
   buf_idx ^= 1;
   if (++frame_count == 30) set_try_marker(0);
   return 1;

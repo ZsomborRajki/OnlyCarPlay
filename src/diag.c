@@ -54,11 +54,6 @@ typedef struct {
 } diag_stat;
 
 typedef struct {
-  u32 count;
-  diag_bgra_probe last;
-} diag_buffer;
-
-typedef struct {
   int active;
   int ended;
   int has_data;
@@ -102,12 +97,10 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 map_flips;
-  u32 direct_flips;
   u32 map_superseded;
   u32 map_cancelled;
   u32 map_fail;
   u32 map_open_fail;
-  diag_buffer buffers[2];
   diag_hist hist[M_COUNT];
 } diag_session;
 
@@ -146,12 +139,10 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 map_flips;
-  u32 direct_flips;
   u32 map_superseded;
   u32 map_cancelled;
   u32 map_fail;
   u32 map_open_fail;
-  diag_buffer buffers[2];
   diag_stat stats[M_COUNT];
 } diag_summary;
 
@@ -484,18 +475,6 @@ void diag_set_map_mode(int mode)
   sys_lock_leave(&diag_lock);
 }
 
-void diag_on_bgra_probe(unsigned index, const diag_bgra_probe *probe)
-{
-  if (!diag_ready || index >= 2) return;
-  sys_lock_enter(&diag_lock);
-  if (cur.active) {
-    diag_buffer *buf = &cur.buffers[index];
-    buf->count = sat_add(buf->count, 1u);
-    buf->last = *probe;
-  }
-  sys_lock_leave(&diag_lock);
-}
-
 void diag_on_frame_arrive(u64 arrive_t, u32 ring_superseded)
 {
   if (!diag_ready) return;
@@ -627,7 +606,7 @@ void diag_on_map_decode(u64 start, u64 end)
   sys_lock_leave(&diag_lock);
 }
 
-void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
+void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
@@ -635,7 +614,6 @@ void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_en
     cur.has_data = 1;
     cur.map_mode = DIAG_MAP_ON;
     cur.map_flips = sat_add(cur.map_flips, 1u);
-    if (direct) cur.direct_flips = sat_add(cur.direct_flips, 1u);
     record_span_locked(M_MAP_CONVERT, conv_start_t, conv_end_t);
     record_span_locked(M_MAP_FLIP_WORK, conv_start_t, flip_done_t);
     record_span_locked(M_MAP_DECODE_TO_FLIP, dec_out_t, flip_done_t);
@@ -879,42 +857,6 @@ static void buf_stat_line(text_buf *b, const char *label, const diag_stat *st)
   buf_ch(b, '\n');
 }
 
-static void buf_probe(text_buf *b, unsigned index, const diag_buffer *buf)
-{
-  if (!buf->count) return;
-  const diag_bgra_probe *p = &buf->last;
-  buf_str(b, "\ncluster_buffer_");
-  buf_u32(b, index);
-  buf_str(b, ": probes=");
-  buf_u32(b, buf->count);
-  buf_str(b, " enabled=");
-  buf_u32(b, p->enabled);
-  buf_str(b, " writable=");
-  buf_u32(b, p->writable);
-  buf_str(b, " direct=");
-  buf_u32(b, p->direct);
-  buf_str(b, " alignment_ok=");
-  buf_u32(b, p->alignment_ok);
-  buf_str(b, " query_ok=");
-  buf_u32(b, p->query_ok);
-  buf_str(b, " mapping_ok=");
-  buf_u32(b, p->mapping_ok);
-  buf_str(b, " protection_ok=");
-  buf_u32(b, p->protection_ok);
-  buf_str(b, " mod16=");
-  buf_u32(b, p->mod16);
-  buf_str(b, " query_bytes=");
-  buf_u32(b, p->query_bytes);
-  buf_str(b, " available=");
-  buf_u32(b, p->available);
-  buf_str(b, " state=");
-  buf_u32(b, p->state);
-  buf_str(b, " type=");
-  buf_u32(b, p->type);
-  buf_str(b, " protect=");
-  buf_u32(b, p->protect);
-}
-
 static u32 format_summary(const diag_summary *s, char *out, u32 cap)
 {
   text_buf b = { out, 0, cap };
@@ -1026,11 +968,6 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->map_fail);
   buf_str(&b, " open_failures=");
   buf_u32(&b, s->map_open_fail);
-  buf_str(&b, "\ncluster_bgra: direct=");
-  buf_u32(&b, s->direct_flips);
-  buf_str(&b, " staged=");
-  buf_u32(&b, s->map_flips - s->direct_flips);
-  for (unsigned i = 0; i < 2; i++) buf_probe(&b, i, &s->buffers[i]);
   buf_str(&b, "\ncluster_timings_us:\n");
   for (int i = M_MAP_DECODE; i < M_COUNT; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
@@ -1163,12 +1100,10 @@ void diag_flush(void)
   s.fail_dec_open = cur.fail_dec_open;
   s.fail_gl_draw = cur.fail_gl_draw;
   s.map_flips = cur.map_flips;
-  s.direct_flips = cur.direct_flips;
   s.map_superseded = cur.map_superseded;
   s.map_cancelled = cur.map_cancelled;
   s.map_fail = cur.map_fail;
   s.map_open_fail = cur.map_open_fail;
-  memcpy(s.buffers, cur.buffers, sizeof s.buffers);
   for (int i = 0; i < M_COUNT; i++) {
     s.stats[i].count = cur.hist[i].count;
     s.stats[i].p50_us = hist_quantile(&cur.hist[i], 50);

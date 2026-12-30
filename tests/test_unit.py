@@ -115,7 +115,7 @@ STORIES = [
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
-    "clusterstaged", "clustermixed", "clusteruncached", "clusterquery", "clustershortmap", "clusterbadquery",
+    "clusterbounds", "clustershortmap", "clusterbadquery",
     "cluster", "cluster8", "clusterrepair", "factory_repair", "factory_repair_late", "factory_repair_dtd",
     "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
@@ -717,9 +717,7 @@ class Cluster:
     dtd_opens, dtd_open_failures = 0, 0
     fail_second_pixmap = False
     restore_failures = 0
-    patterned = STORY in ("clusterstaged", "clustermixed", "clusteruncached", "clusterquery")
-    allocations, row_copies = {}, Counter()
-    nocache = set()
+    allocations = {}
     pause_flip = False
     paused = False
     delays, flips = [], []
@@ -885,11 +883,6 @@ def on_call(_uc, at, _size, _):
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
         work["copied"] += count
-        if count == 640 * 8:
-            for phys, buf in Cluster.buffers.items():
-                if buf <= dst < buf + 640 * 480 * 4:
-                    Cluster.row_copies[phys] += 1
-                    break
         if Decoder.copy_delay and count in COPY_SIZES:
             b = next(b for b in Decoder.buffers[1] if u32(b + 8) <= src < u32(b + 8) + u32(b + 12))
             delay, Decoder.copy_delay, Decoder.copying = Decoder.copy_delay, 0, b
@@ -1059,14 +1052,7 @@ def on_call(_uc, at, _size, _):
                     if STORY == "clusterbadquery":
                         r = 0
                         break
-                    if STORY == "clusterquery":
-                        if len(Cluster.buffers) == 1:
-                            r -= 4
-                            kind = 0
-                        else:
-                            kind = 0x1000000
-                    if addr in Cluster.nocache:
-                        protect |= 0x200
+                    protect |= 0x200
                 w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, kind)
                 break
     elif n == "ReadFile":
@@ -1216,13 +1202,9 @@ def on_call(_uc, at, _size, _):
         r = 0
     elif n == "NGFX_CreatePixmapSurface":
         size = arg(0) * arg(1) * 4
-        if Cluster.patterned or STORY == "clustershortmap":
+        if STORY in ("clusterbounds", "clustershortmap"):
             base_a = alloc(size + 48)
             buf = (base_a + 31) & ~15
-            if STORY == "clusterstaged" and not Cluster.buffers:
-                buf += 4
-            if STORY == "clusteruncached" or (STORY in ("clusterstaged", "clustermixed") and Cluster.buffers):
-                Cluster.nocache.add(buf)
             Cluster.allocations[buf] = base_a
             uc.mem_write(buf - 8, b"\xA5" * 8)
             uc.mem_write(buf + size, b"\xA5" * 8)
@@ -7423,18 +7405,14 @@ def cluster8():
           (len(cluster_kind_reads), reads))
 
 
-def clusterstaged():
+def clusterbounds():
     connected()
     live()
     check("the map reaches both surfaces", until(lambda: len(Cluster.flips) >= 4, 2000))
-    for i, (phys, buf) in enumerate(Cluster.buffers.items()):
-        staged = STORY != "clustermixed" or i == 1
-        check("only suitable buffers take direct writes", bool(Cluster.row_copies[phys]) == staged)
-        check("map writes respect the display bounds", uc.mem_read(buf - 8, 8) == uc.mem_read(buf + 640 * 480 * 4, 8) == b"\xA5" * 8)
+    for buf in Cluster.buffers.values():
+        check("map writes respect the display bounds",
+              uc.mem_read(buf - 8, 8) == uc.mem_read(buf + 640 * 480 * 4, 8) == b"\xA5" * 8)
     Feed.check_image()
-
-
-clustermixed = clusteruncached = clusterquery = clusterstaged
 
 
 def clustershortmap():
@@ -7442,18 +7420,9 @@ def clustershortmap():
     live()
     check("a short or unverified mapping is released before rendering",
           until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500)
-          and not Cluster.writes and not Cluster.row_copies, (hex(Cluster.next_phys), Cluster.reserved))
+          and not Cluster.writes, (hex(Cluster.next_phys), Cluster.reserved))
     advance(300)
     check("mapping failure stops further map attempts", not Cluster.writes and not Cluster.reserved, Cluster.writes)
-    if diag_enabled:
-        place(3)
-        advance(600)
-        _, runs = parse_diag_runs()
-        probe = runs[-1]["cluster_buffer_0"]
-        check("failed queries and short mappings are distinguished from staged writes",
-              not probe["writable"] and not probe["direct"] and not probe["mapping_ok"]
-              and probe["query_ok"] == (STORY == "clustershortmap")
-              and probe["available"] == (640 * 480 * 4 - 1 if STORY == "clustershortmap" else 0), probe)
 
 
 clusterbadquery = clustershortmap
@@ -11385,8 +11354,6 @@ def parse_diag_runs():
 
 
 def check_diag_run_schema(run, label):
-    check(label + ": BGRA paths account for every map flip",
-          run["cluster_bgra"]["direct"] + run["cluster_bgra"]["staged"] == run["cluster_frames"]["flips"])
     check(label + ": all center timing boundaries are clearly labeled",
           list(run["center_timings_us"]) == EXPECTED_CENTER_LABELS, list(run["center_timings_us"]))
     check(label + ": all cluster timing boundaries are clearly labeled",
