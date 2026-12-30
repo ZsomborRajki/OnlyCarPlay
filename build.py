@@ -14,6 +14,8 @@ from ihu import manifest, toolchain
 HERE = Path(__file__).resolve().parent
 SDK = HERE / "ihu" / "openihu"
 SRC = HERE / "src"
+CORE = HERE / "third_party" / "carplay-core"
+FFMPEG = CORE / "third_party" / "ffmpeg"
 APP = HERE / "app"
 ICON_SRC = HERE / "assets" / "icon.png"
 OUT = HERE / "build" / "iplayview"
@@ -21,25 +23,17 @@ PKG = OUT / "pkg"
 CONF = manifest.read_conf(APP / "app.conf")
 
 DIAG = os.environ.get("IPLAYVIEW_DIAG") == "1"
-NO_MIRROR = DIAG and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1"
-PIPELINED = os.environ.get("IPLAYVIEW_NV12_PIPELINED") == "1"
-UNCACHED = os.environ.get("IPLAYVIEW_UNCACHED_BGRA") == "1"
-if UNCACHED and (not DIAG or NO_MIRROR or PIPELINED or os.environ.get("IPLAYVIEW_DIRECT_BGRA") != "1"):
-    raise ValueError("Uncached BGRA requires the standard performance build with direct BGRA enabled")
 GRAPHICS_DIAG = not DIAG and os.environ.get("IPLAYVIEW_GRAPHICS_DIAG") == "1"
 if DIAG:
-    CONF["VersionName"] += "-perf-nomirror" if NO_MIRROR else "-perf"
-    if PIPELINED and not NO_MIRROR:
-        CONF["VersionName"] += "-pipelined"
-    if UNCACHED:
-        CONF["VersionName"] += "-uncached"
+    CONF["VersionName"] += "-perf"
 elif GRAPHICS_DIAG:
     CONF["VersionName"] += "-graphics"
 
 SOURCES = (
     "sys.c",
     "h264.c",
-    "nv12.c",
+    "map_rows.c",
+    "navigation.c",
     "decoder.c",
     "gl_view.c",
     "cluster.c",
@@ -52,26 +46,45 @@ SOURCES = (
 )
 
 
+def map_decoder(tc):
+    soft = CORE / "h264"
+    if not (soft / "decoder.h").exists():
+        sys.exit("Run git submodule update --init first")
+    sources = sorted(p for glob in ("lib*/*.c", "lib*/arm/*.[cS]") for p in FFMPEG.glob(glob)
+                     if not p.name.endswith("_template.c") and p.name not in ("neon.S", "asm.S"))
+    sources += [soft / "decoder.c", soft / "back.S"]
+    flags = tc.cflags + ["-I", soft, "-I", soft / "libc", "-I", FFMPEG, "-I", CORE / "ihu" / "libc", "-w", "-std=c11",
+                         "-fno-math-errno", "-DHAVE_AV_CONFIG_H", "-mfpu=neon", "-ffile-prefix-map=%s=." % HERE]
+    objdir = OUT / "map"
+    objdir.mkdir(parents=True, exist_ok=True)
+
+    def compile_one(src):
+        obj = objdir / ("-".join(src.relative_to(CORE).parts) + ".o")
+        subprocess.run(tc.cc + flags + ["-c", "-o", obj, src], check=True)
+        return str(obj)
+
+    with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+        return list(pool.map(compile_one, sources))
+
+
 def build_binary():
     tc = toolchain.Ihu(str(SDK), str(OUT))
     tc.cflags += ["-ffunction-sections", "-fdata-sections"]
+    decoder = map_decoder(tc)
     tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
     tc.cxx_imports("qt", SRC / "qt.imports")
     flags = tc.cflags + [
+        "-I", CORE / "h264",
         "-Wall", "-Wextra", "-Wframe-larger-than=3900",
         "-ffile-prefix-map=%s=." % HERE,
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
     ]
-    for option in ("IPLAYVIEW_CROP_CHECK", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIAG"):
+    for option in ("IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIAG"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
     if GRAPHICS_DIAG:
         flags.append("-DIPLAYVIEW_GRAPHICS_DIAG=1")
-    if UNCACHED:
-        flags.append("-DIPLAYVIEW_UNCACHED_BGRA=1")
-    if NO_MIRROR:
-        flags.append("-DIPLAYVIEW_DIAG_NO_MIRROR=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
     objdir.mkdir(parents=True, exist_ok=True)
@@ -80,16 +93,14 @@ def build_binary():
         src = SRC / name
         obj = objdir / (src.stem + ".o")
         compiler = tc.cxx + ["-nostdinc++", "-Wno-unused-command-line-argument"] + tc.cxxflags if src.suffix == ".cpp" else tc.cc
-        extra = ["-mfpu=neon"] if name == "nv12.c" else []
-        if name == "nv12.c" and PIPELINED:
-            src = HERE / "tests" / "nv12_pipelined.c"
+        extra = ["-mfpu=neon"] if name == "map_rows.c" else []
         subprocess.run(compiler + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 
     sources = SOURCES + (("diag.c",) if DIAG else ())
     with ThreadPoolExecutor() as pool:
         objects = list(pool.map(compile_one, sources))
-    return tc.link(CONF["ViewProcess"], objects, ["coredll", "qt"])
+    return tc.link(CONF["ViewProcess"], objects + decoder, ["coredll", "qt"])
 
 
 def render_icon(side, share):
@@ -116,19 +127,17 @@ def package():
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
-    (OUT / "crop-check").write_text("1" if os.environ.get("IPLAYVIEW_CROP_CHECK") == "1" else "0")
-    (OUT / "uncached-bgra").write_text("1" if UNCACHED else "0")
-    (OUT / "direct-bgra").write_text("1" if os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" else "0")
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     (OUT / "graphics-diag").write_text("1" if GRAPHICS_DIAG else "0")
     (OUT / "diag").write_text("1" if DIAG else "0")
-    (OUT / "diag-no-mirror").write_text("1" if NO_MIRROR else "0")
-    (OUT / "nv12-pipelined").write_text("1" if PIPELINED else "0")
     licenses = PKG / "licenses"
     licenses.mkdir()
     shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")
     shutil.copy(SDK / "LICENSE", licenses / "openihu.txt")
     shutil.copy(HERE / "NOTICE.txt", licenses / "NOTICE.txt")
+    shutil.copy(CORE / "NOTICE.txt", licenses / "CarPlay-Core.txt")
+    shutil.copy(FFMPEG / "COPYING.LGPLv2.1", licenses / "ffmpeg-COPYING.LGPLv2.1")
+    shutil.copy(FFMPEG / "CREDITS", licenses / "ffmpeg-CREDITS")
     manifest.write_manifest(CONF, PKG / "ManifestFile.ini")
     size = sum(f.stat().st_size for f in PKG.rglob("*") if f.is_file())
     print(f"{CONF['ApplicationName']} package: {PKG} ({size:,} bytes)")

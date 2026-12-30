@@ -58,9 +58,9 @@ class AllocationProfile:
         elif name == "omx.free" and not result:
             del self.live[("input", "output")[arg(1)], arg(2)]
         elif name == "NGFX_CreatePixmapSurface" and result:
-            self.add("mirror", result, arg(0) * arg(1) * 4)
+            self.add("plane", result, arg(0) * arg(1) * 4)
         elif name == "NGFX_DeletePixmapSurface" and result:
-            del self.live["mirror", arg(0)]
+            del self.live["plane", arg(0)]
         elif name == "glTexImage2D":
             size = arg(3) * arg(4) * {0x1903: 1, 0x8227: 2, 0x1908: 4}[arg(6)]
             self.add("texture", drawn["bind"], size)

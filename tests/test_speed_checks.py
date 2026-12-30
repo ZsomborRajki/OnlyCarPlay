@@ -6,15 +6,15 @@ import test_speed as speed
 from frame_trace import FrameTrace
 
 
-def phase(frames=120, mirroring=True, kind=2):
+def phase(frames=120, map_active=True, kind=2):
     sent = [i * 1000 / 60 for i in range(frames)]
-    buffers = [10, 20] if mirroring else []
+    buffers = [10, 20] if map_active else []
     flips = [[i * 66 + 50, 0x1B6, a, 0x1B7, a] for i, a in enumerate(buffers * 15)]
     return dict(dict.fromkeys(speed.METRICS, 0), seconds=2 if frames else 4, start=0, first=100,
                 sent=sent, came=frames, decoded=frames, drawn=frames, gl=frames, size=[748, 856],
                 outputs=[[100 + i, t + 2] for i, t in enumerate(sent)],
                 renders=[[100 + i, t + 2.5] for i, t in enumerate(sent)],
-                kind=kind, mirroring=mirroring, buffers=buffers, flips=flips, cluster_writes=len(flips))
+                kind=kind, map_active=map_active, buffers=buffers, flips=flips, cluster_writes=len(flips))
 
 
 class SpeedChecks(unittest.TestCase):
@@ -42,9 +42,9 @@ class SpeedChecks(unittest.TestCase):
 
     def test_require_exact_windows(self):
         for count in (0, 108, 114, 119, 121):
-            for name, mirroring, kind in (("full view", True, 2), ("full view (8-inch cluster)", False, 1)):
+            for name, map_active, kind in (("full view", True, 2), ("full view (8-inch cluster)", False, 1)):
                 with self.subTest(count=count, name=name), self.assertRaises(ValueError):
-                    speed.validate(name, dict(phase(count, mirroring, kind), seconds=2))
+                    speed.validate(name, dict(phase(count, map_active, kind), seconds=2))
         for name in ("waiting", "hidden"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 speed.validate(name, phase(120, False, kind=2))
@@ -60,13 +60,13 @@ class SpeedChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             speed.validate("full view", g)
 
-    def test_sustained_mirror(self):
+    def test_sustained_map(self):
         g = phase()
         for flips in ([], g["flips"][:29], [[t, r1, 10, r2, 10] for t, r1, _, r2, _ in g["flips"]],
                       [[i, *f[1:]] for i, f in enumerate(g["flips"])]):
             with self.subTest(count=len(flips)), self.assertRaises(ValueError):
                 speed.validate("full view", dict(g, flips=flips, cluster_writes=len(flips)))
-        for key, value in (("kind", 1), ("mirroring", False), ("buffers", [5, 6])):
+        for key, value in (("kind", 1), ("map_active", False), ("buffers", [5, 6])):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 speed.validate("full view", dict(g, **{key: value}))
         for name, frames, kind in (("waiting", 0, 2), ("hidden", 0, 2), ("full view (8-inch cluster)", 120, 1)):
@@ -78,7 +78,7 @@ class SpeedChecks(unittest.TestCase):
             speed.validate("full view (8-inch cluster)", phase(120, False, kind=2))
 
     def test_accept_requires_complete_valid_story(self):
-        rows = [f"count {name} {json.dumps(phase(frames, mirroring, kind))}" for name, frames, kind, mirroring in
+        rows = [f"count {name} {json.dumps(phase(frames, map_active, kind))}" for name, frames, kind, map_active in
                 (("waiting", 0, 2, False), ("full view", 120, 2, True),
                  ("hidden", 0, 2, False), ("full view (8-inch cluster)", 120, 1, False))]
         self.assertEqual(list(speed.measurements("\n".join(rows))), list(speed.PHASES))

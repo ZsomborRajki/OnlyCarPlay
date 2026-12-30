@@ -95,8 +95,6 @@ extern volatile int decoder_failed;
 extern volatile unsigned decoder_frames;
 extern void (*volatile decoder_on_frame)(void);
 
-typedef struct { int decoder; u32 cover; } mirror_generation;
-
 enum {
   DECODER_MAX_DIRECT = 32
 };
@@ -120,22 +118,16 @@ void decoder_fallback_if_stalled(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
 #if IPLAYVIEW_DIAG
 void decoder_push_at(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len, u64 arrive_t);
-const u8 *decoder_take_mirror_timed(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake, u64 *arrive_t, u64 *dec_out_t);
 #else
 void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake);
 #endif
 int decoder_room(void);
+int decoder_backlog(void);
 void decoder_set_cover_ts(u32 ts);
 int decoder_latest_frame(u32 *seq, u32 *ts);
 void decoder_stop(void);
 int decoder_stopped(void);
 int decoder_take_gl(int *w, int *h, decoder_image *image);
-mirror_generation decoder_release_mirror(void);
-int decoder_mirror_current(mirror_generation generation);
-int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes);
-int decoder_end_mirror_flip(void);
-
 int gl_view_init(void);
 int gl_view_context_ready(void);
 #if IPLAYVIEW_GRAPHICS_DIAG
@@ -151,10 +143,11 @@ int gl_view_release_direct(void);
 void gl_view_shutdown(void);
 extern volatile int gl_view_state;
 
-void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *uv, int count);
+void map_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *u, const u8 *v, int count);
 
 void cluster_init(void);
 void cluster_wake(void);
+void cluster_disconnect(void);
 void cluster_emergency_restore(void);
 int cluster_released(void);
 int cluster_shutdown(u32 start);

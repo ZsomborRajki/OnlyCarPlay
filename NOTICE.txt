@@ -12,4 +12,11 @@ Credits and prior work:
 - Prior IHU 3.2 CarPlay, OMX decoder, 60 fps pipeline, and driver display research by aaayd, nis057489, and Zephyre195 (GPL-2.0).
 - Wireless adapter display ownership approach by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/5).
 
+The independent map uses the software decoder and map test fixtures from CarPlay Core by nis057489
+(https://github.com/nis057489/Sensus-CarPlay-Core, GPL-2.0), based on Lysview 2.0
+by Zephyre195. See CarPlay-Core.txt. The unmodified FFmpeg 7.1.6 decoder is by the
+FFmpeg developers (LGPL-2.1-or-later). See ffmpeg-COPYING.LGPLv2.1 and ffmpeg-CREDITS.
+Source and build files are in the matching iPlayView revision, including its
+third_party/carplay-core submodule.
+
 No vehicle firmware, CarPlay implementation, or Qt libraries are included.

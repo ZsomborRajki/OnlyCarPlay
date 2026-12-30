@@ -6,7 +6,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "speed.json")
-TIGHT = {"gl", "redraws", "uploaded", "written"}
+TIGHT = {"gl", "redraws", "uploaded", "copied"}
 PHASES = {
     "waiting": (4, 0, 2, False),
     "full view": (2, 120, 2, True),
@@ -15,7 +15,7 @@ PHASES = {
 }
 METRICS = {
     "code": "bytes of code run",
-    "written": "bytes written to memory",
+    "copied": "bytes copied by memcpy",
     "uploaded": "bytes uploaded to OpenGL",
     "gl": "OpenGL calls",
     "redraws": "redraws requested",
@@ -27,7 +27,7 @@ METRICS = {
 
 
 def validate(name, g):
-    seconds, frames, kind, mirroring = PHASES[name]
+    seconds, frames, kind, map_active = PHASES[name]
     if g["seconds"] != seconds or any(g[k] != frames for k in ("came", "decoded", "drawn")):
         raise ValueError(f"{name}: expected {frames} frames in {seconds}s, got "
                          "%(came)d sent, %(decoded)d decoded, %(drawn)d drawn in %(seconds)gs" % g)
@@ -48,23 +48,23 @@ def validate(name, g):
         if i and abs(sent - g["sent"][i - 1] - 1000 / 60) > 0.01:
             raise ValueError(f"{name}: frame {seq} outside 60 fps cadence")
 
-    if g["mirroring"] != mirroring or g["kind"] != kind or g["cluster_writes"] != len(g["flips"]):
+    if g["map_active"] != map_active or g["kind"] != kind or g["cluster_writes"] != len(g["flips"]):
         raise ValueError(f"{name}: unexpected cluster state or write count")
-    if not mirroring:
+    if not map_active:
         if g["flips"] or g["buffers"]:
-            raise ValueError(f"{name}: unexpected mirror activity")
+            raise ValueError(f"{name}: unexpected map activity")
         return
     if len(set(g["buffers"])) != 2 or len(g["flips"]) < 30:
-        raise ValueError(f"{name}: expected two mirror buffers and at least 30 flips")
+        raise ValueError(f"{name}: expected two map buffers and at least 30 flips")
     previous, last = None, start
     for when, r1, a, r2, b in g["flips"]:
         if (r1, r2) != (0x1B6, 0x1B7) or a != b or a not in g["buffers"] or a == previous:
-            raise ValueError(f"{name}: mirror buffers did not alternate on both registers")
+            raise ValueError(f"{name}: map buffers did not alternate on both registers")
         if not last <= when <= min(end, last + 100):
-            raise ValueError(f"{name}: irregular mirror cadence at {when}")
+            raise ValueError(f"{name}: irregular map cadence at {when}")
         previous, last = a, when
     if end - last > 100:
-        raise ValueError(f"{name}: mirror stopped before playback ended")
+        raise ValueError(f"{name}: map stopped before playback ended")
 
 
 def measurements(stdout):
