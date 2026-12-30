@@ -487,26 +487,18 @@ void cluster_wake(void)
   if (worker_event) SetEvent(worker_event);
 }
 
-static int load_stage(u32 now, int another)
+static int centre_waits(u32 now)
 {
   static u32 showing, since;
-  static int stage;
-  if (another) stage = 0;
   if (!carplay_is_showing()) showing = 0;
   else if (!showing) showing = now | 1;
   if (!showing || (int)(now - showing) < 3000 || decoder_backlog() <= 10) since = 0;
   else if (!since) since = now | 1;
-  else if (stage < 2 && (int)(now - since) >= (stage ? 300 : 100)) {
-    stage++;
-    since = now | 1;
-    diag_set_map_mode(DIAG_MAP_OFF_LOAD);
-  }
-  return stage;
+  return since && (int)(now - since) >= 100;
 }
 
 static int start_surface(u32 token, u32 now)
 {
-  static int attempts;
   static u32 tried;
   if (now - tried < (dev_state == DEV_RETRY_WAIT ? 10000u : 1000u)) return 0;
   tried = now;
@@ -514,7 +506,6 @@ static int start_surface(u32 token, u32 now)
   __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
   int result = current(token) ? open_cluster() : OPEN_HIDDEN;
   if (result == OPEN_OK) {
-    attempts = 0;
     dev_state = DEV_ACTIVE;
     return 1;
   }
@@ -523,14 +514,14 @@ static int start_surface(u32 token, u32 now)
   if (result == OPEN_HIDDEN) {
     if (current(token)) diag_set_map_mode(DIAG_MAP_OFF_HIDDEN);
   }
-  else dev_state = result == OPEN_UNSUPPORTED || ++attempts > MAX_OPEN_RETRIES ? DEV_PERMANENT_FAIL : DEV_RETRY_WAIT;
+  else dev_state = result == OPEN_UNSUPPORTED ? DEV_PERMANENT_FAIL : DEV_RETRY_WAIT;
   return 0;
 }
 
 static void play(void)
 {
   u32 token = 0, came = 0;
-  int open = 0, pending = 0;
+  int open = 0, pending = 0, late = 0;
   map_picture frame = {0};
   while (!stopping) {
     if (dev_state == DEV_PERMANENT_FAIL) {
@@ -540,8 +531,12 @@ static void play(void)
       continue;
     }
     u32 now = GetTickCount(), stream = __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE);
-    int stage = load_stage(now, stream != token);
-    if (stream != token || !stream || stage == 2) {
+    if (stream != token) late = 0;
+    else if (centre_waits(now) && !late) {
+      late = 1;
+      diag_set_map_mode(DIAG_MAP_OFF_LOAD);
+    }
+    if (stream != token || !stream || late) {
       close_cluster();
       map_close();
       open = pending = 0;
@@ -554,6 +549,11 @@ static void play(void)
       continue;
     }
     int got = map_next(&frame);
+    if (got == MAP_LATE) {
+      late = 1;
+      diag_set_map_mode(DIAG_MAP_OFF_LOAD);
+      continue;
+    }
     now = GetTickCount();
     if (got == MAP_PICTURE) {
       if (pending && dev_state == DEV_ACTIVE) diag_superseded_map(1);
@@ -561,7 +561,7 @@ static void play(void)
       pending = 1;
     } else if (got != MAP_EMPTY) pending = 0;
     if (got == MAP_LOST) diag_set_map_mode(DIAG_MAP_UNKNOWN);
-    if (got == MAP_LOST || stage || now - came >= MAP_SILENT_MS) {
+    if (got == MAP_LOST || now - came >= MAP_SILENT_MS) {
       close_cluster();
       pending = 0;
     } else if (pending && now - last_flip >= MIN_FLIP_MS && (dev_state == DEV_ACTIVE || start_surface(token, now)))

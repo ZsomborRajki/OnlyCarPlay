@@ -13,6 +13,8 @@ enum {
   MOST_ASKS = 3,
   MOST_ASKS_ALL = 10,
   ASK_EVERY_MS = 2000,
+  BEHIND_SHOW_MS = 500,
+  LATE_MS = 3000,
   CONFIG_BYTES = INSIDE_SETTINGS + 64
 };
 
@@ -39,7 +41,7 @@ static counters was;
 static int off, armed, told, phone_was;
 static u32 stale, stale_put;
 static u32 told_at, told_came, held;
-static int failures, crashes;
+static int failures, drops, crashes;
 static u32 trying;
 static int asks, asks_all, asked_enough, no_asking, centre_was, centre_steady;
 static u32 asked_at, began_at, keys_then;
@@ -106,6 +108,8 @@ static int tell(u32 on)
 static void give_up(int why, int for_good)
 {
   off = for_good ? 1 : -1;
+  if (trying) mark(TRY, 0);
+  trying = 0;
   if (there) tell(0);
   publish(0);
   diag_set_map_mode(why);
@@ -116,8 +120,6 @@ static void failed(int points)
   failures += points;
   if (failures < MOST_FAILURES) return;
   mark(OFF, APP_VERSION);
-  mark(TRY, 0);
-  trying = 0;
   give_up(DIAG_MAP_OFF_PHONE, 1);
 }
 
@@ -188,11 +190,13 @@ static void ask_for_key(u32 now)
 
 void map_poll(u32 now)
 {
-  static u32 looked;
+  static u32 looked, silenced;
   counters is;
   int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 1;
   if (!phone) publish(0);
-  if (off || !display || carplay_link <= 0) return;
+  if (!there && (off || display <= 0) && into_at && into_has_map && silenced != into_at &&
+      dipo_write(into_at + OFFSET(on), NONE, 4)) silenced = into_at;
+  if (off || !display || (carplay_link <= 0 && !there)) return;
   u32 pause = (told_at && !phone) || dipo_st.session == 2 ? 100 : map_stream ? 250 : phone ? 1000 : 500;
   if (phone == phone_was && now - looked < pause) return;
   looked = now;
@@ -231,11 +235,12 @@ void map_poll(u32 now)
   }
   if (phone) {
     if (!held) held = now | 1;
-    else if ((int)(now - held) > HELD_MS && trying) failures = crashes = told_at = 0;
+    else if ((int)(now - held) > HELD_MS && trying) failures = drops = crashes = told_at = 0;
   } else {
     if (told_at && (held || (int)(now - told_at) > HELD_MS)) {
       told_at = 0;
-      failed(is.came == told_came ? 2 : 1);
+      if (is.came == told_came) failed(2);
+      else if (++drops >= MOST_FAILURES) give_up(DIAG_MAP_OFF_PHONE, 0);
     }
     held = 0;
   }
@@ -253,10 +258,12 @@ void map_poll(u32 now)
 
 void map_gone(void)
 {
+  int unseen = told && !held;
   publish(0);
   there = told = armed = phone_was = 0;
   if (off < 0) off = 0;
   if (told_at) failed(2);
+  else if (unseen && (failures += 2) >= MOST_FAILURES) give_up(DIAG_MAP_OFF_PHONE, 0);
   told_at = held = stale = 0;
 }
 
@@ -265,13 +272,14 @@ void map_end(void)
   if (there) dipo_write(AT(on), NONE, sizeof NONE);
   if (trying) mark(TRY, 0);
   trying = 0;
-  told_at = 0;
+  told = told_at = 0;
   map_gone();
 }
 
 static u8 *packet;
 static u8 config[CONFIG_BYTES];
 static u32 config_bytes, source, ring, at, put;
+static u32 due, due_since, due_took, shown_at;
 static int decoding, need_key;
 
 static int from_ring(u32 from, u8 *to, u32 n)
@@ -327,8 +335,10 @@ int map_open(void)
   config_bytes = 0;
   key_missing = 0;
   need_key = 1;
-  put = range[0];
+  put = due = range[0];
   at = range[1];
+  due_since = shown_at = GetTickCount();
+  due_took = ~0u;
   if (put - at <= INSIDE_RING) return 1;
   at = put;
   if (!dipo_read(source + OFFSET(settings_bytes), &kept, 4) || kept > INSIDE_SETTINGS ||
@@ -341,8 +351,25 @@ int map_open(void)
 void map_close(void)
 {
   stop();
+  key_missing = 0;
   if (packet) ihu_free(packet);
   packet = 0;
+}
+
+static int decoded(u32 now)
+{
+  if (at != put) {
+    if ((int)(at - due) >= 0) {
+      u32 took = now - due_since;
+      if (took > LATE_MS && took >= due_took) return MAP_LATE;
+      due = put;
+      due_since = now;
+      due_took = took;
+    }
+    if (due_took == ~0u || now - shown_at < BEHIND_SHOW_MS) return MAP_BEHIND;
+  }
+  shown_at = now;
+  return MAP_PICTURE;
 }
 
 static int decode(u8 *data, u32 n, map_picture *frame)
@@ -367,15 +394,19 @@ static int decode(u8 *data, u32 n, map_picture *frame)
   frame->decoded_at = diag_now();
   need_key = key_missing = 0;
   diag_on_map_decode(start, frame->decoded_at);
-  return at == put ? MAP_PICTURE : MAP_BEHIND;
+  return decoded(GetTickCount());
 }
 
 int map_next(map_picture *frame)
 {
   u8 *data = packet + CONFIG_BYTES;
   u32 head[2], bytes;
-  if (at == put && !dipo_read(source + OFFSET(put), &put, 4)) return MAP_EMPTY;
-  if (at == put) return MAP_EMPTY;
+  if (at == put) {
+    if (!dipo_read(source + OFFSET(put), &put, 4) || at == put) return MAP_EMPTY;
+    due = put;
+    due_since = GetTickCount();
+    due_took = ~0u;
+  }
   int whole = from_ring(at, (u8 *)head, 8) && head[0] <= INSIDE_ROOM &&
               (bytes = (head[0] + 3) & ~3u) + 8 <= put - at && from_ring(at + 8, data, bytes);
   if (!dipo_read(source + OFFSET(put), &put, 4)) return MAP_EMPTY;

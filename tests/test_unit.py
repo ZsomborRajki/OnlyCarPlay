@@ -113,7 +113,7 @@ STORIES = [
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
-    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_crash",
+    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
     "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
@@ -227,6 +227,9 @@ else:
 if not diag_enabled:
     excluded.update(DIAG_STORIES)
 
+MAP_BESIDE = [s for s in STORIES if s.startswith(("usb_gap", "camera_dismiss"))]
+STORIES.extend(s + "_mapped" for s in MAP_BESIDE)
+
 INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
@@ -240,7 +243,8 @@ if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTER
 from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB, UC_PROT_ALL, UC_PROT_NONE
 from unicorn.arm_const import *
 
-STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
+STORY, VERBOSE = sys.argv[1].removesuffix("_mapped"), "-v" in sys.argv
+MAPPED = sys.argv[1] != STORY
 if STORY in excluded:
     if STORY in GRAPHICS_STORIES:
         sys.exit(f"Rebuild with IPLAYVIEW_GRAPHICS_DIAG=1 to run {STORY}")
@@ -248,7 +252,7 @@ if STORY in excluded:
         sys.exit(f"Rebuild with IPLAYVIEW_DIAG=1 to run {STORY}")
     sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
 PKG = str(OUT / "pkg")
-UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / STORY)
+UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
 EXE = "iPlayView.exe"
 STUBS, HEAP, HEAP_SIZE, STACKS, STACK, BACK, SHARED = 0x70000000, 0x20000000, 0x08000000, 0x60000000, 0x100000, 0x700FFF00, 0x58000000
@@ -793,6 +797,9 @@ def on_call(_uc, at, _size, _):
             return pause("let the ring guard handle the resolution change", now + 1)
         return
     elif n == "GetTickCount":
+        if Map.slowed is not None and Map.slowed is current:
+            Map.slowed = None
+            return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
         r = int(now) & 0xFFFFFFFF
     elif n == "QueryPerformanceFrequency":
         uc.mem_write(arg(0), struct.pack("<Q", qpc_freq))
@@ -1205,6 +1212,9 @@ def on_call(_uc, at, _size, _):
         assert files[arg(0)] == "DiPO.exe"
         if Car.lives and Library.there and arg(1) + arg(3) <= Library.END:
             uc.mem_write(arg(2), bytes(uc.mem_read(arg(1), arg(3))))
+            if arg(3) > 64 and arg(1) >= Library.ROOM + 0x10000:
+                Map.reads += 1
+                Map.slowed = current if Map.slow else None
             w32(arg(4), arg(3))
             r = 1
     elif n == "WriteProcessMemory" and Library.LIB <= arg(1):
@@ -2629,6 +2639,7 @@ Library.CALLS.update({
 class Map:
     data = OUT.parents[1] / "third_party/carplay-core/tests/data"
     on = False
+    reads, slow, slowed = 0, 0, None
     drawn = []
     block = Library.ROOM
 
@@ -2892,7 +2903,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
         Car.begin()
         if Library.there:
             Library.server()
-    if STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
+    if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
         "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster",
         "diag_matched_runs", "diag_cluster8", "frame_delay", "frame_delay8",
     ):
@@ -2950,6 +2961,7 @@ def relaunch(killed=False):
 
 
 press = lambda what, value: emit("command(int,int)", what, value)
+centre_only = lambda: MAPPED or not Cluster.active()
 now_is = lambda *ks: tuple(props.get(n) for n in ks)
 place_of = lambda x, y, w, h: (x, 1024 - y - h, w, h)
 picture_size = lambda: struct.unpack_from("<6I", Car.mem, Car.CLIENT + 0x160)
@@ -3656,7 +3668,7 @@ def usb_gap():
         Car.stop()
     check("the same source is protected before its next stream",
           until(lambda: props["reconnecting"] and not props["pictureHeight"] and
-                Car.get(owner) == 3 and not Cluster.active(), 600) and
+                Car.get(owner) == 3 and centre_only(), 600) and
           now_is("requested", "stopping", "layoutState") == (1, 0, 4) and Car.says == [3],
           (props, Car.get(owner), Car.says))
     writes = len(Car.written)
@@ -3736,7 +3748,7 @@ def usb_gap():
         advance(1200)
         check("Home releases the real stream and restores stock sizing",
               not props["requested"] and not requests and not Car.stream and not Car.get(owner) and
-              Car.says[-1] == 6 and picture_size() == Car.UNIT and not Cluster.active(), props)
+              Car.says[-1] == 6 and picture_size() == Car.UNIT and centre_only(), props)
 
 
 usb_gap_spontaneous = usb_gap_stock = usb_gap_fast = usb_gap_repeat = usb_gap
@@ -4346,7 +4358,7 @@ def camera_dismiss_usb():
     Car.menu(0)
     advance(2400)
     before, played = drawn["n"], Car.played
-    check("the camera owns the display until dismissed", props["covered"] and not Cluster.active()
+    check("the camera owns the display until dismissed", props["covered"] and centre_only()
           and Car.get(owner) == 2 and not requests and not Car.wrote(writes), props)
     Car.grant_delay = {"usb": 100, "slow": 900, "fast": 15, "mid": 50}.get(kind, 300)
     cleared = now + (35 if kind in ("fast", "mid") else 50)
@@ -4357,7 +4369,7 @@ def camera_dismiss_usb():
         place(7)
     elif requests:
         check("no picture or touch while waiting for the grant", not props["pictureHeight"]
-              and drawn["n"] == before and not Car.fingers and not Cluster.active(), props)
+              and drawn["n"] == before and not Car.fingers and centre_only(), props)
         place(4)
     advance(1800)
     if stock:
@@ -4374,7 +4386,7 @@ def camera_dismiss_usb():
     check("a subsequent Home stops the protected stream without reopening iPlayView",
           len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
           Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and picture_size() == Car.UNIT and
-          told() == Car.UNIT[:4] and not Cluster.active(), (props, Car.says))
+          told() == Car.UNIT[:4] and centre_only(), (props, Car.says))
     if diag_enabled:
         log = Path(real(HOME + r"data\handoff.txt")).read_text()
         check("the trace shows the camera, its end and the request in order",
@@ -7643,33 +7655,24 @@ map_restart_killed = map_restart_stale = map_restart
 
 
 def map_tries():
-    drops = STORY == "map_drops"
     start()
     place(4)
     advance(600)
     for attempt in range(1, 9):
-        if drops:
-            Car.connect()
-        else:
-            Library.offers = False
-            Library.connect()
+        Library.offers = False
+        Library.connect()
         if not Map.offered():
             break
         advance(3000)
         check("the iPhone is told, and the mark says so until it was once too often",
-              Map.mark("try") == (None if not drops and attempt == 4 else "1"), Map.mark("try"))
-        if drops:
-            check("its map comes", Cluster.active())
-            Car.unplug()
-        else:
-            Library.unplug()
+              Map.mark("try") == (None if attempt == 4 else "1"), Map.mark("try"))
+        Library.unplug()
         advance(6000)
     check("an iPhone that never stays with a second screen is not told of it any more",
-          attempt == (7 if drops else 5) and Map.mark("off") and Map.mark("try") is None, (attempt, Map.mark("off")))
-    if not drops:
-        Library.unplug()
-        advance(1500)
-        Car.connect()
+          attempt == 5 and Map.mark("off") and Map.mark("try") is None, (attempt, Map.mark("off")))
+    Library.unplug()
+    advance(1500)
+    Car.connect()
     live()
     advance(3000)
     check("and CarPlay works", not Map.offered() and Cluster.restored() and tap(), props)
@@ -7693,7 +7696,147 @@ def map_tries():
     check("another version of the app tries again", Map.offered())
 
 
-map_drops = map_tries
+def map_drops():
+    start()
+    place(4)
+    advance(600)
+    for attempt in range(1, 9):
+        Car.connect()
+        if not Map.offered():
+            break
+        advance(3000)
+        check("the iPhone is told, and its map comes", Map.mark("try") == "1" and Cluster.active(), Map.mark("try"))
+        Car.unplug()
+        advance(6000)
+    check("after six short connections the map rests, and nothing is left behind",
+          attempt == 7 and Map.mark("off") is Map.mark("try") is None, (attempt, Map.mark("off"), Map.mark("try")))
+    live()
+    advance(3000)
+    check("CarPlay works", Cluster.restored() and tap(), props)
+    relaunch()
+    place(4)
+    live()
+    advance(1000)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next start offers it again", Map.offered() and map_shown(6000))
+
+
+def map_slow():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    Map.slow = 70
+    advance(1000)
+    seen = [Map.flips(3000) for _ in range(10)]
+    check("a decoder that is a little too slow still shows new pictures", min(seen) >= 4 and Cluster.active(), seen)
+    Map.slow = 0
+    advance(4000)
+    check("and they are all shown once it is fast enough", Map.flips(2000) >= 25 and not Map.asks(), Map.asks())
+    Map.check_image()
+
+
+def map_late():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    Map.slow = 140
+    check("a map that falls ever further behind gives the display back", until(Cluster.restored, 30000))
+    Map.slow, before = 0, Map.reads
+    advance(5000)
+    check("it is neither drawn, decoded nor asked for on this connection", Cluster.restored() and Map.reads == before and
+          not Map.asks() and props["live"] == 2, (Map.reads - before, Map.asks(), props))
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next connection has it again", Map.offered() and map_shown(6000))
+
+
+def map_leftover():
+    connected()
+    live()
+    check("map starts", map_shown())
+    version = re.search(r"VersionName *= *(\S+)", (OUT.parents[1] / "app" / "app.conf").read_text())[1]
+    put(HOME + "data\\map.off", (version + "-perf" * diag_enabled + "-graphics" * graphics_enabled).encode())
+    place(3)
+    advance(1500)
+    relaunch(killed=True)
+    place(4)
+    advance(1500)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("an app without the map takes back what the one before it left in DiPO.exe", not Map.offered() and
+          not u32(Map.word("on")))
+    live()
+    advance(3000)
+    check("and CarPlay works", tap() and not Cluster.active(), props)
+
+
+def map_early_crash():
+    start()
+    for attempt in range(1, 6):
+        emit("fullScreenAsked()")
+        place(4)
+        advance(5000)
+        place(3)
+        advance(1500)
+        Car.connect()
+        if not Map.offered():
+            break
+        advance(300 if STORY == "map_early_crash_seen" else 100)
+        Car.lives = False
+        running.remove("DiPO.exe")
+        threads[:] = [t for t in threads if not t.foreign]
+        advance(4000)
+        uc.mem_write(Library.ROOM, bytes(Library.END - Library.ROOM))
+        Library.room_at = Library.ROOM
+        Car.lives = True
+        running.insert(2, "DiPO.exe")
+        Car.stop()
+        Car.begin()
+        Library.server()
+    check("DiPO.exe that ends each time an iPhone is told is not made to tell it again", attempt == 4, (attempt, props))
+    check("for good only if the app saw the iPhone", (Map.mark("off") is not None) == (STORY == "map_early_crash_seen"),
+          Map.mark("off"))
+
+
+map_early_crash_seen = map_early_crash
+
+
+def map_swapped():
+    Car.grant_delay = 4500
+    connected()
+    check("Home interrupts an acknowledged start", until(lambda: Car.asked_phone, 2000) and not Car.stream and map_shown())
+    advance(100)
+    place(3)
+    advance(2000)
+    check("the app has given up until Restart, and with it the map", now_is("live", "canRestart", "car") == (-6, 1, -1) and
+          Cluster.restored(), props)
+    Car.unplug()
+    advance(3000)
+    Library.offers = False
+    Library.answers = "nothing"
+    Car.connect()
+    advance(3000)
+    flips = len(Cluster.flips)
+    press(6, 1)
+    advance(6000)
+    check("the map of the iPhone before is neither shown nor asked for", len(Cluster.flips) == flips and not Map.asks(),
+          (len(Cluster.flips) - flips, Map.asks()))
+
+
+def map_display_late():
+    connected()
+    live()
+    Cluster.regs[0x1B6] = 0x81400000
+    advance(45000)
+    check("the driver display is not ready: CarPlay goes on", props["live"] == 2 and not Cluster.active(), props)
+    Cluster.regs[0x1B6] = Cluster.CARS[0]
+    check("once it is, the map comes", map_shown(15000), (Cluster.surface_opens, props))
 
 
 def map_crash():
@@ -7958,20 +8101,21 @@ def clusterunknown():
 
 
 def clusterdtdretry():
-    bounded = STORY == "clusterdtdlimit"
-    Cluster.dtd_open_failures = 10 if bounded else 1
+    lasting = STORY == "clusterdtdlimit"
+    Cluster.dtd_open_failures = 6 if lasting else 1
     connected()
     live()
     advance(1000)
     check("a driver that does not open leaves CarPlay alone and is not tried in a row",
           Cluster.dtd_opens == 1 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2,
           (Cluster.dtd_opens, props))
-    if not bounded:
+    if not lasting:
         check("ten seconds later it opens", not map_shown(6000) and map_shown(5000) and Cluster.dtd_opens == 2, Cluster.dtd_opens)
         return
-    advance(60000)
-    check("persistent failures stop after the bounded retry budget",
-          Cluster.dtd_opens == 4 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2, Cluster.dtd_opens)
+    advance(45000)
+    check("it is tried every ten seconds, and CarPlay goes on",
+          Cluster.dtd_opens == 5 and not Cluster.writes and not Cluster.reserved and props.get("live") == 2, Cluster.dtd_opens)
+    check("until it opens", map_shown(25000) and Cluster.dtd_opens == 7, Cluster.dtd_opens)
 
 
 clusterdtdlimit = clusterdtdretry
