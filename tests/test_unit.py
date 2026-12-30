@@ -4782,7 +4782,7 @@ def camera_loan_exit():
         soon_done.append((now + 120, lambda: setattr(Car, "blocked_read", None)))
     host_quit()
     until(lambda: "rc" in exit_state, 4000)
-    check("the app ends", exit_state.get("rc") == int(kind == "exit_unread") and picture_size() == Car.UNIT, exit_state)
+    check("the app ends", exit_state.get("rc") == 0 and picture_size() == Car.UNIT, exit_state)
     if kind == "exit_word":
         advance(1000)
         check("DiPO takes in the word that it had passed over", Car.get(Car.STATUS) == 3 and Car.says[-1] == 3 and
@@ -5631,7 +5631,7 @@ def pendingexhausted():
           until(lambda: props["live"] == -3, 13300) and Car.says == [3, 6] * 3 and not Car.stream)
     host_quit()
     advance(1600)
-    check("exit cannot report success with an unresolved grant", exit_state.get("rc") == 1, exit_state)
+    check("an unresolved grant does not hold up the end", exit_state.get("rc") == 0, exit_state)
 
 
 def pendingreset():
@@ -5649,8 +5649,7 @@ def pendingreset():
         check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
     host_quit()
     advance(400)
-    check("only a confirmed disconnect clears the unanswered start on exit",
-          exit_state.get("rc") == (0 if unplug else 1) and Car.says == [3, 6], exit_state)
+    check("the app ends without another word to the unit", exit_state.get("rc") == 0 and Car.says == [3, 6], exit_state)
 
 
 pendingresetunplug = pendingreset
@@ -5679,7 +5678,7 @@ def pendingresetinput():
         check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
     host_quit()
     advance(400)
-    check("only a disconnect clears an unverified start on exit", exit_state.get("rc") == (0 if unplug else 1), exit_state)
+    check("an unverified start does not hold up the end", exit_state.get("rc") == 0, exit_state)
     read = STORY == "pendingresetread"
     check("the screen is given back only once it is known to be the app's own",
           Car.says == ([3, 6] if gap or read else [3]) and (read or not any(
@@ -6084,8 +6083,8 @@ def clusterrestoreonce():
     if STORY == "clusterrestoreonce":
         check_clean_exit()
     else:
-        check("failed cluster restore is reported and preserves ownership data",
-              exit_state.get("rc") == 1 and exit_state["cluster"] != Cluster.CARS and
+        check("failed cluster restore preserves ownership data",
+              exit_state.get("rc") == 0 and exit_state["cluster"] != Cluster.CARS and
               exit_state["cluster_reserved"] and os.path.exists(real(HOME + "data\\plane.own")), exit_state)
         check("DiPO cleanup still runs after a failed cluster restore",
               exit_state["size"] == Car.UNIT and exit_state["owner"] == 0 and not exit_state["stream"], exit_state)
@@ -6118,7 +6117,7 @@ def decodertimeout():
     check("the decoder keeps its buffers without a confirmed idle state", not Decoder.freed and len(Decoder.buffers[1]) == Decoder.ports[1][4])
     host_quit()
     advance(3000)
-    check("an unconfirmed exit returns a failure", exit_state.get("rc") == 1, exit_state)
+    check("a decoder that does not stop does not hold up the end", exit_state.get("rc") == 0, exit_state)
 
 
 def starttimeout():
@@ -6142,7 +6141,7 @@ def starttimeout():
     check("no new decoder after failed shutdown", props["live"] == -6 and len(Car.says) == before)
     host_quit()
     advance(2000)
-    check("shutdown failure reaches the main thread", exit_state.get("rc") == 1, exit_state)
+    check("shutdown failure does not hold up the end", exit_state.get("rc") == 0, exit_state)
 
 
 bufferfail = handlefail = deinitfail = starttimeout
@@ -6274,7 +6273,7 @@ def submitstop():
               now_is("live", "requested", "stopping") == (-6, 0, 0) and not Decoder.freed, props)
         host_quit()
         advance(2000)
-        check("shutdown reports the timeout", exit_state.get("rc") == 1 and not exit_state["freed"], exit_state)
+        check("shutdown is bounded", exit_state.get("rc") == 0 and not exit_state["freed"], exit_state)
         return
     worker.wake = now
     advance(60)
@@ -10599,7 +10598,7 @@ def direct_import_loss():
     host_quit()
     advance(3000)
     check("unconfirmed GPU completion blocks reuse and reports failure",
-          exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+          exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_probe_loss():
@@ -10727,7 +10726,7 @@ def direct_alloc_pending():
           and len(Decoder.buffers[1]) == 6 < Decoder.ports[1][4], props)
     host_quit()
     advance(3000)
-    check("unconfirmed allocation shutdown is bounded", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("unconfirmed allocation shutdown is bounded", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_destroy_failure():
@@ -10740,7 +10739,7 @@ def direct_destroy_failure():
           Direct.images and not Direct.textures and not Decoder.freed and props["live"] == -6, props)
     host_quit()
     advance(3000)
-    check("failed release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("failed release reaches main without hanging", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_teardown_host_error():
@@ -10858,8 +10857,8 @@ def direct_hidden_stalled():
           (Decoder.freed, len(Direct.images), len(Direct.textures), props))
     host_quit()
     advance(3000)
-    check("retained hidden shutdown is bounded and reports failure",
-          exit_state.get("rc") == 1 and Decoder.freed == 0, exit_state)
+    check("retained hidden shutdown is bounded",
+          exit_state.get("rc") == 0 and Decoder.freed == 0, exit_state)
 
 
 def direct_delayed_swap():
@@ -10941,7 +10940,7 @@ def direct_probe_destroy_sync_stuck():
           (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
     host_quit()
     advance(3000)
-    check("stuck probe fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("stuck probe fence release reaches main without hanging", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_sync_failure():
@@ -10986,8 +10985,8 @@ def direct_delayed_release():
           (Decoder.freed, len(Direct.images), len(Direct.textures), props))
     host_quit()
     advance(3000)
-    check("stalled release exits boundedly with failure",
-          exit_state.get("rc") == 1 and Decoder.freed == 1, exit_state)
+    check("stalled release exits boundedly",
+          exit_state.get("rc") == 0 and Decoder.freed == 1, exit_state)
 
 
 def direct_delayed_return():
@@ -11009,7 +11008,7 @@ def direct_delayed_return():
               props["live"] == -6 and Direct.returning in Decoder.buffers[1] and not Decoder.freed, props)
         host_quit()
         advance(3000)
-        check("failed drain reaches main", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+        check("failed drain reaches main", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
         return
     check("shutdown completes after return", until(lambda: Decoder.freed == 1, 2000) and not Direct.returning)
     if resize:

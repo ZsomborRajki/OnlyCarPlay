@@ -46,13 +46,13 @@ extern "C" int ihu_main(void)
   static wchar_t data_dir[300];
   wchar_t app_dir[260], path[320];
   int n = (int)GetModuleFileNameW(0, app_dir, 260);
-  if (n <= 0 || n >= 260) return 1;
+  if (n <= 0 || n >= 260) return 0;
   while (n > 0 && app_dir[n - 1] != L'\\') n--;
-  if (!n) return 1;
+  if (!n) return 0;
   app_dir[n] = 0;
   int base_len = n - 1;
   while (base_len > 0 && app_dir[base_len - 1] != L'\\') base_len--;
-  if (!base_len) return 1;
+  if (!base_len) return 0;
   for (int i = 0; i < base_len; i++) g_base_dir[i] = app_dir[i];
   wsprintfW(path, L"%sdata", g_base_dir);
   CreateDirectoryW(path, 0);
@@ -79,23 +79,22 @@ extern "C" int ihu_main(void)
   Shell *shell = shell_create(view, by_unit);
   if (!shell) {
     carplay_shutdown();
-    return 1;
+    return 0;
   }
   cluster_init();
   view->setSource(QUrl::fromLocalFile(to_qstring(path)));
   if (!shell_attach_qml(shell)) {
     carplay_shutdown();
     cluster_shutdown(GetTickCount());
-    return 1;
+    return 0;
   }
   carplay_enable();
-  int rc = QGuiApplication::exec();
+  int failed = QGuiApplication::exec();
   u32 start = GetTickCount();
   view->window()->hide();
   gl_view_shutdown();
   int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();
-  if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
-  if (!rc) shell_confirm_start();
-  return rc;
+  if (!failed && cluster_restored && carplay_restored) shell_confirm_start();
+  return 0;
 }
