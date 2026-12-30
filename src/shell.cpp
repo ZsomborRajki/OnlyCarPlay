@@ -123,7 +123,7 @@ public:
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
     P_LAUNCHING, P_CAN_RESTART, P_RECONNECTING,
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+#if IPLAYVIEW_DIAG
     P_REPORT_STATUS,
 #endif
     P_COUNT
@@ -251,7 +251,7 @@ public:
   {
     if (!a || !a[1] || !a[2]) return;
     int what = *(int *)a[1], val = *(int *)a[2];
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+#if IPLAYVIEW_DIAG
     if (what == 9 && val == 1) {
       bool blocked_tile = last.layoutState == 3 && window_visible && carplay_link < 0 && !carplay_can_reset();
       if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() ||
@@ -621,7 +621,7 @@ private:
     if (!slow_beat && beats++ % (decoder_on_frame ? 8u : 20u)) return;
     paceBeat();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+#if IPLAYVIEW_DIAG
     setProp(P_REPORT_STATUS, "reportStatus", report_status());
 #endif
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {

@@ -15,7 +15,7 @@ from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
 PKG = str(Path(__file__).resolve().parents[1] / "build" / "iplayview" / "pkg")
-HAS_REPORT = any((Path(PKG).parent / flag).read_text() == "1" for flag in ("diag", "graphics-diag"))
+HAS_REPORT = (Path(PKG).parent / "diag").read_text() == "1"
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 warnings, failed, commands, full = [], [], [], []
 

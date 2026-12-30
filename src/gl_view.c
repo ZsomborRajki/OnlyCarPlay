@@ -148,11 +148,6 @@ static u8 want_c[TEST_H / 2 + 2][MAX_TEST_W] __attribute__((aligned(16)));
 
 volatile int gl_view_state;
 
-#if IPLAYVIEW_GRAPHICS_DIAG
-static HANDLE graphics_gl, graphics_egl;
-static void *(*graphics_proc)(const char *);
-#endif
-
 static int load_egl(void)
 {
   HANDLE dll = sys_load_dll("libEGL.dll");
@@ -160,10 +155,6 @@ static int load_egl(void)
   egl_api.get_context = sys_sym(dll, "eglGetCurrentContext");
   egl_api.get_display = sys_sym(dll, "eglGetCurrentDisplay");
   void *(*get_proc)(const char *) = sys_sym(dll, "eglGetProcAddress");
-#if IPLAYVIEW_GRAPHICS_DIAG
-  graphics_egl = dll;
-  graphics_proc = get_proc;
-#endif
   if (!egl_api.get_context || !egl_api.get_display || !get_proc) return 0;
   if (!glBindSampler) glBindSampler = get_proc("glBindSampler");
   egl_api.create_image = get_proc("eglCreateImageKHR");
@@ -188,12 +179,7 @@ int gl_view_init(void)
 #define CHECK_GL(ret, name, args) if (!gl##name) complete = 0;
   GL_FUNCS(CHECK_GL)
 #undef CHECK_GL
-#if IPLAYVIEW_GRAPHICS_DIAG
-  graphics_gl = dll;
-  if (!complete) return graphics_egl != 0;
-#else
   if (!complete) return 0;
-#endif
   ev_direct_released = CreateEventW(0, 1, 0, 0);
   gl_inited = 1;
   return 1;
@@ -763,29 +749,18 @@ static int service_direct_release_locked(void)
   return 1;
 }
 
-#if IPLAYVIEW_GRAPHICS_DIAG
-#include "graphics_diag.inc"
-#endif
-
 static void draw_locked(void)
 {
   int x, y, w, h, fw = 0, fh = 0;
   decoder_image image;
-  int current = !gl_ready && egl_api.get_context && egl_api.get_context();
-  const char *version = current && glGetString ? glGetString(GL_VERSION) : 0;
-  int prior_errors = current && gl_inited ? drain_errors() : 0;
-  if (current && gl_inited && prior_errors >= 0) {
+  if (!gl_ready && egl_api.get_context()) {
     static const char es3[] = "OpenGL ES 3.";
-    if (version && strlen(version) >= sizeof es3 && !memcmp(version, es3, sizeof es3 - 1)) gl_ready = 1;
-    else gl_ready = gl_view_state = -1;
+    const char *version = glGetString(GL_VERSION);
+    if (drain_errors() >= 0) {
+      if (version && strlen(version) >= sizeof es3 && !memcmp(version, es3, sizeof es3 - 1)) gl_ready = 1;
+      else gl_ready = gl_view_state = -1;
+    }
   }
-#if IPLAYVIEW_GRAPHICS_DIAG
-  graphics_capture(current, version, prior_errors);
-  if (!gl_inited) {
-    gl_ready = -1;
-    return;
-  }
-#endif
   if (service_direct_release_locked()) return;
   poll_direct_fences_locked();
   sys_lock_enter(&view_lock);
@@ -899,18 +874,9 @@ release:
 #endif
 }
 
-#if IPLAYVIEW_GRAPHICS_DIAG
-int gl_view_can_play(void)
-{
-  return gl_inited;
-}
-#endif
-
 void gl_view_draw(void)
 {
-#if !IPLAYVIEW_GRAPHICS_DIAG
   if (!gl_inited) return;
-#endif
   sys_lock_enter(&draw_lock);
   if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE)) draw_locked();
   sys_lock_leave(&draw_lock);

@@ -23,7 +23,7 @@ void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
 void *sys_sym(HANDLE dll, const char *name);
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+#if IPLAYVIEW_DIAG
 enum { REPORT_IDLE, REPORT_BUSY, REPORT_SAVED, REPORT_NO_DRIVE, REPORT_NOT_READY, REPORT_FAILED };
 u32 report_snapshot(const char **data);
 int report_status(void);
@@ -133,9 +133,6 @@ int decoder_stopped(void);
 int decoder_take_gl(int *w, int *h, decoder_image *image);
 int gl_view_init(void);
 int gl_view_context_ready(void);
-#if IPLAYVIEW_GRAPHICS_DIAG
-int gl_view_can_play(void);
-#endif
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_set_visible(int visible);
 void gl_view_invalidate(void);

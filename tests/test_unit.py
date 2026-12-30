@@ -194,19 +194,8 @@ STORIES.extend(DIAG_STORIES)
 
 MISSING_RENDERER = {
     "direct_no_sampler": "glBindSampler", "direct_no_finish": "glFinish", "direct_no_destroy": "eglDestroyImageKHR",
-    "direct_no_fence": "eglCreateSyncKHR", "graphics_no_error": "glGetError",
-    "graphics_no_target": "glEGLImageTargetTexture2DOES", "graphics_no_proc": "eglGetProcAddress",
+    "direct_no_fence": "eglCreateSyncKHR",
 }
-QUERY_ERRORS = {
-    "graphics_unit": 0x84E0, "graphics_sampler": 0x8919, "graphics_fbo": 0x8CAA,
-    "graphics_buffer": 0x88EF, "graphics_pixel": 0x0CF5,
-}
-GRAPHICS_STORIES = [
-    *QUERY_ERRORS, "graphics_fence_retry",
-    "graphics_lost", "graphics_retry", "graphics_exhausted", "graphics_no_error", "graphics_no_target", "graphics_no_proc",
-    "graphics", "graphics_partial", "graphics_link_failure", "graphics_bad_pixels", "graphics_incomplete", "graphics_error", "graphics_bounds", "graphics_no_context",
-]
-STORIES.extend(GRAPHICS_STORIES)
 
 MARKER_STORIES = {
     "lateword", "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
@@ -215,15 +204,9 @@ MARKER_STORIES = {
 
 READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
 marker = OUT / "connect-marker"
-graphics_flag = OUT / "graphics-diag"
-graphics_enabled = graphics_flag.exists() and graphics_flag.read_text() == "1"
 diag_flag = OUT / "diag"
 diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
 excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
-if not graphics_enabled:
-    excluded.update(GRAPHICS_STORIES)
-else:
-    GRAPHICS_STORIES.extend(s for s in MISSING_RENDERER if s not in GRAPHICS_STORIES)
 if not diag_enabled:
     excluded.update(DIAG_STORIES)
 
@@ -246,8 +229,6 @@ from unicorn.arm_const import *
 STORY, VERBOSE = sys.argv[1].removesuffix("_mapped"), "-v" in sys.argv
 MAPPED = sys.argv[1] != STORY
 if STORY in excluded:
-    if STORY in GRAPHICS_STORIES:
-        sys.exit(f"Rebuild with IPLAYVIEW_GRAPHICS_DIAG=1 to run {STORY}")
     if STORY in DIAG_STORIES:
         sys.exit(f"Rebuild with IPLAYVIEW_DIAG=1 to run {STORY}")
     sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
@@ -478,38 +459,18 @@ running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(
     r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)|direct\.(?:try|try2|good|bad)"
     + (r"|diag\.txt|handoff(?:\.next)?\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
-    + (r"|graphics\.txt" if graphics_enabled else r"")
     + r"))?"
-    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled and (STORY == "graphics" or STORY in MISSING_RENDERER) else r"")
     + (r"|\\UH[0-9]+\\iPlayView-performance\.txt" if diag_enabled and STORY.startswith("diag_export") else r""),
     re.I,
 )
 
 
 class Graphics:
-    attempts = 0
-    writes = []
     calls = Counter()
-    failed_query = QUERY_ERRORS.get(STORY)
-    vao = 42
+    failed_query = None
     sampler = 0
     buffers = {0x88EB: 0, 0x88EC: 0}
     pixel = {0x0D02: 0, 0x0D03: 0, 0x0D04: 0, 0x0D05: 4, 0x0CF2: 0, 0x0CF3: 0, 0x0CF4: 0, 0x0CF5: 4}
-    pattern = {}
-    gl = "GL_OES_EGL_image GL_OES_EGL_image_external GL_EXT_discard_framebuffer"
-    egl = "EGL_KHR_image_base EGL_KHR_image_pixmap"
-    if STORY == "graphics_partial":
-        gl = "GL_OES_EGL_image_external"
-        egl = "NO_EGL_KHR_fence_sync"
-    elif STORY == "graphics_bounds":
-        gl = egl = "Z" * 14000
-    elif STORY not in GRAPHICS_STORIES:
-        gl = egl = ""
-    strings = {
-        0x1F00: "Vendor", 0x1F01: "Demo GPU", 0x1F02: "OpenGL ES 2.0" if STORY == "es2" else "OpenGL ES 3.0",
-        0x1F03: gl, 0x8B8C: "OpenGL ES GLSL ES 3.00",
-        0x3053: "EGL vendor", 0x3054: "1.4", 0x3055: egl, 0x308D: "OpenGL_ES",
-    }
 
 
 class Direct:
@@ -611,23 +572,19 @@ class Direct:
     def read_pixels(cls, w, h):
         assert cls.fbo == cls.read_fbo == 99 and not any(Graphics.buffers.values())
         assert list(Graphics.pixel.values()) == [0, 0, 0, 4] * 2
-        synthetic = cls.fbo_tex in Graphics.pattern
-        if synthetic:
-            addr, stride, total_h = Graphics.pattern[cls.fbo_tex]
-        else:
-            cls.reads += 1
-            addr, stride, total_h = cls.textures[cls.fbo_tex]
+        cls.reads += 1
+        addr, stride, total_h = cls.textures[cls.fbo_tex]
         rows = total_h * 2 // 3
         left, top, width, ch = cls.uniforms[cls.fbo_prog]
         start_row = top + 1 - h
         assert left == 0 and w == width and 0 <= start_row <= ch - h and ch <= rows
         raw = bytes(uc.mem_read(addr, stride * total_h))
         shader_ord = cls.prog_order[cls.fbo_prog]
-        gpu_ord = "rgba" if synthetic or STORY in ("direct_rgba", "direct_ambiguous") else "bgra"
+        gpu_ord = "rgba" if STORY in ("direct_rgba", "direct_ambiguous") else "bgra"
         same_ord = shader_ord == gpu_ord
 
         def byte(x, y):
-            if STORY == "graphics_bad_pixels" or not synthetic and STORY == "direct_bad_pixels":
+            if STORY == "direct_bad_pixels":
                 return 9
             i = x & 3
             if not same_ord:
@@ -765,7 +722,7 @@ gl_calls = [] if STORY.startswith("glwarmup") or STORY in (
 def on_call(_uc, at, _size, _):
     global updates, last_error
     n = names[(at - STUBS) // 4]
-    if (STORY in GRAPHICS_STORIES or STORY.startswith("diag_export")) and n.startswith(("gl", "egl")):
+    if STORY.startswith("diag_export") and n.startswith(("gl", "egl")):
         Graphics.calls[n] += 1
     if gl_calls is not None and n.startswith("gl"):
         gl_calls.append(n)
@@ -940,9 +897,6 @@ def on_call(_uc, at, _size, _):
                     raise OSError()
                 if w and name.lower().endswith("\\diag.txt"):
                     diag_writes.append(now)
-                if w and name.endswith("graphics.txt"):
-                    assert not Direct.in_render
-                    Graphics.writes.append(name)
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
                 r, last_error = 0xFFFFFFFF, 2
@@ -1078,12 +1032,7 @@ def on_call(_uc, at, _size, _):
         worker = None
         if "DIPOQUEUEMEM" in files.values():
             worker = {256 * 1024: "decoder", 128 * 1024: "pictures"}.get(arg(1))
-        writer = Direct.in_render and arg(1) == 64 * 1024
-        if writer:
-            Graphics.attempts += 1
         if (STORY == "boot_worker_failed" and arg(1) == 128 * 1024) or (STORY == "boot_touch_failed" and not arg(1)):
-            pass
-        elif writer and (STORY == "graphics_exhausted" or STORY == "graphics_retry" and Graphics.attempts == 1):
             pass
         elif STORY == "noguard" and "DIPOQUEUEMEM" in files.values():
             pass
@@ -1109,7 +1058,7 @@ def on_call(_uc, at, _size, _):
             r = handle(dll)
     elif n == "GetProcAddressW":
         symbol = wstr(arg(1))
-        if symbol in ("glGenVertexArrays", "glBindSampler") or STORY == "graphics_partial" and symbol in ("glFenceSync", "glGetStringi"):
+        if symbol == "glBindSampler":
             r = 0
         elif symbol == MISSING_RENDERER.get(STORY):
             r = 0
@@ -1523,53 +1472,23 @@ def on_call(_uc, at, _size, _):
         r = arg(0)
     elif n == "eglGetCurrentContext":
         assert Direct.in_render
-        r = 0 if STORY == "graphics_no_context" else 0xE620
-    elif n in ("glGetString", "eglQueryString"):
-        assert Direct.in_render and (n == "glGetString" or arg(0) == 0xE610)
-        key = arg(0) if n == "glGetString" else arg(1)
-        if STORY != "graphics_partial" or key != 0x308D:
-            value = Graphics.strings[key].encode() + b"\0"
-            r = alloc(len(value))
-            uc.mem_write(r, value)
-    elif n == "glGetStringi":
-        assert arg(0) == 0x1F03 and Direct.in_render
-        value = Graphics.gl.split()[arg(1)].encode() + b"\0"
-        r = alloc(len(value))
-        uc.mem_write(r, value)
-    elif n == "glGenVertexArrays":
-        assert Direct.in_render and arg(0) == 1
-        w32(arg(1), 123)
-    elif n == "glBindVertexArray":
-        Graphics.vao = arg(0)
-    elif n == "glIsVertexArray":
-        r = arg(0) == Graphics.vao == 123
-    elif n == "glDeleteVertexArrays":
-        assert arg(0) == 1 and u32(arg(1)) == 123 and Graphics.vao != 123
-    elif n == "glFenceSync":
-        assert Direct.in_render and (arg(0), arg(1)) == (0x9117, 0)
-        r = 8888
-    elif n == "glClientWaitSync":
-        assert Direct.in_render and (arg(0), arg(1), arg(2), arg(3)) == (8888, 0, 0, 0)
-        r = 0x911B
-    elif n == "glDeleteSync":
-        assert arg(0) == 8888 and Direct.in_render
-    elif n == "glGetProgramiv" and STORY == "graphics_link_failure":
-        w32(arg(2), 0)
+        r = 0xE620
+    elif n == "glGetString":
+        assert Direct.in_render and arg(0) == 0x1F02
+        r = alloc(32)
+        uc.mem_write(r, b"OpenGL ES 2.0\0" if STORY == "es2" else b"OpenGL ES 3.0\0")
     elif n in ("glGetShaderiv", "glGetProgramiv"):
         w32(arg(2), int(STORY != "noshader"))
     elif n == "glGetIntegerv" and arg(0) == Graphics.failed_query:
-        Direct.gl_error = 0x507 if STORY == "glqueryloss" else 0x502
+        Direct.gl_error = 0x507
         Graphics.failed_query = None
     elif n == "glGetIntegerv":
         w32(arg(1), *{
             **{k: (v,) for k, v in Graphics.pixel.items()},
-            0x821B: (3,), 0x821C: (0,), 0x821D: (len(Graphics.gl.split()),),
-            0x0D33: (4096,), 0x8869: (16,), 0x8872: (16,), 0x8B4D: (48,), 0x8D57: (8,),
             0x8919: (Graphics.sampler,),
             0x8CAA: (Direct.read_fbo,),
             0x88ED: (Graphics.buffers[0x88EB],),
             0x88EF: (Graphics.buffers[0x88EC],),
-            0x85B5: (Graphics.vao,),
             0x0BA2: drawn.get("last", (0, 0, 768, 1024)),
             0x8B8D: (Direct.cur_prog,),
             0x8CA6: (Direct.fbo,),
@@ -1619,7 +1538,6 @@ def on_call(_uc, at, _size, _):
         w32(arg(1), *ids)
     elif n == "glDeleteTextures":
         for i in range(arg(0)):
-            Graphics.pattern.pop(u32(arg(1) + 4 * i), None)
             info = Direct.textures.pop(u32(arg(1) + 4 * i), None)
             if info:
                 assert Direct.in_render and not Direct.is_gpu_pending(info[0])
@@ -1634,7 +1552,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glFramebufferTexture2D":
         assert Direct.fbo == 99
     elif n == "glCheckFramebufferStatus":
-        r = 0x8CD6 if STORY == "graphics_incomplete" else 0x8CD5
+        r = 0x8CD5
     elif n == "glFinish":
         assert Direct.in_render
         Direct.finishes += 1
@@ -1650,20 +1568,16 @@ def on_call(_uc, at, _size, _):
         r = 0 if Direct.no_display else 0xE610
     elif n == "eglGetProcAddress":
         name = cstr(arg(0))
-        if STORY == "graphics_partial" and name in ("glFenceSync", "glGetStringi"):
-            r = 0
-        elif name != MISSING_RENDERER.get(STORY):
+        if name != MISSING_RENDERER.get(STORY):
             r = stub(name)
     elif n == "eglCreateSyncKHR":
         r = 0 if Direct.sync_failure and Direct.images else Direct.create_sync(arg(0))
     elif n == "eglClientWaitSyncKHR":
-        if STORY in GRAPHICS_STORIES:
-            assert arg(2) == arg(4) == arg(5) == 0
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
         r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
-        if Direct.destroy_sync_failures and (Direct.reads or STORY == "graphics_fence_retry"):
+        if Direct.destroy_sync_failures and Direct.reads:
             if Direct.destroy_sync_failures > 0:
                 Direct.destroy_sync_failures -= 1
             r = 0
@@ -1708,18 +1622,9 @@ def on_call(_uc, at, _size, _):
         frame_trace.bind(arg(0), arg(1))
         drawn["bind"] = arg(1)
     elif n == "glTexImage2D":
-        assert not Graphics.buffers[0x88EC] and drawn["bind"] and (STORY != "graphics" or drawn["bind"] not in (76, 77))
+        assert not Graphics.buffers[0x88EC] and drawn["bind"]
         assert not any(list(Graphics.pixel.values())[4:7])
-        if arg(6) in (0x1903, 0x8227):
-            assert (arg(3), arg(4), arg(8)) == (1, 1, 0) and arg(2) == {0x1903: 0x8229, 0x8227: 0x822B}[arg(6)]
-        else:
-            assert arg(6) == 0x1908
-        if arg(8):
-            if Direct.images:
-                Direct.frame_uploads += 1
-            assert graphics_enabled and not Direct.images and arg(6) == 0x1908
-            Graphics.pattern[drawn["bind"]] = (arg(8), arg(3) * 4, arg(4))
-            work["uploaded"] += arg(3) * arg(4) * 4
+        assert arg(6) == 0x1908 and not arg(8), "Unexpected frame upload"
     elif n == "glTexSubImage2D":
         raise AssertionError("Unexpected frame upload")
     elif n == "glViewport":
@@ -1732,8 +1637,7 @@ def on_call(_uc, at, _size, _):
         if Direct.fbo == 99:
             Direct.fbo_tex = texture
             Direct.fbo_prog = Direct.cur_prog
-            if Direct.fbo_tex not in Graphics.pattern:
-                Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = (now + 80, None)
+            Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = (now + 80, None)
         elif Direct.draw_failure and texture in Direct.textures:
             Direct.pending_gpu[Direct.textures[texture][0]] = (now + 80, None)
             Direct.gl_error = 0x0505
@@ -2909,9 +2813,8 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
     ):
         Map.install()
     before()
-    failed = STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl") or (
-        not graphics_enabled and STORY in MISSING_RENDERER)
-    Car.delay_qt = failed or STORY in MISSING_RENDERER or during_qt is not None
+    failed = STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl") or STORY in MISSING_RENDERER
+    Car.delay_qt = failed or during_qt is not None
     gui = Thread(base + entry, (1, 0, cmd), "first thread")
     result = run(gui)
     if Car.delay_qt:
@@ -2997,148 +2900,6 @@ def live(where=(10, 56, 748, 856)):
         press(2, 1)
     check("the page says that it asks", until(lambda: props["live"] == 1, 1500), props)
     check("the picture comes, in its place", until(lambda: "at" in drawn, 5000) and drawn["at"] == place_of(*where) and now_is("live", "pictureHeight") == (2, where[3]), (drawn, props))
-
-
-def graphics():
-    path = HOME + "data\\graphics.txt"
-    put(path, b"x" * 40000)
-    if STORY == "graphics" or STORY in MISSING_RENDERER:
-        for mount in ("UH", "UH0other", "UH12", "UH13"):
-            put("\\" + mount + "\\keep", b"test")
-        put("\\UH1", b"regular file")
-    if STORY == "graphics_fence_retry":
-        Direct.destroy_sync_failures = 1
-    if STORY in ("graphics_error", "graphics_lost"):
-        Direct.gl_error = 0x507 if STORY == "graphics_lost" else 0x502
-    frame_trace.bindings = {0x84C0: 76, 0x84C1: 77}
-    Direct.fbo, Direct.read_fbo, Direct.cur_prog = 51, 52, 53
-    Direct.caps = {0x0BE2, 0x0C11}
-    Graphics.sampler = 54
-    Graphics.buffers = {0x88EB: 55, 0x88EC: 56}
-    pixel = [800, 4, 5, 8, 820, 6, 7, 1]
-    Graphics.pixel.update(zip(Graphics.pixel, pixel))
-    start()
-    if STORY in ("graphics_retry", "graphics_exhausted"):
-        for _ in range(5):
-            emit("afterRendering()")
-        advance(300)
-        if STORY == "graphics_exhausted":
-            check("bounded writer attempts", Graphics.attempts == 3 and not Graphics.writes and Graphics.calls["eglGetCurrentContext"] == 1)
-            return
-        check("one retry after thread creation failure", Graphics.attempts == 2)
-    raw = Path(real(path)).read_bytes()
-    check("report ends with completion marker", raw.endswith(b"report_complete=1\n"))
-    sys.path.insert(0, str(OUT.parents[1]))
-    from ihu import manifest
-    version = manifest.read_conf(OUT.parents[1] / "app" / "app.conf")["VersionName"]
-    version += "-graphics"
-    check("bounded report before phone connection", len(raw) <= 32768 and raw.startswith(f"iPlayView={version}\n".encode())
-          and not Car.written and not Car.says and not Direct.reads and not Direct.finishes)
-    report = dict(line.split("=", 1) for line in raw.decode("ascii").splitlines())
-    calls = Graphics.calls
-    check("Qt state and resources preserved", Graphics.vao == 42 and frame_trace.bindings == {0x84C0: 76, 0x84C1: 77}
-          and frame_trace.unit == 0x84C1 and not Direct.syncs and not Direct.images and not Graphics.pattern
-          and (Direct.fbo, Direct.read_fbo, Direct.cur_prog, Graphics.sampler) == (51, 52, 53, 54)
-          and Direct.caps == {0x0BE2, 0x0C11} and Graphics.buffers == {0x88EB: 55, 0x88EC: 56}
-          and list(Graphics.pixel.values()) == pixel and drawn.get("last", (0, 0, 768, 1024)) == (0, 0, 768, 1024))
-    if STORY in MISSING_RENDERER:
-        check("missing renderer functions preserve inventory", report[MISSING_RENDERER[STORY]] == "missing"
-              and report["GL_EXTENSIONS"] == Graphics.gl and report["EGL_EXTENSIONS"] == Graphics.egl
-              and report["playback"].startswith("disabled") and report["fence.poll_zero_timeout"] == "skipped"
-              and not any(calls[n] for n in ("glGetError", "glGenVertexArrays", "glCreateShader", "eglCreateSyncKHR")))
-        check("blocked tile releases discovery without ownership or automatic USB access",
-              props["car"] == -1 and not usb_scans and "DiPO.exe" not in files.values() and
-              "CarPlayCoreOwner" not in owned_mutexes, props)
-        press(9, 1)
-        advance(400)
-        check("missing renderer inventory exports directly from tile",
-              props["reportStatus"] == 2 and Path(real(r"\UH12\iPlayView-graphics.txt")).read_bytes() == raw, props)
-        place(4)
-        Car.connect()
-        press(2, 1)
-        advance(1200)
-        check("playback disabled", now_is("car", "requested") == (-1, 0) and not Car.written and not Car.says and not Direct.images, props)
-    elif STORY in QUERY_ERRORS:
-        check("failed snapshot never mutates transfer state or binds an FBO",
-              Graphics.failed_query is None and not any(calls[n] for n in
-              ("glBindBuffer", "glPixelStorei", "glBindFramebuffer", "glGenFramebuffers", "glReadPixels")))
-        if STORY in ("graphics_unit", "graphics_sampler"):
-            check("failed Qt snapshot only unwinds a temporary texture switch",
-                  report["offscreen.snapshot"] == "failed" and calls["glActiveTexture"] == (2 if STORY == "graphics_sampler" else 0)
-                  and not any(calls[n] for n in ("glDisable", "glBindSampler", "glUseProgram", "glBindTexture", "glViewport")))
-        else:
-            check("failed transfer snapshot restores Qt", report["framebuffer.rgba"] == "failed" and report["offscreen.restore"] == "passed")
-    elif STORY == "graphics_fence_retry":
-        check("diagnostic retries the same live fence once and reports both results",
-              calls["eglDestroySyncKHR"] == 2 and calls["eglCreateSyncKHR"] == 1
-              and report["fence.destroy"] == "failed" and report["fence.destroy_retry"] == "passed")
-    elif STORY == "graphics_retry":
-        check("probes only run once", calls["eglCreateSyncKHR"] == calls["glGenVertexArrays"] == 1)
-    elif STORY == "graphics_no_context":
-        check("no GL calls without a current context", "no current" in report["context"] and not calls["glGetString"])
-    elif STORY == "graphics_bounds":
-        check("oversized extension strings marked", all(report[k].endswith(" [truncated]") for k in ("GL_EXTENSIONS", "EGL_EXTENSIONS")))
-    elif STORY == "graphics_partial":
-        check("missing indexed extension and GL sync entry points leave other probes available",
-              report["glGetStringi"] == report["glFenceSync"] == "missing" and report["GL_EXTENSIONS"] == Graphics.gl
-              and report["gl_sync.poll_zero_timeout"] == "skipped" and report["fence.poll_zero_timeout"] == "signaled"
-              and report["EGL_CLIENT_APIS"] == "(unavailable)" and report["pixels.nv12_rgba"] == "passed"
-              and not calls["glGetStringi"] and not calls["glFenceSync"])
-    elif STORY == "graphics_lost":
-        check("GL calls stop on context loss", report["context"] == "lost" and calls["glGetString"] == 1
-              and not calls["glGetIntegerv"] and not calls["glCreateShader"] and not calls["eglCreateSyncKHR"])
-    elif STORY == "graphics_error":
-        check("inventory survives prior GL errors without probing", report["GL_EXTENSIONS"] == Graphics.gl
-              and report["probes"] == "skipped (prior GL error)"
-              and not any(calls[n] for n in ("glGenVertexArrays", "glCreateShader", "eglCreateSyncKHR")))
-    elif STORY == "graphics_link_failure":
-        check("failed links cleaned up without rendering", report["shader.rgba"] == report["shader.bgra"] == "failed"
-              and calls["glDeleteShader"] == 4 and calls["glDeleteProgram"] == 2 and not calls["glDrawArrays"])
-    elif STORY == "graphics_bad_pixels":
-        check("readback detects incorrect pixels", report["pixels.nv12_bgra"] == report["pixels.nv12_rgba"] == "failed"
-              and calls["glReadPixels"] == 2)
-    elif STORY == "graphics_incomplete":
-        check("no draws into incomplete target", report["framebuffer.rgba"] == "failed"
-              and not calls["glReadPixels"] and not calls["glDrawArrays"] and calls["glDeleteFramebuffers"] == 1)
-    else:
-        check("raw GL and EGL identity", report["GL_VENDOR"] == "Vendor" and report["GL_RENDERER"] == "Demo GPU"
-              and report["GL_VERSION"] == "OpenGL ES 3.0" and report["GL_SHADING_LANGUAGE_VERSION"] == "OpenGL ES GLSL ES 3.00"
-              and report["EGL_VENDOR"] == "EGL vendor" and report["EGL_VERSION"] == "1.4" and report["EGL_CLIENT_APIS"] == "OpenGL_ES"
-              and report["GL_EXTENSIONS"] == Graphics.gl and report["EGL_EXTENSIONS"] == Graphics.egl)
-        check("ES 3 limits and indexed extension inventory",
-              calls["glGetStringi"] == int(report["GL_NUM_EXTENSIONS"]) == len(Graphics.gl.split())
-              and report["GL_MAJOR_VERSION"] == "3" and report["GL_MINOR_VERSION"] == "0"
-              and report["GL_MAX_TEXTURE_SIZE"] == "4096" and report["GL_MAX_SAMPLES"] == "8")
-        check("core probes run without ES 2 extension names",
-              all(report[k] == "passed" for k in ("extensions.indexed", "vao.bind_restore", "texture.R8", "texture.RG8",
-                  "shader.bgra", "shader.rgba", "pixels.nv12_bgra", "pixels.nv12_rgba", "offscreen.restore", "fence.destroy"))
-              and report["gl_sync.poll_zero_timeout"] == "pending" and report["fence.poll_zero_timeout"] == "signaled"
-              and report["native_pixmap.NV12_import"] == "untested" and calls["glReadPixels"] == calls["glDeleteProgram"] == 2
-              and calls["glDeleteShader"] == 4 and calls["glDeleteTextures"] == 5
-              and all(calls[n] == 1 for n in ("glDeleteVertexArrays", "glDeleteSync", "eglClientWaitSyncKHR", "eglDestroySyncKHR")))
-        check("graphics startup only captures locally", not usb_scans and Graphics.writes == [path])
-        place(4)
-        press(9, 1)
-        advance(400)
-        check("first valid USB mount receives identical bytes", Path(real("\\UH12\\iPlayView-graphics.txt")).read_bytes() == raw)
-        check("graphics export confirmed", props["reportStatus"] == 2 and len(usb_scans) == 1)
-        advance(200)
-        Car.connect()
-        live()
-        place(3)
-        check("Home restores factory state", until(lambda: Decoder.freed == 1 and picture_size() == Car.UNIT, 3000)
-              and not Direct.syncs and not Direct.images)
-    emit("sceneGraphInvalidated()")
-    emit("afterRendering()")
-    advance(300)
-    expected = [path] + (["\\UH12\\iPlayView-graphics.txt"] if STORY == "graphics" or STORY in MISSING_RENDERER else [])
-    check("single capture across redraws and context rebuild", Graphics.writes == expected and calls["eglQueryString"] <= 4)
-
-
-graphics_unit = graphics_sampler = graphics_fbo = graphics_buffer = graphics_pixel = graphics_fence_retry = graphics
-graphics_retry = graphics_exhausted = graphics_no_error = graphics_no_target = graphics_no_proc = graphics
-graphics_lost = graphics_partial = graphics_error = graphics_bounds = graphics_no_context = graphics
-graphics_link_failure = graphics_bad_pixels = graphics_incomplete = graphics
 
 
 def boot_phone():
@@ -5484,7 +5245,7 @@ def remove():
     check("Host shutdown exits without another CarPlay request", gui not in threads and changes_before == Car.written)
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
-    expected_data = (["diag.txt"] if diag_enabled else []) + (["graphics.txt"] if graphics_enabled else []) + ["out"]
+    expected_data = (["diag.txt"] if diag_enabled else []) + ["out"]
     if diag_enabled:
         expected_data.extend(["handoff.txt", "startup.txt"])
     check("no recovery markers remain", sorted(os.listdir(real(HOME + "data"))) == sorted(expected_data), os.listdir(real(HOME + "data")))
@@ -7760,7 +7521,7 @@ def map_leftover():
     live()
     check("map starts", map_shown())
     version = re.search(r"VersionName *= *(\S+)", (OUT.parents[1] / "app" / "app.conf").read_text())[1]
-    put(HOME + "data\\map.off", (version + "-perf" * diag_enabled + "-graphics" * graphics_enabled).encode())
+    put(HOME + "data\\map.off", (version + "-perf" * diag_enabled).encode())
     place(3)
     advance(1500)
     relaunch(killed=True)
@@ -7865,7 +7626,7 @@ map_crash_twice = map_crash
 
 def map_key_mark():
     version = re.search(r"VersionName *= *(\S+)", (OUT.parents[1] / "app" / "app.conf").read_text())[1]
-    put(HOME + "data\\map.key", (version + "-perf" * diag_enabled + "-graphics" * graphics_enabled).encode())
+    put(HOME + "data\\map.key", (version + "-perf" * diag_enabled).encode())
     connected()
     live()
     check("the map itself needs no asking", map_shown())
@@ -10059,7 +9820,7 @@ glcamera = glhome
 
 def glwarmup():
     start()
-    check("tile skips playback shaders", gl_calls.count("glLinkProgram") == 2 * graphics_enabled)
+    check("tile skips playback shaders", "glLinkProgram" not in gl_calls)
     gl_calls.clear()
     Direct.link_error = {"glwarmup_loss": 0x0507, "glwarmup_retry": 0x0502}.get(STORY, 0)
     place(4)
@@ -10094,7 +9855,7 @@ glwarmup_retry = glwarmup_loss = glwarmup
 def glwarmup_full():
     start(initial_state=4)
     check("a direct fullscreen launch prepares both shaders before USB",
-          props["requested"] and gl_calls.count("glLinkProgram") == 2 + 2 * graphics_enabled
+          props["requested"] and gl_calls.count("glLinkProgram") == 2
           and not Direct.images and not Direct.syncs and not Direct.reads, gl_calls)
 
 
@@ -10230,9 +9991,6 @@ def es2():
     check("ES 2 refuses playback before touching factory CarPlay",
           now_is("car", "requested") == (-1, 0) and not Car.written and not Car.says and not Direct.images, props)
     check("ES 2 never enters an ES 3 probe or a fallback renderer", set(gl_calls) <= {"glGetString", "glGetError"}, gl_calls)
-    if graphics_enabled:
-        raw = Path(real(HOME + "data\\graphics.txt")).read_text()
-        check("unsupported version is reported", "GL_VERSION=OpenGL ES 2.0" in raw and "playback=disabled" in raw and raw.endswith("report_complete=1\n"))
 
 
 def popupshort():
@@ -10624,7 +10382,7 @@ def reorder_unsupported():
 
 
 direct_no_egl = start
-direct_no_sampler = direct_no_finish = direct_no_destroy = direct_no_fence = graphics if graphics_enabled else start
+direct_no_sampler = direct_no_finish = direct_no_destroy = direct_no_fence = start
 
 
 def direct_no_display():
@@ -10673,7 +10431,7 @@ def direct_probe_loss():
     place(4)
     advance(600)
     check("a prior GL error defers compilation to the first video frame",
-          props["requested"] and gl_calls.count("glLinkProgram") == 2 * graphics_enabled)
+          props["requested"] and "glLinkProgram" not in gl_calls)
     Car.connect()
     check("initial GL setup loses the context", until(lambda: Direct.context_losses, 3000))
     advance(300)
@@ -12431,7 +12189,7 @@ def allocations():
         advance(1000)
         if session == 1:
             check("renderer probes byte order once with a readback and RGBA texture",
-                  profile.created["readback"] == 1 and profile.created["texture"] == 1 + 5 * graphics_enabled, profile.created)
+                  profile.created["readback"] == 1 and profile.created["texture"] == 1, profile.created)
         else:
             check("no repeated ring, queue or probe allocations",
                   not any(profile.created[k] for k in ("ring", "queue", "readback", "texture")), profile.created)

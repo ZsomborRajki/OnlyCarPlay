@@ -23,11 +23,8 @@ PKG = OUT / "pkg"
 CONF = manifest.read_conf(APP / "app.conf")
 
 DIAG = os.environ.get("IPLAYVIEW_DIAG") == "1"
-GRAPHICS_DIAG = not DIAG and os.environ.get("IPLAYVIEW_GRAPHICS_DIAG") == "1"
 if DIAG:
     CONF["VersionName"] += "-perf"
-elif GRAPHICS_DIAG:
-    CONF["VersionName"] += "-graphics"
 
 SOURCES = (
     "sys.c",
@@ -91,8 +88,6 @@ def build_binary():
     for option in ("IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIAG"):
         if os.environ.get(option) == "1":
             flags.append("-D" + option + "=1")
-    if GRAPHICS_DIAG:
-        flags.append("-DIPLAYVIEW_GRAPHICS_DIAG=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
     objdir.mkdir(parents=True, exist_ok=True)
@@ -129,14 +124,13 @@ def package():
         shutil.rmtree(PKG)
     (PKG / "qml").mkdir(parents=True)
     qml = (APP / "qml" / "main.qml").read_bytes()
-    report = (APP / "qml" / "report.inc").read_bytes() if DIAG or GRAPHICS_DIAG else b""
+    report = (APP / "qml" / "report.inc").read_bytes() if DIAG else b""
     qml = qml.replace(b"@REPORT_CONTROL@", report)
     (PKG / "qml" / "main.qml").write_bytes(qml.replace(b"@APP_VERSION@", CONF["VersionName"].encode("ascii")))
     for name, side, share in (("app_pane", 84, 0.66), ("icon", 84, 0.66), ("mini", 80, 0.72), ("tile_icon", 176, 0.76)):
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
-    (OUT / "graphics-diag").write_text("1" if GRAPHICS_DIAG else "0")
     (OUT / "diag").write_text("1" if DIAG else "0")
     licenses = PKG / "licenses"
     licenses.mkdir()

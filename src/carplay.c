@@ -1018,12 +1018,7 @@ void carplay_start(void)
 void carplay_enable(void)
 {
   if (ending) return;
-#if IPLAYVIEW_GRAPHICS_DIAG
-  int can_play = gl_view_can_play();
-#else
-  int can_play = 1;
-#endif
-  if (!can_play || !touch_start(&ending, &live_since)) {
+  if (!touch_start(&ending, &live_since)) {
     carplay_link = CARPLAY_LINK_CLOSED;
     ending = 1;
   } else __atomic_store_n(&shell_ready, 1, __ATOMIC_RELEASE);

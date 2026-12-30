@@ -98,7 +98,7 @@ int sys_write_file(const wchar_t *path, const void *data, DWORD n)
   return ok;
 }
 
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+#if IPLAYVIEW_DIAG
 static int export_status;
 
 int report_status(void)
