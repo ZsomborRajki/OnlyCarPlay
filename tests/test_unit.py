@@ -182,7 +182,7 @@ MISSING_RENDERER = {
 MAP_BESIDE = [s for s in STORIES if s.startswith(("usb_gap", "camera_dismiss"))]
 STORIES.extend(s + "_mapped" for s in MAP_BESIDE)
 
-INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover"}
+INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "meter"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
@@ -2559,10 +2559,15 @@ def deliver(signal, *values):
         Direct.prune_gpu()
 
 
+beside = None
+
+
 def advance(ms):
     global now, updates
     end = now + ms
     while True:
+        if beside:
+            beside.step()
         decode(Decoder)
         Car.round()
         for x in sorted((x for x in soon_done if x[0] <= now), key=lambda x: x[0]):
@@ -2599,7 +2604,7 @@ def advance(ms):
         soon = [end] + [t.wake for t in threads if t.wake > now] + [t[1] for t in timers.values() if t[1] > now] + [x[0] for x in soon_done]
         soon += [Decoder.ready] * (Decoder.ready > now) + [now] * bool(can_decode(Decoder))
         soon += [Direct.delay_render_until] * (Direct.delay_render_until > now)
-        now = max(now + .01, min(soon))
+        now = max(now + .01, min(soon + ([beside.wakes()] if beside else [])))
 
 
 def until(what, ms=20000):
@@ -2648,7 +2653,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
         if Library.there:
             Library.server()
     if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
-        "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster",
+        "autolaunch", "speed", "speed8", "meter", "popupshort", "popupwrap", "unplugcluster",
         "frame_delay", "frame_delay8",
     ):
         Map.install()
@@ -11549,6 +11554,70 @@ def speed():
 
 
 speed8 = speed
+
+
+def meter():
+    global beside
+    from meter_machine import Meter
+
+    class Beside:
+        clock, sticks, closed = 9 * 3600000, [], False
+        shared = {name: lambda at=at: uc.mem_read(at, 0x3000) for name, at in list(Car.shared.items())[:2]}
+        now = property(lambda _: now)
+
+        def programs(self):
+            own = [(0x900 + t.place, 251, t.wakes / 20) for t in threads + [gui] if t and not t.foreign]
+            return [(0x501, EXE, own)] * (not self.closed) + [(Car.ID, "DiPO.exe", [])]
+
+        def modules(self, _pid):
+            return []
+
+        def where(self, id_):
+            return next(t.pc for t in threads + [gui] if 0x900 + t.place == id_), 0
+
+        def read(self, pid, at, n):
+            if pid == 0x501:
+                return None if self.closed else uc.mem_read(at, n)
+            return Car.mem[at:at + n] if at + n <= len(Car.mem) else uc.mem_read(at, n)
+
+        def may_write(self, path):
+            return not path.startswith("\\UH") or path.split("\\")[1] in self.sticks
+
+    start(initial_state=3, wait_ms=600)
+    unit = Beside()
+    beside = Meter(unit)
+    place(4)
+    advance(1500)
+    Library.sends = False
+    Car.connect()
+    live()
+    Library.sends = True
+    advance(4000)
+    seen = Decoder.made, drawn["n"]
+    place(2)
+    advance(3000)
+    Car.said(0)
+    advance(1000)
+    Car.said(3)
+    advance(1000)
+    unit.closed, flipped = True, len(Cluster.flips)
+    advance(4000)
+    Car.said(6)
+    advance(3000)
+    unit.sticks = ["UH0"]
+    advance(5000)
+    report = beside.files["\\UH0\\iPlayView-meter.txt"].decode("ascii")
+    print(report)
+    full = report[report.index("full+map, "):]
+    decoded, shown = (int(re.search(k + r" (\d+)", full)[1]) for k in ("decoded", "shown"))
+    check("the meter counts the pictures that iPlayView decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))
+    flips = sum(int(n) for n in re.findall(r"map pictures (\d+)", report))
+    check("and those of the driver display", abs(flips - flipped) <= 2, (flips, flipped))
+    for change in ("live 1>2", "layout 4>2", "word 6>0", "app 1>0", "word 3>6", "session 1>2", "sessions 0>1", "menu 0>3", "hook 1", "map 0>1", "order -1>", "visible 1>0", "changing 0>1"):
+        check("the timeline has " + change, change in report)
+    beside.quit = True
+    advance(4000)
+    check("the meter ends", beside.ended == 0)
 
 
 def refused():
