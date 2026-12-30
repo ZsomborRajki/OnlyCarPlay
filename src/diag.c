@@ -9,7 +9,7 @@ enum {
   HIST_GROUPS = 16,
   HIST_BUCKETS = HIST_SUB * (HIST_GROUPS + 1) + 1,
   DIAG_FILE_CAP = 16384,
-  DIAG_ENTRY_CAP = 4096,
+  DIAG_ENTRY_CAP = 6144,
   STARTUP_CAP = 1024
 };
 
@@ -23,6 +23,11 @@ enum {
   M_ARRIVE_TO_DRAW,
   M_DRAW_CALL,
   M_DRAW_INT,
+  M_CALLBACK_WAIT,
+  M_RENDER_WAIT,
+  M_DECODE_TO_ENTER,
+  M_FIRST_DRAW_CALL,
+  M_STEADY_DRAW_CALL,
   M_MIRROR_CONVERT,
   M_MIRROR_FLIP_WORK,
   M_MIRROR_DECODE_TO_FLIP,
@@ -47,6 +52,11 @@ typedef struct {
 } diag_stat;
 
 typedef struct {
+  u32 count;
+  diag_bgra_probe last;
+} diag_buffer;
+
+typedef struct {
   int active;
   int ended;
   int has_data;
@@ -62,6 +72,8 @@ typedef struct {
   u64 prev_dec_out_t;
   u64 prev_draw_t;
   u64 prev_flip_t;
+  u64 post_t;
+  u64 update_t;
   u32 arrived;
   u32 decoded;
   u32 drawn;
@@ -70,6 +82,9 @@ typedef struct {
   u32 sup_dec_queue;
   u32 sup_dec_batch;
   u32 sup_gl;
+  u32 sup_callback;
+  u32 sup_render;
+  u32 sup_before_first;
   u32 skip_wait_sps;
   u32 skip_covered;
   u32 skip_gl_size;
@@ -90,6 +105,7 @@ typedef struct {
   u32 mirror_cancelled;
   u32 mirror_fail;
   u32 mirror_open_fail;
+  diag_buffer buffers[2];
   diag_hist hist[M_COUNT];
 } diag_session;
 
@@ -110,6 +126,9 @@ typedef struct {
   u32 sup_dec_queue;
   u32 sup_dec_batch;
   u32 sup_gl;
+  u32 sup_callback;
+  u32 sup_render;
+  u32 sup_before_first;
   u32 skip_wait_sps;
   u32 skip_covered;
   u32 skip_gl_size;
@@ -130,6 +149,7 @@ typedef struct {
   u32 mirror_cancelled;
   u32 mirror_fail;
   u32 mirror_open_fail;
+  diag_buffer buffers[2];
   diag_stat stats[M_COUNT];
 } diag_summary;
 
@@ -170,6 +190,11 @@ static const char *const metric_labels[M_COUNT] = {
   "arrive_to_draw [ring_read -> gl_draw_submit]",
   "draw_call [gl_draw_enter -> gl_draw_exit]",
   "draw_interval [gl_draw_submit_prev -> gl_draw_submit]",
+  "callback_wait [frame_ready_post -> on_frame]",
+  "render_wait [window_update -> after_rendering]",
+  "decode_to_enter [omx_fill_done -> gl_draw_enter]",
+  "first_draw_call [gl_draw_enter -> gl_draw_exit]",
+  "steady_draw_call [gl_draw_enter -> gl_draw_exit]",
   "mirror_convert [mirror_nv12_start -> mirror_nv12_end]",
   "mirror_flip_work [mirror_nv12_start -> dtd_flip_done]",
   "mirror_decode_to_flip [omx_fill_done -> dtd_flip_done]",
@@ -420,6 +445,8 @@ void diag_reset_intervals(void)
   cur.prev_arrive_t = 0;
   cur.prev_dec_out_t = 0;
   cur.prev_draw_t = 0;
+  cur.post_t = 0;
+  cur.update_t = 0;
   sys_lock_leave(&diag_lock);
 }
 
@@ -451,6 +478,18 @@ void diag_set_mirror_mode(int mode)
   }
   if (cur.active) {
     if (mode == DIAG_MIRROR_ON || cur.mirror_mode != DIAG_MIRROR_ON) cur.mirror_mode = mode;
+  }
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_on_bgra_probe(unsigned index, const diag_bgra_probe *probe)
+{
+  if (!diag_ready || index >= 2) return;
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    diag_buffer *buf = &cur.buffers[index];
+    buf->count = sat_add(buf->count, 1u);
+    buf->last = *probe;
   }
   sys_lock_leave(&diag_lock);
 }
@@ -499,6 +538,62 @@ void diag_on_decode_out(u64 arrive_t, u64 feed_t, u64 dec_out_t)
   sys_lock_leave(&diag_lock);
 }
 
+void diag_gl_post(void)
+{
+  if (!diag_ready || gl_view_needs_release()) return;
+  u64 now = diag_now();
+  sys_lock_enter(&diag_lock);
+  if (cur.active) cur.post_t = now;
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_gl_callback(void)
+{
+  if (!diag_ready) return;
+  u64 now = diag_now();
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    record_span_locked(M_CALLBACK_WAIT, cur.post_t, now);
+    cur.post_t = 0;
+  }
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_gl_update(void)
+{
+  if (!diag_ready) return;
+  u64 now = diag_now();
+  sys_lock_enter(&diag_lock);
+  if (cur.active && !cur.update_t) cur.update_t = now;
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_gl_render(void)
+{
+  if (!diag_ready) return;
+  u64 now = diag_now();
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    record_span_locked(M_RENDER_WAIT, cur.update_t, now);
+    cur.update_t = 0;
+  }
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_superseded_gl(void)
+{
+  if (!diag_ready) return;
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    cur.has_data = 1;
+    cur.sup_gl = sat_add(cur.sup_gl, 1u);
+    if (cur.update_t) cur.sup_render = sat_add(cur.sup_render, 1u);
+    else if (cur.post_t) cur.sup_callback = sat_add(cur.sup_callback, 1u);
+    if (!cur.drawn) cur.sup_before_first = sat_add(cur.sup_before_first, 1u);
+  }
+  sys_lock_leave(&diag_lock);
+}
+
 void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh)
 {
   if (!diag_ready) return;
@@ -507,6 +602,8 @@ void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64
     cur.has_data = 1;
     record_span_locked(M_DRAW_CALL, enter_t, exit_t);
     if (is_fresh) {
+      record_span_locked(cur.drawn ? M_STEADY_DRAW_CALL : M_FIRST_DRAW_CALL, enter_t, exit_t);
+      record_span_locked(M_DECODE_TO_ENTER, dec_out_t, enter_t);
       cur.drawn = sat_add(cur.drawn, 1u);
       record_span_locked(M_DECODE_TO_DRAW, dec_out_t, submit_t);
       record_span_locked(M_ARRIVE_TO_DRAW, arrive_t, submit_t);
@@ -564,7 +661,6 @@ void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv
 
 DIAG_ADD_FN(diag_superseded_dec_queue, sup_dec_queue)
 DIAG_INC_FN(diag_superseded_dec_batch, sup_dec_batch)
-DIAG_INC_FN(diag_superseded_gl, sup_gl)
 DIAG_ADD_FN(diag_superseded_mirror, mirror_superseded)
 
 DIAG_INC_FN(diag_skip_wait_sps, skip_wait_sps)
@@ -721,6 +817,42 @@ static void buf_stat_line(text_buf *b, const char *label, const diag_stat *st)
   buf_ch(b, '\n');
 }
 
+static void buf_probe(text_buf *b, unsigned index, const diag_buffer *buf)
+{
+  if (!buf->count) return;
+  const diag_bgra_probe *p = &buf->last;
+  buf_str(b, "\ncluster_buffer_");
+  buf_u32(b, index);
+  buf_str(b, ": probes=");
+  buf_u32(b, buf->count);
+  buf_str(b, " enabled=");
+  buf_u32(b, p->enabled);
+  buf_str(b, " writable=");
+  buf_u32(b, p->writable);
+  buf_str(b, " direct=");
+  buf_u32(b, p->direct);
+  buf_str(b, " alignment_ok=");
+  buf_u32(b, p->alignment_ok);
+  buf_str(b, " query_ok=");
+  buf_u32(b, p->query_ok);
+  buf_str(b, " mapping_ok=");
+  buf_u32(b, p->mapping_ok);
+  buf_str(b, " protection_ok=");
+  buf_u32(b, p->protection_ok);
+  buf_str(b, " mod16=");
+  buf_u32(b, p->mod16);
+  buf_str(b, " query_bytes=");
+  buf_u32(b, p->query_bytes);
+  buf_str(b, " available=");
+  buf_u32(b, p->available);
+  buf_str(b, " state=");
+  buf_u32(b, p->state);
+  buf_str(b, " type=");
+  buf_u32(b, p->type);
+  buf_str(b, " protect=");
+  buf_u32(b, p->protect);
+}
+
 static u32 format_summary(const diag_summary *s, char *out, u32 cap)
 {
   text_buf b = { out, 0, cap };
@@ -780,6 +912,14 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->sup_dec_batch);
   buf_str(&b, " gl=");
   buf_u32(&b, s->sup_gl);
+  buf_str(&b, "\ngl_superseded: callback_pending=");
+  buf_u32(&b, s->sup_callback);
+  buf_str(&b, " render_pending=");
+  buf_u32(&b, s->sup_render);
+  buf_str(&b, " other=");
+  buf_u32(&b, s->sup_gl - sat_add(s->sup_callback, s->sup_render));
+  buf_str(&b, " before_first_draw=");
+  buf_u32(&b, s->sup_before_first);
   buf_str(&b, "\ncenter_skipped: wait_sps=");
   buf_u32(&b, s->skip_wait_sps);
   buf_str(&b, " covered=");
@@ -828,6 +968,7 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->direct_flips);
   buf_str(&b, " staged=");
   buf_u32(&b, s->mirror_flips - s->direct_flips);
+  for (unsigned i = 0; i < 2; i++) buf_probe(&b, i, &s->buffers[i]);
   buf_str(&b, "\ncluster_timings_us:\n");
   for (int i = M_MIRROR_CONVERT; i < M_COUNT; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
@@ -936,6 +1077,9 @@ void diag_flush(void)
   s.sup_dec_queue = cur.sup_dec_queue;
   s.sup_dec_batch = cur.sup_dec_batch;
   s.sup_gl = cur.sup_gl;
+  s.sup_callback = cur.sup_callback;
+  s.sup_render = cur.sup_render;
+  s.sup_before_first = cur.sup_before_first;
   s.skip_wait_sps = cur.skip_wait_sps;
   s.skip_covered = cur.skip_covered;
   s.skip_gl_size = cur.skip_gl_size;
@@ -956,6 +1100,7 @@ void diag_flush(void)
   s.mirror_cancelled = cur.mirror_cancelled;
   s.mirror_fail = cur.mirror_fail;
   s.mirror_open_fail = cur.mirror_open_fail;
+  memcpy(s.buffers, cur.buffers, sizeof s.buffers);
   for (int i = 0; i < M_COUNT; i++) {
     s.stats[i].count = cur.hist[i].count;
     s.stats[i].p50_us = hist_quantile(&cur.hist[i], 50);

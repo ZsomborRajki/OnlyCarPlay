@@ -21,8 +21,10 @@ STORIES = [
     "usb_resize", "usb_split_grant", "usb_grant_unplug", "usb_split_unplug", "usb_expired_grant",
     "usb_grant_tile", "usb_grant_cancel", "usb_grant_reconnect",
     "usb_camera", "usb_call", "usb_popup", "usb_unplug", "usb_other", "usb_live", "usb_timeout",
+    "usb_early_hide", "usb_idle_hide", "usb_slow_native", "usb_slow_video", "usb_early_unplug",
+    "usb_brief_live", "usb_brief_silent", "usb_brief_cancel", "usb_established",
     "allocations", "allocations8", "allocation_failures", "allocation_recovery",
-    "autolaunch_late_grant",
+    "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand", "manual_try_again_retry",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
@@ -67,7 +69,7 @@ STORIES = [
     "unplugmidstop", "unplugmidgrant", "unplugcluster", "swapinputrect", "swapthreadrect",
     "unpluginput", "unplugscreen", "unplugboth", "unplugprevious", "unplugpending",
     "unplugowner", "unplugstream", "unplugread", "unplugreplace", "unplugnewscreen", "unplugconnected",
-    "frameburst", "framebounds", "frameresize", "frame_delay", "frame_delay8",
+    "frameburst", "framebounds", "frameresize", "frame_delay", "frame_delay8", "frame_schedule",
     "submitstop", "submitresize", "submitstuck",
     "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
@@ -78,7 +80,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "clusterstaged", "clustermixed", "clustershortmap",
+    "clusterstaged", "clustermixed", "clusterquery", "clustershortmap", "clusterbadquery",
     "clustercadence", "clusteridentical",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
@@ -391,7 +393,7 @@ owner_handoffs = []
 process_scans = []
 work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
 trace_timing = STORY in ("speed", "speed8", "frame_delay", "frame_delay8")
-track_frames = trace_timing or STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
+track_frames = trace_timing or STORY in ("frame_schedule", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
 frame_trace = FrameTrace()
 frame_trace.unit = 0x84C1
@@ -466,6 +468,7 @@ class Direct:
     gpu_delay = 80
     withhold_swaps = 0
     delay_render_until = 0
+    callback_delay = .03
     reads = 0
     imports = destroys = finishes = swap_seq = 0
     import_failure = False
@@ -602,7 +605,7 @@ class Cluster:
     dtd_opens, dtd_open_failures = 0, 0
     fail_second_pixmap = False
     restore_failures = 0
-    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed")
+    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed", "clusterquery")
     allocations, row_copies = {}, Counter()
     nocache = set()
     pause_flip = False
@@ -938,13 +941,21 @@ def on_call(_uc, at, _size, _):
         addr, out, sz = arg(0), arg(1), arg(2)
         for base_a, blk_n in sizes.items():
             if base_a <= addr < base_a + blk_n:
-                protect = 0x04
+                protect, kind, r = 0x04, 0x20000, sz
                 if addr in Cluster.buffers.values():
                     blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
+                    if STORY == "clusterbadquery":
+                        r = 0
+                        break
+                    if STORY == "clusterquery":
+                        if len(Cluster.buffers) == 1:
+                            r -= 4
+                            kind = 0
+                        else:
+                            kind = 0x1000000
                     if addr in Cluster.nocache:
                         protect |= 0x200
-                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, 0x20000)
-                r = sz
+                w32(out, base_a, base_a, 0x04, blk_n, 0x1000, protect, kind)
                 break
     elif n == "ReadFile":
         d = files[arg(0)].read(arg(2))
@@ -1426,7 +1437,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?activate@QMetaObject"):
         drawn["signals"] = drawn.get("signals", 0) + 1
         Decoder.notifications += 1
-        soon_done.append((now + .03, lambda: emit("frameReady()")))
+        soon_done.append((now + Direct.callback_delay, lambda: emit("frameReady()")))
     elif n.startswith("?show@QWindow"):
         shows.append(now)
     elif n.startswith("?requestActivate@QWindow"):
@@ -2359,7 +2370,7 @@ told = lambda: struct.unpack_from("<4I", Car.mem, Car.TOLD + 0x18)
 def connected(first_size=True):
     start(before=(lambda: None) if first_size else Car.connect, initial_state=3, wait_ms=900)
     check("launching in tile automatically requests full screen without resizing DiPO",
-          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and
+          len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400 and
           not Car.written and not Car.says and picture_size() == Car.UNIT,
           (requests, shows, props))
     requests.clear()
@@ -2566,6 +2577,9 @@ def usb_takeover():
         check("fullscreen is waiting for USB", picture_size() == Car.OURS and props["requested"], props)
         if STORY == "usb_home":
             place(3)
+        if STORY in ("usb_early_hide", "usb_idle_hide", "usb_early_unplug"):
+            place(2)
+            advance(1800 if STORY == "usb_idle_hide" else 250)
         Car.connect()
     if STORY == "usb_live":
         live()
@@ -2576,11 +2590,22 @@ def usb_takeover():
         layout = LAYOUTS[2]
     elif STORY in ("usb_connecting_home", "usb_staged"):
         place(3)
-    elif STORY not in ("usb_home", "usb_tile", "usb_live"):
+    elif STORY not in ("usb_home", "usb_tile", "usb_live", "usb_early_hide", "usb_idle_hide", "usb_early_unplug"):
         place(2)
     advance(300)
-    if STORY == "usb_timeout":
-        advance(6000)
+    if STORY in ("usb_timeout", "usb_slow_native"):
+        advance(13000 if STORY == "usb_timeout" else 6500)
+    if STORY == "usb_early_unplug":
+        Car.unplug()
+        advance(500)
+        Car.connect()
+        advance(500)
+    if STORY == "usb_slow_video":
+        Car.said(3)
+        advance(1200)
+        check("no fullscreen request while native playback is still starting", not requests, requests)
+        Car.said(6)
+        advance(600)
     Car.said(3)
     Car.phone_takes()
     native_at = now
@@ -2611,6 +2636,7 @@ def usb_cancel():
 
 usb_home = usb_connecting_home = usb_preconnected = usb_live = usb_timeout = usb_cancel
 usb_camera = usb_call = usb_popup = usb_unplug = usb_other = usb_cancel
+usb_idle_hide = usb_early_unplug = usb_cancel
 
 
 def usb_hidden():
@@ -2656,7 +2682,7 @@ def usb_hidden():
         check("the grant waits for ES 3 validation", props["requested"] and not Car.written and not Car.says, props)
         Direct.delay_render_until = 0
         emit("afterRendering()")
-    expected = (10, 244, 748, 480) if STORY == "usb_firstdraw" else (10, 56, 748, 856)
+    expected = (10, 244, 748, 480) if STORY in ("usb_firstdraw", "usb_early_hide") else (10, 56, 748, 856)
     check("fullscreen playback starts without reopening the app",
           until(lambda: props["live"] == 2 and "at" in drawn, 6500) and
           drawn["at"] == place_of(*expected), (props, Car.says, drawn))
@@ -2668,6 +2694,50 @@ def usb_hidden():
 usb_firstdraw = usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
 usb_resize = usb_split_grant = usb_grant_unplug = usb_split_unplug = usb_expired_grant = usb_hidden
 usb_grant_tile = usb_grant_cancel = usb_grant_reconnect = usb_hidden
+usb_early_hide = usb_slow_native = usb_slow_video = usb_hidden
+
+
+def usb_brief_live():
+    global layout
+    connected()
+    live()
+    if STORY == "usb_established":
+        advance(3500)
+    Car.said(3)
+    if STORY == "usb_brief_silent":
+        layout = LAYOUTS[2]
+    else:
+        place(2)
+    advance(500)
+    check("native takeover releases the app picture before any return",
+          not requests and not props["requested"] and not props["pictureHeight"] and
+          not Cluster.active() and Car.stream and Car.says == [3], (props, requests, Car.says))
+    writes = len(Car.written)
+    if STORY == "usb_brief_cancel":
+        press(2, 0)
+    if STORY in ("usb_brief_cancel", "usb_established"):
+        advance(13000)
+        check("cancel and deliberate factory handoffs keep native playback",
+              not requests and not props["requested"] and len(Car.written) == writes and Car.stream,
+              (props, requests, Car.written[writes:]))
+        return
+    check("a brief first picture still permits a single fullscreen request",
+          until(lambda: requests, 2000) and len(requests) == 1 and len(Car.written) == writes and Car.stream,
+          (props, requests, Car.written[writes:]))
+    place(4)
+    check("granted fullscreen resumes playback without a tap",
+          until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 6500), (props, Car.says))
+    if diag_enabled:
+        log = Path(real(HOME + r"data\startup.txt")).read_bytes()
+        check("startup log identifies takeover, request and grant",
+              all(log.count(b"stage=usb_" + stage + b"\n") == 1 for stage in
+                  (b"early_live", b"native", b"request", b"grant")), log)
+    place(3)
+    advance(1800)
+    check("Home remains effective after automatic return", len(requests) == 1 and not props["requested"], props)
+
+
+usb_brief_silent = usb_brief_cancel = usb_established = usb_brief_live
 
 
 def full_rate():
@@ -2678,12 +2748,12 @@ def full_rate():
 
 
 def autolaunch():
-    start(before=Car.connect, initial_state=3, wait_ms=650)
+    start(before=Car.connect, initial_state=3, wait_ms=300)
     check("tile launch waits for initial settle before requesting full screen",
           not requests and props.get("launching") == 1, (requests, shows, props))
     advance(250)
     check("tile launch requests full screen automatically after settle",
-          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and props.get("launching") == 1,
+          len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400 and props.get("launching") == 1,
           (requests, shows, props))
     place(4)
     check("full-screen CarPlay starts automatically with zero clicks",
@@ -2693,10 +2763,35 @@ def autolaunch():
           Cluster.active() and len(Cluster.writes) >= 1, (Cluster.regs, len(Cluster.writes)))
 
 
+def autolaunch_no_swap():
+    start(before=Car.connect, wait_ms=250)
+    Direct.withhold_swaps = 1
+    place(3)
+    did = did_reports[-1]
+    advance(500)
+    check("a previous tile swap cannot shorten a new transition", not requests, requests)
+    if STORY == "autolaunch_late_swap":
+        emit("frameSwapped()")
+        advance(50)
+        check("a fresh tile swap ends the extra wait", len(requests) == 1 and 500 <= requests[0] - did <= 550, requests)
+        return
+    if STORY == "autolaunch_lost_context":
+        emit("sceneGraphInvalidated()")
+        emit("frameSwapped()")
+    advance(150)
+    check("the fast path requires a swap and a validated ES 3 context", not requests, requests)
+    advance(100)
+    check("the fallback keeps the original startup window without taking over DiPO",
+          len(requests) == 1 and 700 <= requests[0] - did <= 750 and not Car.written and not Car.says, requests)
+
+
+autolaunch_late_swap = autolaunch_lost_context = autolaunch_no_swap
+
+
 def autolaunch_retry():
     start(before=Car.connect, initial_state=3, wait_ms=900)
     check("first auto full-screen request fires after settle",
-          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and props.get("launching") == 1,
+          len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400 and props.get("launching") == 1,
           (requests, shows, props))
     advance(1050)
     check("dropped first full-screen request is retried automatically",
@@ -2712,8 +2807,8 @@ def autolaunch_silent_hide():
     global layout
     start(before=Car.connect, initial_state=3, wait_ms=900)
     check("first request fires after settle",
-          len(requests) == 1 and shows and requests[0] - shows[0] >= 700, (requests, shows))
-    advance(700)
+          len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400, (requests, shows))
+    advance(350)
     layout = LAYOUTS[2]
     advance(500)
     check("silent hide before retry suppresses further requests and keeps CarPlay idle",
@@ -2722,7 +2817,7 @@ def autolaunch_silent_hide():
     place(3)
     advance(900)
     check("reopening after silent hide requests full screen once", len(requests) == 2, requests)
-    advance(700)
+    advance(350)
     layout = LAYOUTS[4]
     advance(500)
     check("silent grant to full screen suppresses redundant retry and starts CarPlay",
@@ -2737,12 +2832,12 @@ def autolaunch_slow_transition():
     advance(3350)
     emit("notifyDidSetWidgetState()")
     did_at = did_reports[-1]
-    advance(600)
+    advance(300)
     check("slow tile transition does not expire before first send",
           not requests and props.get("launching") == 1, (requests, did_reports, props))
     advance(250)
     check("first request fires cleanly after slow transition settles",
-          len(requests) == 1 and requests[0] - did_at >= 700 and props.get("launching") == 1,
+          len(requests) == 1 and 350 <= requests[0] - did_at <= 400 and props.get("launching") == 1,
           (requests, did_reports, props))
     advance(5200)
     check("full retry budget runs from the first actual send before timing out",
@@ -2803,12 +2898,12 @@ def autolaunch_reopen_after_did():
     advance(150)
     emit("notifyDidSetWidgetState()")
     did_at = did_reports[-1]
-    advance(500)
+    advance(300)
     check("startup notifyDidSetWidgetState resets the tile settle window",
           not requests and props.get("launching") == 1, (requests, did_reports, props))
     advance(350)
     check("request fires only after reportDidSetWidgetStateCompleted and settle",
-          len(requests) == 1 and requests[0] - did_at >= 700, (requests, did_reports))
+          len(requests) == 1 and 350 <= requests[0] - did_at <= 400, (requests, did_reports))
     place(4)
     check("full-screen CarPlay starts after settled startup request",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
@@ -2824,11 +2919,11 @@ def autolaunch_reopen_after_did():
           len(shows) == before_show + 1 and len(did_reports) == before_did + 1 and
           shows[-1] <= did_reports[-1] and not requests and props.get("launching") == 1,
           (shows, did_reports, requests, props))
-    advance(500)
+    advance(300)
     check("reopen waits for tile settle after DID completion", not requests, requests)
     advance(350)
     check("reopen requests full screen after DID and settle",
-          len(requests) == 1 and requests[0] - did_reports[-1] >= 700, (requests, did_reports))
+          len(requests) == 1 and 350 <= requests[0] - did_reports[-1] <= 400, (requests, did_reports))
     place(4)
     check("reopen resumes full-screen CarPlay automatically",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
@@ -2872,7 +2967,7 @@ def autolaunch_expand():
 def autolaunch_timeout():
     start(initial_state=3, wait_ms=900)
     check("initial auto full-screen request sent after settle",
-          len(requests) == 1 and shows and requests[0] - shows[0] >= 700 and props.get("launching") == 1,
+          len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400 and props.get("launching") == 1,
           (requests, shows, props))
     advance(5200)
     check("unanswered full-screen request retries a bounded number of times then times out cleanly without DiPO writes",
@@ -5386,7 +5481,7 @@ def clustercrop():
         check("mirror pixels match the 1:1 NV12 crop", uc.mem_read(buf, len(expected)) == expected)
         check("mirror stores stay within the mapped image",
               uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
-    direct = direct_bgra_enabled and STORY != "clusterstaged"
+    direct = direct_bgra_enabled and STORY not in ("clusterstaged", "clusterquery")
     flips = Counter(first for first, _ in Cluster.writes)
     check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
           set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
@@ -5409,19 +5504,44 @@ def clustercrop():
         check("reported direct and staged flips match observed row copies",
               not remainder and runs[-1]["cluster_bgra"] == {"direct": len(Cluster.flips) - staged, "staged": staged},
               runs[-1]["cluster_bgra"])
+        for i in range(2):
+            probe = runs[-1][f"cluster_buffer_{i}"]
+            unaligned = STORY == "clusterstaged" and i == 0
+            nocache = STORY in ("clusterstaged", "clustermixed") and i == 1
+            partial = STORY == "clusterquery" and i == 0
+            check(f"buffer {i} reports its own direct eligibility and mapping without addresses", probe == {
+                "probes": 1, "enabled": direct_bgra_enabled, "writable": 1,
+                "direct": direct and not nocache, "alignment_ok": not unaligned, "query_ok": not partial,
+                "mapping_ok": STORY != "clusterquery", "protection_ok": not nocache, "mod16": 4 if unaligned else 0,
+                "query_bytes": 24 if partial else 28, "available": 640 * 480 * 4, "state": 0x1000,
+                "type": (0 if partial else 0x1000000) if STORY == "clusterquery" else 0x20000,
+                "protect": 0x204 if nocache else 4,
+            }, probe)
 
 
-clustercropstock = clusterstaged = clustermixed = clustercrop
+clustercropstock = clusterstaged = clustermixed = clusterquery = clustercrop
 
 
 def clustershortmap():
     connected()
     live()
-    check("a mapping one byte short is released before rendering",
+    check("a short or unverified mapping is released before rendering",
           until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500)
           and not Cluster.writes and not Cluster.row_copies, (hex(Cluster.next_phys), Cluster.reserved))
     advance(300)
-    check("short-map failure stops further mirror attempts", not Cluster.writes and not Cluster.reserved, Cluster.writes)
+    check("mapping failure stops further mirror attempts", not Cluster.writes and not Cluster.reserved, Cluster.writes)
+    if diag_enabled:
+        place(3)
+        advance(600)
+        _, runs = parse_diag_runs()
+        probe = runs[-1]["cluster_buffer_0"]
+        check("failed queries and short mappings are distinguished from staged writes",
+              not probe["writable"] and not probe["direct"] and not probe["mapping_ok"]
+              and probe["query_ok"] == (STORY == "clustershortmap")
+              and probe["available"] == (640 * 480 * 4 - 1 if STORY == "clustershortmap" else 0), probe)
+
+
+clusterbadquery = clustershortmap
 
 
 def clusterunknown():
@@ -5964,6 +6084,42 @@ def frameburst():
 
 
 framebounds = frameresize = frameburst
+
+
+def frame_schedule():
+    global updates
+    connected()
+    live()
+    for delay in (50, 100, 220):
+        advance(100)
+        signals, renders_before = Decoder.notifications, drawn["n"]
+        Direct.delay_render_until = now + delay
+        advance(delay - 1)
+        check(f"{delay} ms hold keeps one pending callback and one update",
+              Decoder.notifications == signals + 1 and updates == 1 and drawn["n"] == renders_before,
+              (Decoder.notifications - signals, updates, drawn["n"] - renders_before))
+        advance(1)
+        check("the next draw takes the newest decoded picture",
+              drawn["n"] == renders_before + 1 and drawn["ages"][-1][1] == Decoder.made - 1, drawn["ages"][-1])
+
+    advance(100)
+    Direct.delay_render_until = now + 500
+    before = drawn["n"]
+    advance(80)
+    Car.write = lambda *_: 20
+    advance(40)
+    final = Decoder.made
+    check("one update is outstanding before simulating a lost request", updates == 1 and drawn["n"] == before)
+    updates = 0
+    Direct.delay_render_until = 0
+    advance(150)
+    check("no repeated requests while the renderer is briefly stalled", drawn["n"] == before, drawn["n"] - before)
+    advance(100)
+    check("one bounded retry presents the final still without another decoder notification",
+          Decoder.made == final and drawn["n"] == before + 1 and drawn["ages"][-1][1] == final - 1,
+          (Decoder.made, final, drawn["ages"][-1]))
+    advance(800)
+    check("a static image does not trigger a redraw loop", drawn["n"] == before + 1 and not updates)
 
 
 def backlog_boundary():
@@ -9093,6 +9249,11 @@ EXPECTED_CENTER_LABELS = [
     "arrive_to_draw [ring_read -> gl_draw_submit]",
     "draw_call [gl_draw_enter -> gl_draw_exit]",
     "draw_interval [gl_draw_submit_prev -> gl_draw_submit]",
+    "callback_wait [frame_ready_post -> on_frame]",
+    "render_wait [window_update -> after_rendering]",
+    "decode_to_enter [omx_fill_done -> gl_draw_enter]",
+    "first_draw_call [gl_draw_enter -> gl_draw_exit]",
+    "steady_draw_call [gl_draw_enter -> gl_draw_exit]",
 ]
 
 EXPECTED_CLUSTER_LABELS = [
@@ -9158,6 +9319,10 @@ def check_diag_run_schema(run, label):
           list(run["center_timings_us"]) == EXPECTED_CENTER_LABELS, list(run["center_timings_us"]))
     check(label + ": all cluster timing boundaries are clearly labeled",
           list(run["cluster_timings_us"]) == EXPECTED_CLUSTER_LABELS, list(run["cluster_timings_us"]))
+    gl = run["gl_superseded"]
+    check(label + ": GL supersessions are attributed to one wait stage",
+          gl["callback_pending"] + gl["render_pending"] + gl["other"] == run["center_superseded"]["gl"]
+          and gl["before_first_draw"] <= run["center_superseded"]["gl"], gl)
     for group in ("center_timings_us", "cluster_timings_us"):
         for metric, st in run[group].items():
             if st["n"] == 0:
@@ -9331,6 +9496,10 @@ def diag_cluster8():
 def diag_superseded_vs_failures():
     connected()
     live()
+    Direct.callback_delay = 75
+    advance(300)
+    Direct.callback_delay = .03
+    advance(100)
     Direct.delay_render_until = now + 220
     advance(220)
     Direct.delay_render_until = 0
@@ -9352,6 +9521,16 @@ def diag_superseded_vs_failures():
     _, runs1 = parse_diag_runs()
     sup = runs1[0]["center_superseded"]
     fails1 = runs1[0]["center_failures"]
+    waits = runs1[0]["gl_superseded"]
+    stats = runs1[0]["center_timings_us"]
+    check("delayed callbacks and delayed rendering attribute supersessions separately",
+          waits["callback_pending"] > 0 and waits["render_pending"] > 0 and
+          stats["callback_wait [frame_ready_post -> on_frame]"]["max"] >= 75000 and
+          stats["render_wait [window_update -> after_rendering]"]["max"] >= 200000, waits)
+    check("first draw is separated from steady fresh draws and decoder callback wait",
+          stats["first_draw_call [gl_draw_enter -> gl_draw_exit]"]["n"] == 1 and
+          stats["steady_draw_call [gl_draw_enter -> gl_draw_exit]"]["n"] == runs1[0]["center_frames"]["drawn"] - 1 and
+          stats["decode_to_enter [omx_fill_done -> gl_draw_enter]"]["n"] == runs1[0]["center_frames"]["drawn"])
     check("superseded frames are counted across ring, decoder queue, batch, and GL with zero failures",
           sup["ring"] > 0 and sup["dec_queue"] > 0 and sup["dec_batch"] > 0 and sup["gl"] > 0
           and sup["total"] == sup["ring"] + sup["dec_queue"] + sup["dec_batch"] + sup["gl"]
@@ -9510,6 +9689,7 @@ def diag_build_nomirror():
     check_diag_run_schema(run, "build-nomirror")
     check("IPLAYVIEW_DIAG_NO_MIRROR=1 skips cluster thread and DTD1 on 12.3-inch units",
           not Cluster.opened_dtd and not Cluster.writes and not cluster_kind_reads
+          and "-perf-nomirror run=" in run["header"] and not any(k.startswith("cluster_buffer_") for k in run)
           and run["session"]["mirror"] == "off (diag)"
           and run["center_frames"]["drawn"] >= 60
           and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},

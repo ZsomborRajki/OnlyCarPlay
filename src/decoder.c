@@ -863,6 +863,7 @@ static void publish_batch(omx_buf **batch, u32 count)
 #if IPLAYVIEW_DIAG
   if (sup_gl) diag_superseded_gl();
 #endif
+  if (decoder_on_frame) decoder_on_frame();
   if (wake) SetEvent(wake);
 }
 
@@ -909,13 +910,11 @@ static DWORD capture_thread(void *unused)
         continue;
       }
       if (!count) break;
-      u32 before = decoder_frames;
 #if IPLAYVIEW_DIAG
       if (pictures) publish_batch(batch, batch_t, pictures);
 #else
       if (pictures) publish_batch(batch, pictures);
 #endif
-      if (before != decoder_frames && decoder_on_frame) decoder_on_frame();
       int rejected = 0;
       for (u32 n = 0; n < count; n++) {
         omx_buf *b = batch[n];

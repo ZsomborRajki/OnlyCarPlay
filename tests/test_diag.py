@@ -13,6 +13,8 @@ PAGE = str(ROOT / "tests" / "test_page.py")
 SPEED = str(ROOT / "tests" / "test_speed.py")
 
 DIAG_STORIES = (
+    "frame_schedule",
+    "clustermixed",
     "diag_export",
     "diag_export_error",
     "diag_export_retry",
@@ -41,7 +43,7 @@ DIAG_STORIES = (
 def run(cmd, env=None):
     merged = os.environ.copy()
     for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_GRAPHICS_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR",
-                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA"):
+                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_NV12_PIPELINED", "IPLAYVIEW_CROP_CHECK"):
         merged.pop(key, None)
     if env:
         merged.update(env)
@@ -101,9 +103,23 @@ def main():
         print(run([sys.executable, UNIT, "graphics"]), end="")
         print(run([sys.executable, UNIT, "graphics_no_target"]), end="")
 
-        print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
-        run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIAG_NO_MIRROR": "1"})
+        perf = {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIRECT_BGRA": "1"}
+        print("\n== Checking per-buffer direct BGRA probes ==")
+        run([sys.executable, BUILD], perf)
+        for story in ("clustermixed", "clusterstaged", "clusterquery", "clustershortmap", "clusterbadquery"):
+            print(run([sys.executable, UNIT, story]), end="")
+
+        print("\n== Checking the pipelined performance comparison ==")
+        run([sys.executable, BUILD], {**perf, "IPLAYVIEW_NV12_PIPELINED": "1"})
         run([sys.executable, PACKAGE])
+        run([sys.executable, PAGE])
+        for story in ("clustermixed", "clusterstaged", "clustercropstock"):
+            print(run([sys.executable, UNIT, story]), end="")
+
+        print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
+        run([sys.executable, BUILD], {**perf, "IPLAYVIEW_DIAG_NO_MIRROR": "1"})
+        run([sys.executable, PACKAGE])
+        run([sys.executable, PAGE])
         print(run([sys.executable, UNIT, "diag_build_nomirror"]), end="")
     finally:
         print("\n== Restoring default build ==")

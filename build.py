@@ -21,9 +21,13 @@ PKG = OUT / "pkg"
 CONF = manifest.read_conf(APP / "app.conf")
 
 DIAG = os.environ.get("IPLAYVIEW_DIAG") == "1"
+NO_MIRROR = DIAG and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1"
+PIPELINED = os.environ.get("IPLAYVIEW_NV12_PIPELINED") == "1"
 GRAPHICS_DIAG = not DIAG and os.environ.get("IPLAYVIEW_GRAPHICS_DIAG") == "1"
 if DIAG:
-    CONF["VersionName"] += "-perf"
+    CONF["VersionName"] += "-perf-nomirror" if NO_MIRROR else "-perf"
+    if PIPELINED and not NO_MIRROR:
+        CONF["VersionName"] += "-pipelined"
 elif GRAPHICS_DIAG:
     CONF["VersionName"] += "-graphics"
 
@@ -59,7 +63,7 @@ def build_binary():
             flags.append("-D" + option + "=1")
     if GRAPHICS_DIAG:
         flags.append("-DIPLAYVIEW_GRAPHICS_DIAG=1")
-    if DIAG and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1":
+    if NO_MIRROR:
         flags.append("-DIPLAYVIEW_DIAG_NO_MIRROR=1")
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
@@ -70,7 +74,7 @@ def build_binary():
         obj = objdir / (src.stem + ".o")
         compiler = tc.cxx + ["-nostdinc++", "-Wno-unused-command-line-argument"] + tc.cxxflags if src.suffix == ".cpp" else tc.cc
         extra = ["-mfpu=neon"] if name == "nv12.c" else []
-        if name == "nv12.c" and os.environ.get("IPLAYVIEW_NV12_PIPELINED") == "1":
+        if name == "nv12.c" and PIPELINED:
             src = HERE / "tests" / "nv12_pipelined.c"
         subprocess.run(compiler + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
@@ -110,7 +114,8 @@ def package():
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     (OUT / "graphics-diag").write_text("1" if GRAPHICS_DIAG else "0")
     (OUT / "diag").write_text("1" if DIAG else "0")
-    (OUT / "diag-no-mirror").write_text("1" if DIAG and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1" else "0")
+    (OUT / "diag-no-mirror").write_text("1" if NO_MIRROR else "0")
+    (OUT / "nv12-pipelined").write_text("1" if PIPELINED else "0")
     licenses = PKG / "licenses"
     licenses.mkdir()
     shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")

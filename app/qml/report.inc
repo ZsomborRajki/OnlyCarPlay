@@ -19,7 +19,7 @@
         enabled: view.reportStatus !== 1
         x: view.compact ? action.x : 36
         y: view.compact ? action.y : 22
-        width: view.compact ? action.width : 490
+        width: view.compact ? action.width : Math.max(0, Math.min(490, appVersion.x - x - 24))
         height: view.compact ? action.height : 82
         radius: 16
         z: 1
@@ -34,6 +34,10 @@
         Text {
             objectName: "exportLabel"
             anchors.centerIn: parent
+            width: Math.max(0, parent.width - 32)
+            horizontalAlignment: Text.AlignHCenter
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 20
             text: view.reportStatus === 1 ? "Exporting..."
                   : !exportButton.feedback ? "Export report to USB"
                   : view.reportStatus === 2 ? "Report saved to USB"

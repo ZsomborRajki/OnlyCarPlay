@@ -1,5 +1,9 @@
 #include "app.h"
 
+#ifndef IPLAYVIEW_DIRECT_BGRA
+#define IPLAYVIEW_DIRECT_BGRA 0
+#endif
+
 enum {
   DISP_W = 640,
   DISP_H = 480,
@@ -205,23 +209,32 @@ static int is_our_addr(u32 a)
   return a && (a == buf_phys[0] || a == buf_phys[1]);
 }
 
-static int is_writable(const u8 *p, int *direct)
+static int is_writable(const u8 *p, int index)
 {
   mem_info m;
   memset(&m, 0, sizeof m);
   u32 addr = (u32)(size_t)p;
-  if (!addr || (addr & 3u) || addr > 0xFFFFFFFFu - DISP_BYTES) return 0;
-  DWORD queried = gfx.vquery(p, &m, sizeof m);
-  if (!queried || addr < (u32)(size_t)m.base) return 0;
-  if (m.state != 0x1000 || (m.protect & 0x101u) || !(m.protect & 0x44u)) return 0;
-  u32 off = addr - (u32)(size_t)m.base;
-#if IPLAYVIEW_DIRECT_BGRA
-  if (direct) *direct = queried == sizeof m && !(addr & 15u) && m.protect == 0x04 &&
-                        (m.type == 0x20000 || m.type == 0x40000);
-#else
-  (void)direct;
+  int valid = addr && !(addr & 3u) && addr <= 0xFFFFFFFFu - DISP_BYTES;
+  DWORD queried = valid ? gfx.vquery(p, &m, sizeof m) : 0;
+  u32 base = (u32)(size_t)m.base, off = addr - base;
+  u32 available = addr >= base && off < m.size ? m.size - off : 0;
+  int writable = queried && m.state == 0x1000 && !(m.protect & 0x101u) &&
+                 (m.protect & 0x44u) && available >= DISP_BYTES;
+  if (index >= 0) {
+    int alignment_ok = valid && !(addr & 15u);
+    int query_ok = queried == sizeof m;
+    int mapping_ok = m.state == 0x1000 && available >= DISP_BYTES && (m.type == 0x20000 || m.type == 0x40000);
+    int protection_ok = m.protect == 0x04;
+    direct_bgra[index] = IPLAYVIEW_DIRECT_BGRA && writable && alignment_ok && query_ok && mapping_ok && protection_ok;
+#if IPLAYVIEW_DIAG
+    diag_bgra_probe probe = {
+      IPLAYVIEW_DIRECT_BGRA, writable, direct_bgra[index], alignment_ok, query_ok, mapping_ok, protection_ok,
+      addr & 15u, queried, available, m.state, m.type, m.protect
+    };
+    diag_on_bgra_probe(index, &probe);
 #endif
-  return off < m.size && DISP_BYTES <= m.size - off;
+  }
+  return writable;
 }
 
 void cluster_emergency_restore(void)
@@ -283,7 +296,7 @@ static void release_surface(void)
       memset(&info, 0, sizeof info);
       if (uncovered) gfx.surf_info(0, 1, &info);
       if (uncovered && info.w == DISP_W && info.h == DISP_H &&
-          is_writable((u8 *)(size_t)info.shown, 0) && is_writable((u8 *)(size_t)info.back, 0)) {
+          is_writable((u8 *)(size_t)info.shown, -1) && is_writable((u8 *)(size_t)info.back, -1)) {
         sys_zero((void *)(size_t)info.shown, DISP_BYTES);
         sys_zero((void *)(size_t)info.back, DISP_BYTES);
       }
@@ -387,7 +400,7 @@ static int open_cluster(void)
     gfx.ugm_ctor(ugm_obj[i].body);
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
-    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, &direct_bgra[i])) {
+    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, i)) {
       int permanent = !obj_intact(&ugm_obj[i]) || ugm_opened[i];
       diag_fail_mirror_open();
       if (permanent) diag_set_mirror_mode(DIAG_MIRROR_OFF_FAILED);

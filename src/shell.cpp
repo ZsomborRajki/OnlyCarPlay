@@ -87,7 +87,7 @@ public:
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
       asked_back(false), auto_launch(true), manual_full(false), auto_full_expired(false),
-      rearm_on_open(false), tile_settled(false),
+      rearm_on_open(false), tile_swapped(false), render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), auto_full_tries(0),
       auto_full_at(0), auto_full_last_at(0), tile_ready_at(0),
@@ -164,25 +164,34 @@ public:
 
   void onDraw()
   {
+    __atomic_store_n(&render_pending, false, __ATOMIC_RELEASE);
+    diag_gl_render();
     gl_view_draw();
   }
 
   void onFrame()
   {
+    diag_gl_callback();
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
     if (gl_view_needs_release() && window_visible) {
       view->quickWindow()->update();
       return;
     }
-    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames) {
+    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames &&
+        !__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE)) {
       seen_frames = decoder_frames;
+      render_beats = 0;
+      __atomic_store_n(&render_pending, true, __ATOMIC_RELEASE);
+      diag_gl_update();
       view->quickWindow()->update();
     }
   }
 
   void notifyFrame()
   {
+    if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) && !gl_view_needs_release()) return;
     if (!__atomic_exchange_n(&frame_pending, 1, __ATOMIC_SEQ_CST)) {
+      diag_gl_post();
       QMetaObject::activate(this, &shell_meta, 0, 0);
     }
   }
@@ -191,6 +200,7 @@ public:
   {
     gl_view_poll_direct();
     awaiting_frame = false;
+    if (!changing && window_visible && last.layoutState == 3) tile_swapped = true;
     if (!frames++) {
       diag_checkpoint(DIAG_FIRST_SWAP);
       if (plain_surface) DeleteFileW(plain_marker);
@@ -211,7 +221,6 @@ public:
     usb_return = USB_RETURN_NONE;
     auto_launch = carplay_live >= 0;
     manual_full = true;
-    tile_settled = true;
     auto_full_tries = 0;
     sendFullScreenRequest(GetTickCount());
   }
@@ -245,7 +254,6 @@ public:
       setProp(P_CAN_RESTART, "canRestart", 0);
       syncLayout();
       if (last.layoutState == 3 && !carplay_busy && window_visible && !changing) {
-        tile_settled = true;
         sendFullScreenRequest(GetTickCount());
       }
       return;
@@ -293,7 +301,9 @@ protected:
 
 private:
   enum {
-    AUTO_FULL_SETTLE_MS = 700,
+    TILE_READY_MS = 350,
+    TILE_FALLBACK_MS = 700,
+    USB_RETURN_SETTLE_MS = 700,
     AUTO_FULL_RETRY_MS = 1000,
     AUTO_FULL_TIMEOUT_MS = 5000,
     AUTO_FULL_MAX_TRIES = 4
@@ -312,6 +322,7 @@ private:
 
   void syncPicture()
   {
+    __atomic_store_n(&render_pending, false, __ATOMIC_RELEASE);
     shown_key = pictureKey();
     if (shown_key) {
       asked_back = false;
@@ -326,8 +337,15 @@ private:
 
   void resetTileSettle()
   {
-    tile_settled = false;
+    tile_swapped = false;
     tile_ready_at = GetTickCount();
+  }
+
+  bool tileReady() const
+  {
+    u32 elapsed = GetTickCount() - tile_ready_at;
+    return elapsed >= TILE_FALLBACK_MS ||
+           (elapsed >= TILE_READY_MS && tile_swapped && gl_view_context_ready());
   }
 
   bool isLaunching() const
@@ -374,10 +392,6 @@ private:
 
   void tryAutoLaunch()
   {
-    if (last.layoutState == 3 && window_visible && !changing && !tile_settled &&
-        GetTickCount() - tile_ready_at >= AUTO_FULL_SETTLE_MS) {
-      tile_settled = true;
-    }
     if (covered || carplay_busy) {
       if (auto_launch || manual_full || auto_full_tries) clearAutoFull(false);
       return;
@@ -408,7 +422,7 @@ private:
     if (last.layoutState == 3) {
       expireFullScreenRequest();
       syncLaunching();
-      if ((!auto_launch && !manual_full) || !window_visible || !tile_settled) return;
+      if ((!auto_launch && !manual_full) || !window_visible || !tileReady()) return;
       u32 now = GetTickCount();
       bool send_due = auto_full_tries == 0 ||
                       (auto_full_tries < AUTO_FULL_MAX_TRIES &&
@@ -417,7 +431,7 @@ private:
       if (!send_due) return;
       syncLayout();
       if (last.layoutState == 3) {
-        if (changing || covered || carplay_busy || !window_visible || !tile_settled ||
+        if (changing || covered || carplay_busy || !window_visible || !tileReady() ||
             (!auto_launch && !manual_full) || carplay_link <= 0 || carplay_stopping() ||
             carplay_live == CARPLAY_LIVE_RESTORE_FAILED || (!manual_full && carplay_live < 0)) {
           syncLaunching();
@@ -474,7 +488,7 @@ private:
       usb_return = USB_RETURN_NATIVE;
       usb_native_at = now;
     }
-    if (last.layoutState == 4 || now - usb_native_at < AUTO_FULL_SETTLE_MS ||
+    if (last.layoutState == 4 || now - usb_native_at < USB_RETURN_SETTLE_MS ||
         carplay_stopping() || carplay_requested() || carplay_link != CARPLAY_LINK_PHONE) return;
     usb_return = USB_RETURN_SENT;
     usb_sent_at = now;
@@ -504,13 +518,10 @@ private:
       manual_full = false;
       auto_full_tries = 0;
       auto_full_expired = false;
-      tile_settled = false;
       rearm_on_open = !carplay_busy && !carplay_requested();
     } else if (l.layoutState == 3) {
-      if (prev != 3) {
-        auto_full_expired = false;
-        resetTileSettle();
-      }
+      if (prev != 3) auto_full_expired = false;
+      resetTileSettle();
       if (prev == 4) {
         auto_launch = false;
         manual_full = false;
@@ -528,7 +539,6 @@ private:
       expireFullScreenRequest();
       manual_full = false;
       auto_full_tries = 0;
-      tile_settled = false;
       if (usbRequestSent()) {
         rearm_on_open = false;
         auto_launch = fullView() && usbGrantValid();
@@ -544,7 +554,6 @@ private:
       manual_full = false;
       auto_full_tries = 0;
       auto_full_expired = false;
-      tile_settled = false;
     }
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
     setProp(P_SAFE_X, "safeX", l.x);
@@ -601,6 +610,13 @@ private:
 
   void onBeat()
   {
+    if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) &&
+        ++render_beats >= (decoder_on_frame ? 12 : 30) &&
+        __atomic_exchange_n(&render_pending, false, __ATOMIC_ACQ_REL) &&
+        shown_key && window_visible && !changing && carplay_is_showing()) {
+      seen_frames = decoder_frames;
+      view->quickWindow()->update();
+    }
     if (covered != carplay_busy) {
       covered = carplay_busy;
       if (covered) {
@@ -651,7 +667,9 @@ private:
   QIVIBuiltInSystemUI *sysui;
   int watch_timer, watch_ticks, beat_timer;
   bool changing, window_visible, loaded, awaiting_frame, asked_back;
-  bool auto_launch, manual_full, auto_full_expired, rearm_on_open, tile_settled;
+  bool auto_launch, manual_full, auto_full_expired, rearm_on_open, tile_swapped;
+  bool render_pending;
+  u8 render_beats;
   unsigned frames, blank_ticks;
   int described;
   unsigned beats, seen_frames;

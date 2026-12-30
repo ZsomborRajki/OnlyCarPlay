@@ -29,6 +29,29 @@ Check for `report_complete=1` at the end of the file. The report includes up to 
 - For `reason=restore_failed`, keep the entire `restore_failures` line. More than one step can fail. For example, `thread_read` means the app could not verify the touch thread, while `display_stream` means the stream had not stopped by the deadline.
 - Under `previous startup` and `current startup`, read the stages in file order. The tick values are device uptime in milliseconds, not wall-clock timestamps. The current process normally has no exit marker at export time.
 
+### Read center display timings
+
+Compare `first_swap` to `fullscreen_request` in the same startup section. The 350 ms minimum starts when the tile appears or finishes a transition. A fresh tile swap and a validated ES 3 context allow the shorter wait. If either is missing, the 700 ms fallback applies. Sensus still decides when to grant fullscreen.
+
+`callback_wait` measures delivery of a queued frame notification to Qt. `render_wait` measures the time from the window update request to the rendering callback. One request can cover multiple decoded frames. `decode_to_enter` measures how old a drawn frame was when drawing began. These distributions can describe different frames, so do not sum their percentiles. Use `first_draw_call` and `steady_draw_call` to distinguish initialization from later draws.
+
+`gl_superseded` groups replaced frames by whether a callback or render was pending. `before_first_draw` overlaps those counts. A replaced frame can be the expected result of keeping the newest picture when several frames arrive before a render.
+
+### Understand the driver display results
+
+`cluster_bgra` counts successful flips. `direct` uses the destination buffer directly and `staged` copies converted rows. Check `cluster_buffer_0` and `cluster_buffer_1` separately. Each records the number of probes and the **latest** result for that buffer. Both counters can be zero if the mirror never started. A missing buffer line means that buffer was never checked during the session.
+
+With `enabled=1`, a zero in any of these fields explains why the direct path was unavailable.
+
+| Field | Requirement |
+| --- | --- |
+| `alignment_ok` | Valid 16-byte alignment. `mod16` is the offset within a 16-byte block. |
+| `query_ok` | The memory query returned the full structure. A short query can leave other fields unavailable. |
+| `mapping_ok` | A committed private or mapped region has at least 1,228,800 bytes remaining for 640 × 480 BGRA pixels. |
+| `protection_ok` | The region has standard read/write permissions without additional flags. |
+
+A staged copy still requires `writable=1`. The app rejects an unsafe destination. The report includes numeric flags and sizes without recording buffer addresses.
+
 An interrupted launch may leave no completed playback session. Export the report on the next launch to capture the previous process’s last recorded checkpoint. A checkpoint identifies how far startup progressed. It cannot establish why the interface restarted.
 
 ## Collect a graphics report

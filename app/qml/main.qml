@@ -274,6 +274,7 @@ Item {
         }
 
         Text {
+            id: appVersion
             objectName: "appVersion"
             visible: !view.showing
             anchors.right: parent.right
