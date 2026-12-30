@@ -114,7 +114,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
     "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
-    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_library", "map_restore_retry", "map_allocation",
+    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -1643,10 +1643,10 @@ class Car:
         else:
             soon_done.append((now + 300, lambda: (c.put(c.SESSION, 4), c.put(c.INPUT + 0x40, 0))))
 
-    def unplug():
+    def unplug(session=1):
         if Map.on:
             Library.unplug()
-        Car.put(Car.SESSION, 1)
+        Car.put(Car.SESSION, session)
         Car.put(Car.SCREEN + 0x1C, 0)
         Car.stop()
 
@@ -7417,6 +7417,30 @@ def map_early():
     advance(1000)
     Car.connect()
     check("connected again, it has", Map.offered() and map_shown(6000))
+
+
+def map_adapter():
+    early = STORY == "map_adapter_early"
+    start(before=Car.connect if early else lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+    place(4)
+    if early:
+        advance(3000)
+        Car.unplug(2)
+        advance(1000)
+    check("the next connection is prepared with the full height",
+          until(lambda: (told() if early else picture_size()[:4]) == Car.OURS[:4], 3000))
+    for time in ("first", "second"):
+        Library.told = {}
+        Car.connect()
+        check("the %s connection is told of the driver display along with the full height" % time,
+              Car.size == (748, 856) and Map.offered(), Car.size)
+        check("the %s route is on it" % time, map_shown(9000), props)
+        advance(3000)
+        Car.unplug(2)
+        advance(1500)
+
+
+map_adapter_early = map_adapter
 
 
 def map_library():
