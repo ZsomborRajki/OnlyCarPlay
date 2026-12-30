@@ -4,6 +4,21 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 
 > **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay and OpenGL ES 3.0. Not affiliated with Volvo Cars or Apple.
 
+## v1.2.6-beta.1 for the 12.3-inch driver display
+
+Both [beta USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.1) enable `IPLAYVIEW_DIRECT_BGRA=1`. The NEON converter writes directly to each eligible mirror buffer. Other buffers use the existing row copy. Center rendering and the 8-inch bypass are unchanged. Display quality and timing still need in-car verification.
+
+While parked, follow the USB install steps below with **one** beta file. Choose **Reinstall** if prompted. Both builds share the stable package ID and version code 13. Reinstall [v1.2.5](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.5) to roll back. The Homebrew catalog stays on v1.2.5.
+
+Use the optional `-perf` package to [export a playback report](docs/graphics-diagnostic.md). In the latest beta session, `cluster_bgra` counts successful mirror flips by path. A positive `direct` count confirms use of direct writes. A positive `staged` count indicates row copies. Both counts can be positive if the two buffers have different mappings. Two zeros mean there were no successful mirror flips.
+
+To reproduce either package from this tag, run one command after setting up the local build environment. A build without the flag keeps the original copy path.
+
+```sh
+IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BB
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BC
+```
+
 ## Features
 
 - **Full-screen launch**: Opening iPlayView requests full screen (`748 x 856` at up to 60 fps) and starts CarPlay when Sensus grants it.

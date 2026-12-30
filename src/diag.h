@@ -50,7 +50,7 @@ void diag_on_frame_arrive(u64 arrive_t, u32 ring_superseded);
 void diag_on_decode_feed(u64 arrive_t, u64 feed_t);
 void diag_on_decode_out(u64 arrive_t, u64 feed_t, u64 dec_out_t);
 void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh);
-void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t);
+void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct);
 
 void diag_superseded_dec_queue(u32 count);
 void diag_superseded_dec_batch(void);
@@ -99,9 +99,9 @@ static inline void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64
 {
   (void)arrive_t; (void)dec_out_t; (void)enter_t; (void)submit_t; (void)exit_t; (void)is_fresh;
 }
-static inline void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t)
+static inline void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
 {
-  (void)arrive_t; (void)dec_out_t; (void)conv_start_t; (void)conv_end_t; (void)flip_done_t;
+  (void)arrive_t; (void)dec_out_t; (void)conv_start_t; (void)conv_end_t; (void)flip_done_t; (void)direct;
 }
 
 static inline void diag_superseded_dec_queue(u32 count) { (void)count; }

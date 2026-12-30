@@ -571,6 +571,7 @@ static int submit_frame(mirror_generation generation, int w, int h)
   int ok = reg_write_pair(buf_phys[buf_idx], buf_phys[buf_idx]);
 #if IPLAYVIEW_DIAG
   u64 flip_done_t = ok ? diag_now() : 0;
+  int direct = direct_bgra[buf_idx];
 #endif
   __sync_synchronize();
   writing_regs = 0;
@@ -589,7 +590,7 @@ static int submit_frame(mirror_generation generation, int w, int h)
     if (!read_car_surface(&a, &b, 1)) return fail_cluster();
   }
 #if IPLAYVIEW_DIAG
-  diag_on_mirror_flip(arrive_t, dec_out_t, conv_start_t, conv_end_t, flip_done_t);
+  diag_on_mirror_flip(arrive_t, dec_out_t, conv_start_t, conv_end_t, flip_done_t, direct);
 #endif
   if (++frame_count == 30) set_try_marker(0);
   return 1;

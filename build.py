@@ -106,6 +106,7 @@ def package():
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
     (OUT / "crop-check").write_text("1" if os.environ.get("IPLAYVIEW_CROP_CHECK") == "1" else "0")
+    (OUT / "direct-bgra").write_text("1" if os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" else "0")
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     (OUT / "graphics-diag").write_text("1" if GRAPHICS_DIAG else "0")
     (OUT / "diag").write_text("1" if DIAG else "0")

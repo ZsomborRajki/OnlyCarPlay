@@ -1,5 +1,7 @@
 # Collect a diagnostic report on IHU 3.2
 
+For the direct BGRA beta, use `iPlayView_v1.2.6-beta.1-perf.vbf` in the playback steps below. Check the latest `v1.2.6-beta.1-perf` session for `cluster_bgra`. The `direct` and `staged` counts sum to the number of successful mirror flips. Compare `mirror_convert`, `draw_interval` and `center_superseded` with a similar v1.2.5-perf session. Reinstall stable v1.2.5 after testing.
+
 For playback or disconnect problems, use **v1.2.5-perf**. It records timings, restoration results and startup progress. The separate **v1.2.5-graphics** build runs synthetic graphics checks. Both use the same ES 3 playback renderer as the Homebrew release. They share package ID `0x000000E5` and version code 13, so installing one replaces the current copy.
 
 ## Collect playback data

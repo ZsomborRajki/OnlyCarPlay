@@ -181,6 +181,8 @@ graphics_enabled = graphics_flag.exists() and graphics_flag.read_text() == "1"
 diag_flag = OUT / "diag"
 crop_flag = OUT / "crop-check"
 crop_enabled = crop_flag.exists() and crop_flag.read_text() == "1"
+direct_flag = OUT / "direct-bgra"
+direct_bgra_enabled = direct_flag.exists() and direct_flag.read_text() == "1"
 diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
 excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
 if not graphics_enabled:
@@ -5384,7 +5386,7 @@ def clustercrop():
         check("mirror pixels match the 1:1 NV12 crop", uc.mem_read(buf, len(expected)) == expected)
         check("mirror stores stay within the mapped image",
               uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
-    direct = os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" and STORY != "clusterstaged"
+    direct = direct_bgra_enabled and STORY != "clusterstaged"
     flips = Counter(first for first, _ in Cluster.writes)
     check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
           set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
@@ -5398,6 +5400,15 @@ def clustercrop():
               copies == expected, (copies, expected))
     check("total BGRA row-pair copies match the selected paths", sum(Cluster.row_copies.values()) == total,
           (Cluster.row_copies, total))
+    if diag_enabled:
+        place(3)
+        advance(600)
+        _, runs = parse_diag_runs()
+        # A final flip can happen while the launcher regains control.
+        staged, remainder = divmod(sum(Cluster.row_copies.values()), 240)
+        check("reported direct and staged flips match observed row copies",
+              not remainder and runs[-1]["cluster_bgra"] == {"direct": len(Cluster.flips) - staged, "staged": staged},
+              runs[-1]["cluster_bgra"])
 
 
 clustercropstock = clusterstaged = clustermixed = clustercrop
@@ -9141,6 +9152,8 @@ def parse_diag_runs():
 
 
 def check_diag_run_schema(run, label):
+    check(label + ": BGRA paths account for every mirror flip",
+          run["cluster_bgra"]["direct"] + run["cluster_bgra"]["staged"] == run["cluster_frames"]["flips"])
     check(label + ": all center timing boundaries are clearly labeled",
           list(run["center_timings_us"]) == EXPECTED_CENTER_LABELS, list(run["center_timings_us"]))
     check(label + ": all cluster timing boundaries are clearly labeled",

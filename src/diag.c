@@ -85,6 +85,7 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 mirror_flips;
+  u32 direct_flips;
   u32 mirror_superseded;
   u32 mirror_cancelled;
   u32 mirror_fail;
@@ -124,6 +125,7 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 mirror_flips;
+  u32 direct_flips;
   u32 mirror_superseded;
   u32 mirror_cancelled;
   u32 mirror_fail;
@@ -517,7 +519,7 @@ void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64
   sys_lock_leave(&diag_lock);
 }
 
-void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t)
+void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
@@ -525,6 +527,7 @@ void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv
     cur.has_data = 1;
     cur.mirror_mode = DIAG_MIRROR_ON;
     cur.mirror_flips = sat_add(cur.mirror_flips, 1u);
+    if (direct) cur.direct_flips = sat_add(cur.direct_flips, 1u);
     record_span_locked(M_MIRROR_CONVERT, conv_start_t, conv_end_t);
     record_span_locked(M_MIRROR_FLIP_WORK, conv_start_t, flip_done_t);
     record_span_locked(M_MIRROR_DECODE_TO_FLIP, dec_out_t, flip_done_t);
@@ -821,6 +824,10 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->mirror_fail);
   buf_str(&b, " open_failures=");
   buf_u32(&b, s->mirror_open_fail);
+  buf_str(&b, "\ncluster_bgra: direct=");
+  buf_u32(&b, s->direct_flips);
+  buf_str(&b, " staged=");
+  buf_u32(&b, s->mirror_flips - s->direct_flips);
   buf_str(&b, "\ncluster_timings_us:\n");
   for (int i = M_MIRROR_CONVERT; i < M_COUNT; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
@@ -944,6 +951,7 @@ void diag_flush(void)
   s.fail_dec_open = cur.fail_dec_open;
   s.fail_gl_draw = cur.fail_gl_draw;
   s.mirror_flips = cur.mirror_flips;
+  s.direct_flips = cur.direct_flips;
   s.mirror_superseded = cur.mirror_superseded;
   s.mirror_cancelled = cur.mirror_cancelled;
   s.mirror_fail = cur.mirror_fail;
