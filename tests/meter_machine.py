@@ -172,7 +172,7 @@ class Meter:
     def do_CreateFileW(self, path, access, _share, _security, how):
         path = self.wide(path)
         if access & 0x40000000:
-            assert re.fullmatch(re.escape(HOME) + r"data\\meter(\.txt|\.try|\.sample)|\\UH\d+\\iPlayView-meter(-before)?\.txt", path), "it writes " + path
+            assert re.fullmatch(re.escape(HOME) + r"data\\meter(\.txt|\.try|\.sample)|\\UH\d+\\iPlayView-meter-\d[\w.-]*\.txt", path), "it writes " + path
             assert how == 2
             if not self.unit.may_write(path):
                 return -1

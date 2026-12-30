@@ -11620,7 +11620,7 @@ def meter():
     advance(3000)
     unit.sticks = ["UH0"]
     advance(5000)
-    report = beside.files["\\UH0\\iPlayView-meter.txt"].decode("ascii")
+    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\iPlayView-meter-"))
     print(report)
     full = report[report.index("full+map, "):]
     decoded, shown = (int(re.search(k + r" (\d+)", full)[1]) for k in ("decoded", "shown"))

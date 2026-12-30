@@ -1233,11 +1233,11 @@ static int save_to_stick(const wchar_t *stick)
 {
   wchar_t path[320];
   report();
-  wsprintfW(path, L"\\%s\\iPlayView-meter.txt", stick);
+  wsprintfW(path, L"\\%s\\iPlayView-meter-" METER_VERSION ".txt", stick);
   if (!write_file(path, text, text_len)) return 0;
   file_name(path, L"meter-before.txt");
   u32 n = read_file(path, text, TEXT);
-  wsprintfW(path, L"\\%s\\iPlayView-meter-before.txt", stick);
+  wsprintfW(path, L"\\%s\\iPlayView-meter-" METER_VERSION "-before.txt", stick);
   return !n || write_file(path, text, n);
 }
 

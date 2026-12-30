@@ -14,7 +14,8 @@ from ihu.toolchain import pe_info
 from meter_machine import HOME, OUT, Meter, load
 
 HEADER = OUT / "meter" / "inc" / "meter_build.h"
-STICK = "\\UH0\\iPlayView-meter.txt"
+VERSION = re.search(r"VersionName *= *(\S+)", (ROOT / "app" / "app.conf").read_text())[1]
+STICK = f"\\UH0\\iPlayView-meter-{VERSION}.txt"
 KEPT = HOME + "data\\meter.txt"
 TRY = HOME + "data\\meter.try"
 SAMPLE = HOME + "data\\meter.sample"
@@ -246,7 +247,7 @@ class MeterTests(unittest.TestCase):
         meter = Meter(unit, files)
         run(unit, meter, 3000)
         self.plug(unit, meter)
-        self.assertEqual(files["\\UH0\\iPlayView-meter-before.txt"], b"the drive before")
+        self.assertEqual(files[STICK.replace(".txt", "-before.txt")], b"the drive before")
         self.leave(unit, meter)
 
     def test_start_guard(self):
