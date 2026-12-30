@@ -49,8 +49,6 @@ SOURCES = (
 )
 
 
-# The decoder takes 8-bit pictures only. The switches in these files choose the bit depth (8 is the default case) or
-# a codec other than H.264 (none is number 8), so a constant 8 lets the compiler drop the rest.
 ONLY_8_BIT = {"h264qpel.c": ["bit_depth"], "h264dsp.c": ["bit_depth"], "h264pred.c": ["bit_depth", "codec_id"]}
 
 
