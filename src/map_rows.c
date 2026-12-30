@@ -1,6 +1,6 @@
 #include "app.h"
 
-void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *uv, int count)
+void map_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *u, const u8 *v, int count)
 {
   static const short coeffs[4] __attribute__((aligned(8))) = { 129, 102, -25, -52 };
   if (count < 16) return;
@@ -13,7 +13,8 @@ void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, con
     "vmvn.i16 q2, #127\n"
     "vmov.i8  q11, #255\n"
     "1:\n"
-    "vld2.8   {d6, d7}, [%[uv]]!\n"
+    "vld1.8   {d6}, [%[u]]!\n"
+    "vld1.8   {d7}, [%[v]]!\n"
     "vaddw.u8 q4, q2, d6\n"
     "vaddw.u8 q5, q2, d7\n"
     "vmul.i16 q6, q4, d0[0]\n"
@@ -71,7 +72,7 @@ void nv12_two_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, con
 
     "subs     %[count], %[count], #16\n"
     "bge      1b\n"
-    : [dst0] "+r"(dst0), [dst1] "+r"(dst1), [y0] "+r"(y0), [y1] "+r"(y1), [uv] "+r"(uv), [count] "+r"(count)
+    : [dst0] "+r"(dst0), [dst1] "+r"(dst1), [y0] "+r"(y0), [y1] "+r"(y1), [u] "+r"(u), [v] "+r"(v), [count] "+r"(count)
     : [cp] "r"(cp)
     : "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7",
       "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15",

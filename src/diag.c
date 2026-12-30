@@ -29,11 +29,12 @@ enum {
   M_DECODE_TO_ENTER,
   M_FIRST_DRAW_CALL,
   M_STEADY_DRAW_CALL,
-  M_MIRROR_CONVERT,
-  M_MIRROR_FLIP_WORK,
-  M_MIRROR_DECODE_TO_FLIP,
-  M_MIRROR_ARRIVE_TO_FLIP,
-  M_MIRROR_FLIP_INT,
+  M_MAP_DECODE,
+  M_MAP_CONVERT,
+  M_MAP_FLIP_WORK,
+  M_MAP_DECODE_TO_FLIP,
+  M_MAP_ARRIVE_TO_FLIP,
+  M_MAP_FLIP_INT,
   M_COUNT
 };
 
@@ -66,7 +67,7 @@ typedef struct {
   int disconnected;
   int width;
   int height;
-  int mirror_mode;
+  int map_mode;
   u64 start_t;
   u64 end_t;
   u64 prev_arrive_t;
@@ -100,12 +101,12 @@ typedef struct {
   u32 fail_dec_refill;
   u32 fail_dec_open;
   u32 fail_gl_draw;
-  u32 mirror_flips;
+  u32 map_flips;
   u32 direct_flips;
-  u32 mirror_superseded;
-  u32 mirror_cancelled;
-  u32 mirror_fail;
-  u32 mirror_open_fail;
+  u32 map_superseded;
+  u32 map_cancelled;
+  u32 map_fail;
+  u32 map_open_fail;
   diag_buffer buffers[2];
   diag_hist hist[M_COUNT];
 } diag_session;
@@ -117,7 +118,7 @@ typedef struct {
   int disconnected;
   int width;
   int height;
-  int mirror_mode;
+  int map_mode;
   u64 duration_ms;
   u32 arrived;
   u32 decoded;
@@ -144,12 +145,12 @@ typedef struct {
   u32 fail_dec_refill;
   u32 fail_dec_open;
   u32 fail_gl_draw;
-  u32 mirror_flips;
+  u32 map_flips;
   u32 direct_flips;
-  u32 mirror_superseded;
-  u32 mirror_cancelled;
-  u32 mirror_fail;
-  u32 mirror_open_fail;
+  u32 map_superseded;
+  u32 map_cancelled;
+  u32 map_fail;
+  u32 map_open_fail;
   diag_buffer buffers[2];
   diag_stat stats[M_COUNT];
 } diag_summary;
@@ -179,8 +180,7 @@ static u64 clock_freq = 1000u;
 static int clock_is_qpc;
 static u64 tick_hi;
 static u32 tick_prev;
-static volatile int mirror_off_cached;
-static int persistent_mirror_mode;
+static int persistent_map_mode;
 static u32 run_counter;
 static diag_session cur;
 static char diag_entry[DIAG_ENTRY_CAP];
@@ -201,11 +201,12 @@ static const char *const metric_labels[M_COUNT] = {
   "decode_to_enter [omx_fill_done -> gl_draw_enter]",
   "first_draw_call [gl_draw_enter -> gl_draw_exit]",
   "steady_draw_call [gl_draw_enter -> gl_draw_exit]",
-  "mirror_convert [mirror_nv12_start -> mirror_nv12_end]",
-  "mirror_flip_work [mirror_nv12_start -> dtd_flip_done]",
-  "mirror_decode_to_flip [omx_fill_done -> dtd_flip_done]",
-  "mirror_arrive_to_flip [ring_read -> dtd_flip_done]",
-  "mirror_flip_interval [dtd_flip_done_prev -> dtd_flip_done]",
+  "map_decode [map_decode_start -> map_decoded]",
+  "map_convert [map_rows_start -> map_rows_end]",
+  "map_flip_work [map_rows_start -> dtd_flip_done]",
+  "map_decode_to_flip [map_decoded -> dtd_flip_done]",
+  "map_arrive_to_flip [map_read -> dtd_flip_done]",
+  "map_flip_interval [dtd_flip_done_prev -> dtd_flip_done]",
 };
 
 static u64 u64_div(u64 num, u64 den)
@@ -338,18 +339,6 @@ static void record_span_locked(int metric, u64 start_t, u64 end_t)
   hist_add(&cur.hist[metric], ticks_to_us(end_t - start_t));
 }
 
-static int probe_mirror_disabled(void)
-{
-#if IPLAYVIEW_DIAG_NO_MIRROR
-  return 1;
-#else
-  wchar_t w[320];
-  if (!g_data_dir) return 0;
-  wsprintfW(w, L"%sdiag.nomirror", g_data_dir);
-  return ihu_file_exists(w) ? 1 : 0;
-#endif
-}
-
 void diag_init(void)
 {
   if (diag_ready) return;
@@ -406,22 +395,15 @@ u64 diag_now(void)
   return v ? v : 1u;
 }
 
-int diag_mirror_disabled(void)
-{
-  return __atomic_load_n(&mirror_off_cached, __ATOMIC_ACQUIRE);
-}
-
 void diag_session_begin(void)
 {
   if (!diag_ready) return;
-  int off = probe_mirror_disabled();
-  __atomic_store_n(&mirror_off_cached, off, __ATOMIC_RELEASE);
   u64 now = diag_now();
   sys_lock_enter(&diag_lock);
   memset(&cur, 0, sizeof cur);
   cur.active = 1;
   cur.start_t = now;
-  cur.mirror_mode = off ? DIAG_MIRROR_OFF_DIAG : persistent_mirror_mode;
+  cur.map_mode = persistent_map_mode;
   sys_lock_leave(&diag_lock);
 }
 
@@ -470,7 +452,7 @@ void diag_reset_intervals(void)
   sys_lock_leave(&diag_lock);
 }
 
-void diag_mirror_reset_interval(void)
+void diag_map_reset_interval(void)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
@@ -489,15 +471,15 @@ void diag_set_size(int w, int h)
   sys_lock_leave(&diag_lock);
 }
 
-void diag_set_mirror_mode(int mode)
+void diag_set_map_mode(int mode)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
-  if (mode == DIAG_MIRROR_OFF_CLUSTER || mode == DIAG_MIRROR_OFF_HELD || mode == DIAG_MIRROR_OFF_FAILED) {
-    persistent_mirror_mode = mode;
+  if (mode == DIAG_MAP_OFF_SOURCE || mode == DIAG_MAP_OFF_CLUSTER || mode == DIAG_MAP_OFF_HELD || mode == DIAG_MAP_OFF_FAILED) {
+    persistent_map_mode = mode;
   }
   if (cur.active) {
-    if (mode == DIAG_MIRROR_ON || cur.mirror_mode != DIAG_MIRROR_ON) cur.mirror_mode = mode;
+    cur.map_mode = mode;
   }
   sys_lock_leave(&diag_lock);
 }
@@ -637,20 +619,28 @@ void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64
   sys_lock_leave(&diag_lock);
 }
 
-void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
+void diag_on_map_decode(u64 start, u64 end)
+{
+  if (!diag_ready) return;
+  sys_lock_enter(&diag_lock);
+  if (cur.active) record_span_locked(M_MAP_DECODE, start, end);
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
   if (cur.active) {
     cur.has_data = 1;
-    cur.mirror_mode = DIAG_MIRROR_ON;
-    cur.mirror_flips = sat_add(cur.mirror_flips, 1u);
+    cur.map_mode = DIAG_MAP_ON;
+    cur.map_flips = sat_add(cur.map_flips, 1u);
     if (direct) cur.direct_flips = sat_add(cur.direct_flips, 1u);
-    record_span_locked(M_MIRROR_CONVERT, conv_start_t, conv_end_t);
-    record_span_locked(M_MIRROR_FLIP_WORK, conv_start_t, flip_done_t);
-    record_span_locked(M_MIRROR_DECODE_TO_FLIP, dec_out_t, flip_done_t);
-    record_span_locked(M_MIRROR_ARRIVE_TO_FLIP, arrive_t, flip_done_t);
-    if (cur.prev_flip_t) record_span_locked(M_MIRROR_FLIP_INT, cur.prev_flip_t, flip_done_t);
+    record_span_locked(M_MAP_CONVERT, conv_start_t, conv_end_t);
+    record_span_locked(M_MAP_FLIP_WORK, conv_start_t, flip_done_t);
+    record_span_locked(M_MAP_DECODE_TO_FLIP, dec_out_t, flip_done_t);
+    record_span_locked(M_MAP_ARRIVE_TO_FLIP, arrive_t, flip_done_t);
+    if (cur.prev_flip_t) record_span_locked(M_MAP_FLIP_INT, cur.prev_flip_t, flip_done_t);
     cur.prev_flip_t = flip_done_t;
   }
   sys_lock_leave(&diag_lock);
@@ -682,13 +672,13 @@ void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv
 
 DIAG_ADD_FN(diag_superseded_dec_queue, sup_dec_queue)
 DIAG_INC_FN(diag_superseded_dec_batch, sup_dec_batch)
-DIAG_ADD_FN(diag_superseded_mirror, mirror_superseded)
+DIAG_ADD_FN(diag_superseded_map, map_superseded)
 
 DIAG_INC_FN(diag_skip_wait_sps, skip_wait_sps)
 DIAG_INC_FN(diag_skip_covered, skip_covered)
 DIAG_INC_FN(diag_skip_gl_size, skip_gl_size)
 DIAG_INC_FN(diag_skip_gl_probe, skip_gl_probe)
-DIAG_INC_FN(diag_mirror_cancelled, mirror_cancelled)
+DIAG_INC_FN(diag_map_cancelled, map_cancelled)
 
 DIAG_INC_FN(diag_fail_ring_invalid, fail_ring_invalid)
 DIAG_INC_FN(diag_fail_ring_lost, fail_ring_lost)
@@ -700,8 +690,8 @@ DIAG_INC_FN(diag_fail_dec_incomplete, fail_dec_incomplete)
 DIAG_INC_FN(diag_fail_dec_refill, fail_dec_refill)
 DIAG_INC_FN(diag_fail_dec_open, fail_dec_open)
 DIAG_INC_FN(diag_fail_gl_draw, fail_gl_draw)
-DIAG_INC_FN(diag_fail_mirror, mirror_fail)
-DIAG_INC_FN(diag_fail_mirror_open, mirror_open_fail)
+DIAG_INC_FN(diag_fail_map, map_fail)
+DIAG_INC_FN(diag_fail_map_open, map_open_fail)
 
 static void buf_ch(text_buf *b, char c)
 {
@@ -855,14 +845,15 @@ static const char *reason_name(int reason)
   }
 }
 
-static const char *mirror_name(int mode)
+static const char *map_name(int mode)
 {
   switch (mode) {
-    case DIAG_MIRROR_ON: return "on";
-    case DIAG_MIRROR_OFF_DIAG: return "off (diag)";
-    case DIAG_MIRROR_OFF_CLUSTER: return "off (cluster)";
-    case DIAG_MIRROR_OFF_HELD: return "off (held)";
-    case DIAG_MIRROR_OFF_FAILED: return "off (failed)";
+    case DIAG_MAP_ON: return "on";
+    case DIAG_MAP_OFF_SOURCE: return "off (no source)";
+    case DIAG_MAP_OFF_LOAD: return "off (load)";
+    case DIAG_MAP_OFF_CLUSTER: return "off (cluster)";
+    case DIAG_MAP_OFF_HELD: return "off (held)";
+    case DIAG_MAP_OFF_FAILED: return "off (failed)";
     default: return "off (idle)";
   }
 }
@@ -944,8 +935,8 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, (u32)s->width);
   buf_ch(&b, 'x');
   buf_u32(&b, (u32)s->height);
-  buf_str(&b, " mirror=");
-  buf_str(&b, mirror_name(s->mirror_mode));
+  buf_str(&b, " map=");
+  buf_str(&b, map_name(s->map_mode));
   buf_str(&b, " clock=");
   buf_str(&b, clock_is_qpc ? "qpc" : "tick");
   buf_str(&b, " freq_hz=");
@@ -1022,26 +1013,26 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_str(&b, " gl_draw=");
   buf_u32(&b, s->fail_gl_draw);
   buf_str(&b, "\ncenter_timings_us:\n");
-  for (int i = 0; i < M_MIRROR_CONVERT; i++) {
+  for (int i = 0; i < M_MAP_DECODE; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
   }
   buf_str(&b, "cluster_frames: flips=");
-  buf_u32(&b, s->mirror_flips);
+  buf_u32(&b, s->map_flips);
   buf_str(&b, " superseded=");
-  buf_u32(&b, s->mirror_superseded);
+  buf_u32(&b, s->map_superseded);
   buf_str(&b, " cancelled=");
-  buf_u32(&b, s->mirror_cancelled);
+  buf_u32(&b, s->map_cancelled);
   buf_str(&b, " failures=");
-  buf_u32(&b, s->mirror_fail);
+  buf_u32(&b, s->map_fail);
   buf_str(&b, " open_failures=");
-  buf_u32(&b, s->mirror_open_fail);
+  buf_u32(&b, s->map_open_fail);
   buf_str(&b, "\ncluster_bgra: direct=");
   buf_u32(&b, s->direct_flips);
   buf_str(&b, " staged=");
-  buf_u32(&b, s->mirror_flips - s->direct_flips);
+  buf_u32(&b, s->map_flips - s->direct_flips);
   for (unsigned i = 0; i < 2; i++) buf_probe(&b, i, &s->buffers[i]);
   buf_str(&b, "\ncluster_timings_us:\n");
-  for (int i = M_MIRROR_CONVERT; i < M_COUNT; i++) {
+  for (int i = M_MAP_DECODE; i < M_COUNT; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
   }
   return b.len;
@@ -1143,7 +1134,7 @@ void diag_flush(void)
   s.disconnected = cur.disconnected;
   s.width = cur.width;
   s.height = cur.height;
-  s.mirror_mode = cur.mirror_mode;
+  s.map_mode = cur.map_mode;
   u64 stop_t = cur.ended ? cur.end_t : now;
   s.duration_ms = cur.start_t && stop_t >= cur.start_t ? ticks_to_ms(stop_t - cur.start_t) : 0;
   s.arrived = cur.arrived;
@@ -1171,12 +1162,12 @@ void diag_flush(void)
   s.fail_dec_refill = cur.fail_dec_refill;
   s.fail_dec_open = cur.fail_dec_open;
   s.fail_gl_draw = cur.fail_gl_draw;
-  s.mirror_flips = cur.mirror_flips;
+  s.map_flips = cur.map_flips;
   s.direct_flips = cur.direct_flips;
-  s.mirror_superseded = cur.mirror_superseded;
-  s.mirror_cancelled = cur.mirror_cancelled;
-  s.mirror_fail = cur.mirror_fail;
-  s.mirror_open_fail = cur.mirror_open_fail;
+  s.map_superseded = cur.map_superseded;
+  s.map_cancelled = cur.map_cancelled;
+  s.map_fail = cur.map_fail;
+  s.map_open_fail = cur.map_open_fail;
   memcpy(s.buffers, cur.buffers, sizeof s.buffers);
   for (int i = 0; i < M_COUNT; i++) {
     s.stats[i].count = cur.hist[i].count;

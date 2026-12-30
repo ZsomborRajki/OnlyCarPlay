@@ -161,7 +161,7 @@ class Ihu:
         libs = [l for n in libnames for l in self.libs[n]]
         run_rsp(zig("lld-link"), ["/machine:arm", "/filealign:0x1000", "/subsystem:windows", "/entry:ihu_arm_entry",
                                   "/nodefaultlib", "/base:0x10000", "/merge:.rdata=.data", "/opt:ref",
-                                  "/out:" + exe] + objs + crt + libs, self.out)
+                                  "/map:" + exe + ".map", "/out:" + exe] + objs + crt + libs, self.out)
         subprocess.check_call([sys.executable, os.path.join(self.sdk, "tools", "ihu-cefix.py"), exe],
                               stdout=subprocess.DEVNULL)
         check(exe)

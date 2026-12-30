@@ -22,12 +22,6 @@ DIAG = (OUT / "diag").exists() and (OUT / "diag").read_text() == "1"
 VERSION = APP["VersionName"]
 if DIAG:
     VERSION += "-perf"
-    if (OUT / "diag-no-mirror").read_text() == "1":
-        VERSION += "-nomirror"
-    elif (OUT / "nv12-pipelined").read_text() == "1":
-        VERSION += "-pipelined"
-    elif (OUT / "uncached-bgra").read_text() == "1":
-        VERSION += "-uncached"
 elif GRAPHICS:
     VERSION += "-graphics"
 EXE = APP["ViewProcess"]
@@ -36,6 +30,9 @@ COPIES = {
     "qml/main.qml": "app/qml/main.qml",
     "licenses/GPL-2.0.txt": "LICENSE",
     "licenses/openihu.txt": "ihu/openihu/LICENSE",
+    "licenses/CarPlay-Core.txt": "third_party/carplay-core/NOTICE.txt",
+    "licenses/ffmpeg-COPYING.LGPLv2.1": "third_party/carplay-core/third_party/ffmpeg/COPYING.LGPLv2.1",
+    "licenses/ffmpeg-CREDITS": "third_party/carplay-core/third_party/ffmpeg/CREDITS",
     "licenses/NOTICE.txt": "NOTICE.txt",
 }
 
@@ -131,7 +128,7 @@ class PackageTests(unittest.TestCase):
         if DIAG:
             self.assertIn(b"iPlayView diag v" + VERSION.encode("ascii") + b" run=", exe)
         if not DIAG:
-            for diag_str in ("diag.txt".encode("utf-16le"), "diag.nomirror".encode("utf-16le"),
+            for diag_str in ("diag.txt".encode("utf-16le"),
                              "startup.txt".encode("utf-16le"), b"iPlayView diag"):
                 self.assertNotIn(diag_str, exe)
 

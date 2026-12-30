@@ -15,7 +15,8 @@ static int collect_nal(h264_frame *out, const u8 *p, u32 from, u32 to)
   if (type == 9 || type == 6) out->has_prefix = 1;
   if (type == 9 || type == 7) out->config_at = to;
   if (type == 8) out->has_pps = 1;
-  if (type == 7 && !out->sps) {
+  if (type == 7 && out->sps) out->multiple_sps = 1;
+  else if (type == 7) {
     out->sps = p + from;
     out->sps_len = to - from;
   }
@@ -324,7 +325,22 @@ int h264_can_restart(const u8 *cfg, u32 cfg_len, const u8 *frame, u32 len, u32 a
          check_recovery_ids(&ids, frame + at, len - at) && ids.idr;
 }
 
-int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
+static int limited_bt601(bit_reader *r)
+{
+  enum { UNSPECIFIED = 2, BT470_BG = 5, SMPTE_170M = 6 };
+  if (!rb_bit(r)) return !r->over;
+  if (rb_bit(r) && rb_bits(r, 8) == 255) rb_bits(r, 32);
+  if (rb_bit(r)) rb_bit(r);
+  if (!rb_bit(r)) return !r->over;
+  rb_bits(r, 3);
+  if (rb_bit(r)) return 0;
+  if (!rb_bit(r)) return !r->over;
+  rb_bits(r, 16);
+  u32 matrix = rb_bits(r, 8);
+  return !r->over && (matrix == UNSPECIFIED || matrix == BT470_BG || matrix == SMPTE_170M);
+}
+
+static int parse_sps(h264_sps *out, const u8 *nal, u32 len, int require_limited_bt601)
 {
   bit_reader r;
   u32 chroma = 1;
@@ -391,5 +407,15 @@ int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
   u32 sy = (chroma == 1 ? 2u : 1u) * (progressive ? 1u : 2u);
   out->width = (int)(mb_w * 16u) - (int)(sx * (cl + cr));
   out->height = (int)(mb_h * 16u) - (int)(sy * (ct + cb));
-  return out->width > 0 && out->height > 0;
+  return out->width > 0 && out->height > 0 && (!require_limited_bt601 || limited_bt601(&r));
+}
+
+int h264_parse_sps(h264_sps *out, const u8 *nal, u32 len)
+{
+  return parse_sps(out, nal, len, 0);
+}
+
+int h264_parse_limited_bt601_sps(h264_sps *out, const u8 *nal, u32 len)
+{
+  return parse_sps(out, nal, len, 1);
 }

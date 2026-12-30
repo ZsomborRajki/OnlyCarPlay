@@ -565,6 +565,7 @@ static DWORD carplay_worker(void *unused)
         continue;
       }
       active = 1;
+      cluster_wake();
       looked = now - 250;
     }
     dipo_state before_poll;
@@ -965,6 +966,7 @@ pump:
         live_since = now;
         covered_at = 0;
         decoder_set_cover_ts(0);
+        cluster_wake();
       }
       cam_state = CAM_NONE;
       camera_returning = CAMERA_FREE;

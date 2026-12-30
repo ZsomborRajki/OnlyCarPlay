@@ -64,9 +64,9 @@ typedef struct { int w, h, x, y, cw, ch; } stream_spec;
 
 static stream_spec want_spec, active_spec;
 static volatile int gen_asked, gen_done, running, shutdown_failed, threads_ready;
-static sys_lock dec_lock, mirror_lock;
+static sys_lock dec_lock;
 static int submitting, generation_pending;
-static HANDLE ev_work, ev_room, ev_state, ev_filled, mirror_waiter;
+static HANDLE ev_work, ev_room, ev_state, ev_filled;
 
 volatile unsigned decoder_frames;
 volatile int decoder_failed;
@@ -106,13 +106,9 @@ static u8 slot_gl_state[MAX_BUFS];
 #endif
 
 static u32 frame_ts[MAX_BUFS];
-static mirror_generation frame_gen[MAX_BUFS];
 static int frame_w, frame_h;
-static int slot_newest = -1, slot_gl = -1, slot_mirror = -1;
+static int slot_newest = -1, slot_gl = -1;
 static u32 direct_gpu_busy;
-static enum { FLIP_IDLE, FLIP_RESERVED, FLIP_OBSOLETE } mirror_flip;
-static u8 *mirror_pixels;
-static size_t mirror_bytes;
 static int capture_on, copying, rendering, recovering;
 static u32 rejected_outputs;
 static u32 cover_ts, cover_gen;
@@ -242,7 +238,7 @@ static int close_core(void)
 static void direct_maybe_return(int slot)
 {
   if (!capture_on || slot < 0 || slot >= MAX_BUFS) return;
-  if (slot == slot_newest || slot == slot_gl || slot == slot_mirror) return;
+  if (slot == slot_newest || slot == slot_gl) return;
   if (direct_gpu_busy & (1u << (unsigned)slot)) return;
   direct_back[direct_back_in++ % OUT_QUEUE] = slot;
   SetEvent(ev_filled);
@@ -299,7 +295,7 @@ static int close_omx(void)
   for (u32 t = GetTickCount(); ; Sleep(2)) {
     sys_lock_enter(&dec_lock);
     int failed = rendering < 0;
-    int busy = copying || rendering || slot_mirror >= 0;
+    int busy = copying || rendering;
     sys_lock_leave(&dec_lock);
     if (failed) return 0;
     if (!busy) break;
@@ -855,13 +851,9 @@ static void publish_batch(omx_buf **batch, u32 count)
   slot_newest = k;
   direct_maybe_return(old);
   frame_ts[k] = ts;
-  frame_gen[k] = (mirror_generation){ gen_done, start_gen };
   decoder_frames++;
-  HANDLE wake = mirror_waiter;
-  mirror_waiter = 0;
   sys_lock_leave(&dec_lock);
   if (decoder_on_frame) decoder_on_frame();
-  if (wake) SetEvent(wake);
 }
 
 static DWORD capture_thread(void *unused)
@@ -1013,7 +1005,6 @@ int decoder_prepare(void)
   if (!threads_ready) {
     if (!lock_ready) {
       sys_lock_init(&dec_lock);
-      sys_lock_init(&mirror_lock);
       lock_ready = 1;
     }
     if (!ev_room) ev_room = CreateEventW(0, 0, 0, 0);
@@ -1045,41 +1036,12 @@ void decoder_fallback_if_stalled(void)
   sys_lock_leave(&dec_lock);
 }
 
-static void retire_mirror_locked(void)
-{
-  if (mirror_flip != FLIP_RESERVED) return;
-  sys_zero(mirror_pixels, mirror_bytes);
-  __sync_synchronize();
-  mirror_flip = FLIP_OBSOLETE;
-}
-
-static void lock_generation(void)
-{
-  sys_lock_enter(&mirror_lock);
-  if (mirror_flip == FLIP_RESERVED) {
-    u32 start = GetTickCount();
-    while (mirror_flip == FLIP_RESERVED && GetTickCount() - start < 100) {
-      sys_lock_leave(&mirror_lock);
-      Sleep(2);
-      sys_lock_enter(&mirror_lock);
-    }
-    retire_mirror_locked();
-  }
-  sys_lock_enter(&dec_lock);
-}
-
-static void unlock_generation(void)
-{
-  sys_lock_leave(&dec_lock);
-  sys_lock_leave(&mirror_lock);
-}
-
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
 {
   if (!threads_ready || shutdown_failed || decoder_failed) return 0;
-  lock_generation();
+  sys_lock_enter(&dec_lock);
   if (shutdown_failed || decoder_failed) {
-    unlock_generation();
+    sys_lock_leave(&dec_lock);
     return 0;
   }
   want_spec.w = w;
@@ -1092,7 +1054,7 @@ int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
   slot_newest = -1;
   running = 1;
   request_generation_locked();
-  unlock_generation();
+  sys_lock_leave(&dec_lock);
   SetEvent(ev_room);
   SetEvent(ev_work);
   return 1;
@@ -1216,6 +1178,11 @@ int decoder_room(void)
   return QUEUE_SLOTS - (int)(q_in - q_out);
 }
 
+int decoder_backlog(void)
+{
+  return (int)(q_in - q_out);
+}
+
 int decoder_latest_frame(u32 *seq, u32 *ts)
 {
   if (!threads_ready) return 0;
@@ -1233,21 +1200,17 @@ void decoder_set_cover_ts(u32 ts)
   if (!ts) return;
   diag_reset_intervals();
   __atomic_add_fetch(&cover_gen, 1, __ATOMIC_RELEASE);
-  if (!threads_ready) return;
-  sys_lock_enter(&mirror_lock);
-  retire_mirror_locked();
-  sys_lock_leave(&mirror_lock);
 }
 
 void decoder_stop(void)
 {
   __atomic_store_n(&cover_ts, 0, __ATOMIC_RELEASE);
   if (!threads_ready) return;
-  lock_generation();
+  sys_lock_enter(&dec_lock);
   slot_newest = -1;
   running = 0;
   request_generation_locked();
-  unlock_generation();
+  sys_lock_leave(&dec_lock);
   SetEvent(ev_room);
   SetEvent(ev_work);
 }
@@ -1291,80 +1254,4 @@ int decoder_take_gl(int *w, int *h, decoder_image *image)
   }
   sys_lock_leave(&dec_lock);
   return ok;
-}
-
-static int mirror_current(mirror_generation generation)
-{
-  return running && !generation_pending && generation.decoder == gen_asked &&
-         generation.cover == __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
-}
-
-#if IPLAYVIEW_DIAG
-const u8 *decoder_take_mirror_timed(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake, u64 *arrive_t, u64 *dec_out_t)
-#else
-const u8 *decoder_take_mirror(const u8 **uv, int *w, int *h, int *pitch, u32 *seq, HANDLE wake)
-#endif
-{
-  const u8 *y = 0;
-  if (!threads_ready) return 0;
-  sys_lock_enter(&dec_lock);
-  if (capture_on && slot_newest >= 0 && mirror_current(frame_gen[slot_newest]) && decoder_frames != *seq) {
-    slot_mirror = slot_newest;
-    *w = frame_w;
-    *h = frame_h;
-    *pitch = direct_stride;
-    y = out_all[slot_mirror]->data;
-    *uv = y + direct_stride * direct_rows;
-    *seq = decoder_frames;
-#if IPLAYVIEW_DIAG
-    if (arrive_t) *arrive_t = frame_arrive_t[slot_mirror];
-    if (dec_out_t) *dec_out_t = frame_dec_out_t[slot_mirror];
-#endif
-  }
-  mirror_waiter = y ? 0 : wake;
-  sys_lock_leave(&dec_lock);
-  return y;
-}
-
-mirror_generation decoder_release_mirror(void)
-{
-  sys_lock_enter(&dec_lock);
-  int old = slot_mirror;
-  mirror_generation generation = frame_gen[old];
-  slot_mirror = -1;
-  direct_maybe_return(old);
-  sys_lock_leave(&dec_lock);
-  return generation;
-}
-
-int decoder_mirror_current(mirror_generation generation)
-{
-  sys_lock_enter(&dec_lock);
-  int current = mirror_current(generation);
-  sys_lock_leave(&dec_lock);
-  return current;
-}
-
-int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t bytes)
-{
-  sys_lock_enter(&mirror_lock);
-  int ok = mirror_flip == FLIP_IDLE && decoder_mirror_current(generation);
-  if (ok) {
-    mirror_pixels = pixels;
-    mirror_bytes = bytes;
-    mirror_flip = FLIP_RESERVED;
-  }
-  sys_lock_leave(&mirror_lock);
-  return ok;
-}
-
-int decoder_end_mirror_flip(void)
-{
-  sys_lock_enter(&mirror_lock);
-  int current = mirror_flip == FLIP_RESERVED;
-  mirror_flip = FLIP_IDLE;
-  mirror_pixels = 0;
-  mirror_bytes = 0;
-  sys_lock_leave(&mirror_lock);
-  return current;
 }

@@ -100,21 +100,18 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "clusteridle", "clusterfallback",
+    "factory_display", "map_stale", "map_loss", "map_restore_retry", "map_recovery_keyframe", "map_allocation",
+    "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order", "map_color", "map_cadence",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
-    "clustercamerastart",
     "clusterstaged", "clustermixed", "clusteruncached", "clusterquery", "clustershortmap", "clusterbadquery",
-    "clustercadence", "clusteridentical",
-    "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
-    "clustercamerablx", "clustercovercommit",
-    "cluster", "cluster8", "clusterrepair", "clusterheld",
+    "cluster", "cluster8", "clusterrepair", "factory_repair", "factory_repair_late", "factory_repair_dtd",
+    "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
-    "clustercrop", "clustercropstock",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
     "slowrelease", "restart_tile",
     "lateuiimport", "fastersteady", "es2",
@@ -150,7 +147,7 @@ STORIES = [
 
 DIRECT_STORIES = [
     "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
-    "direct_small", "direct_cluster_crop",
+    "direct_small",
     "direct_no_sampler", "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context",
     "direct_ambiguous", "direct_ambiguous_timeout", "direct_probe_stripe",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
@@ -207,12 +204,6 @@ marker = OUT / "connect-marker"
 graphics_flag = OUT / "graphics-diag"
 graphics_enabled = graphics_flag.exists() and graphics_flag.read_text() == "1"
 diag_flag = OUT / "diag"
-crop_flag = OUT / "crop-check"
-crop_enabled = crop_flag.exists() and crop_flag.read_text() == "1"
-direct_flag = OUT / "direct-bgra"
-uncached_flag = OUT / "uncached-bgra"
-uncached_bgra = uncached_flag.exists() and uncached_flag.read_text() == "1"
-direct_bgra_enabled = direct_flag.exists() and direct_flag.read_text() == "1"
 diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
 excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
 if not graphics_enabled:
@@ -222,7 +213,7 @@ else:
 if not diag_enabled:
     excluded.update(DIAG_STORIES)
 
-INTERNAL_STORIES = {"clustercost", "speed", "speed8", "clusterheld_recover", "diag_build_nomirror"}
+INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     STORIES = [s for s in STORIES if s not in excluded]
@@ -232,7 +223,7 @@ if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTER
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
@@ -361,8 +352,6 @@ class Thread:
 def run(t, result=None):
     global current, stop
     work["wakes"] += 1
-    if t is Cluster.worker and t.waits_for:
-        Cluster.wakes += 1
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -428,7 +417,7 @@ files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}
 owned_mutexes = {}
 owner_handoffs = []
 process_scans = []
-work = dict.fromkeys(("wakes", "calls", "gl", "written", "uploaded", "looks", "redraws", "code"), 0)
+work = dict.fromkeys(("wakes", "calls", "gl", "copied", "uploaded", "looks", "redraws", "code"), 0)
 trace_timing = STORY in ("speed", "speed8", "frame_delay", "frame_delay8")
 track_frames = trace_timing or STORY in ("frame_schedule", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
@@ -632,28 +621,83 @@ class Direct:
         return bytes(out)
 
 
+class Feed:
+    data = OUT.parents[1] / "third_party/carplay-core/tests/data"
+    opens, drawn = [], []
+    event = None
+    index = closes = reads = 0
+    running = True
+    failed = False
+    next_at = age = 0
+
+    @classmethod
+    def install(cls):
+        symbols = (OUT / (EXE + ".map")).read_text()
+        address = int(re.search(r"\s+navigation\s+([0-9a-f]+)\s", symbols)[1], 16)
+        w32(address, stub("map.open"), stub("map.read"), stub("map.close"))
+        units = re.split(b"\0\0\0?\1", (cls.data / "map.h264").read_bytes())
+        cls.frames, config = [], b""
+        for nal in filter(None, units):
+            kind = nal[0] & 31
+            if kind in (7, 8):
+                config += b"\0\0\0\1" + nal
+            if kind in (1, 5):
+                cls.frames.append(config + b"\0\0\0\1" + nal)
+                config = b""
+
+    @classmethod
+    def read(cls):
+        cls.reads += 1
+        if cls.failed:
+            cls.failed = False
+            return -1
+        if not cls.running or not Car.stream or now < cls.next_at:
+            return 0
+        if cls.index == len(cls.frames):
+            cls.index = 0
+        buf = cls.frames[cls.index]
+        cls.index += 1
+        cls.next_at = now + 1000 / (30 if STORY == "diag_matched_runs" else 15)
+        def wake():
+            if cls.event:
+                events[cls.event] = True
+        soon_done.append((cls.next_at, wake))
+        assert len(buf) <= arg(1)
+        w32(arg(2), (int(now) - cls.age) & 0xFFFFFFFF)
+        uc.mem_write(arg(0), buf)
+        return len(buf)
+
+    @classmethod
+    def check_image(cls):
+        assert Cluster.active()
+        pixels = uc.mem_read(Cluster.buffers[Cluster.regs[0x1B6]], 640 * 480 * 4)
+        check("the map has clear borders above and below", not any(pixels[:40*2560]) and not any(pixels[424*2560:]))
+        expected = list(map(int, (cls.data / "map.txt").read_text().splitlines()[cls.drawn[-1]].split()))
+        measured = []
+        for y in range(40, 424, 32):
+            for x in range(0, 640, 40):
+                offsets = ((row * 640 + col) * 4 for row in range(y, y + 32, 4) for col in range(x, x + 40, 4))
+                measured.append(sum(29*pixels[i] + 150*pixels[i+1] + 77*pixels[i+2] for i in offsets) / (80 * 256))
+        error = max(abs(a - b) for a, b in zip(expected, measured, strict=True))
+        check("map luminance matches the independent FFmpeg fixture", error < 4, error)
+
+
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
     kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8", "diag_cluster8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
+    try_writes = surface_opens = 0
     opened_dtd = False
-    wakes = 0
-    fail_event = False
     dtd_opens, dtd_open_failures = 0, 0
     fail_second_pixmap = False
     restore_failures = 0
-    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed", "clusteruncached", "clusterquery")
+    patterned = STORY in ("clusterstaged", "clustermixed", "clusteruncached", "clusterquery")
     allocations, row_copies = {}, Counter()
     nocache = set()
     pause_flip = False
     paused = False
     delays, flips = [], []
-    worker, wait_late = None, 0
-    motion = "scroll" if STORY in ("speed", "direct_cluster_crop", "clustercadence", "diag_matched_runs") else None
-    y, u, v, samples = 80, 128, 128, 0
-    sources = set()
-
     @classmethod
     def active(cls):
         return cls.regs[0x1B6] in cls.buffers and cls.regs[0x1B6] == cls.regs[0x1B7]
@@ -737,7 +781,7 @@ def omx_state(d, new):
 
 
 profile = None
-if STORY.startswith("allocation") or STORY == "backlog_boundary":
+if STORY.startswith("allocation") or STORY in ("backlog_boundary", "map_loss", "frame_delay", "frame_delay8"):
     from allocation_profile import AllocationProfile
     profile = AllocationProfile()
 
@@ -780,7 +824,19 @@ def on_call(_uc, at, _size, _):
             Car.yield_after_read = False
             return pause("let the ring guard handle the resolution change", now + 1)
         return
-    if n == "GetTickCount":
+    if n == "map.open":
+        assert (arg(0), arg(1), arg(2)) == (640, 384, 15)
+        Feed.opens.append((now, len(Car.sent)))
+        Feed.event = arg(3)
+        Feed.index = 0
+        Feed.next_at = now
+        r = 1
+    elif n == "map.read":
+        r = Feed.read()
+    elif n == "map.close":
+        Feed.event = None
+        Feed.closes += 1
+    elif n == "GetTickCount":
         r = int(now) & 0xFFFFFFFF
     elif n == "QueryPerformanceFrequency":
         uc.mem_write(arg(0), struct.pack("<Q", qpc_freq))
@@ -803,7 +859,7 @@ def on_call(_uc, at, _size, _):
         spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
-        work["written"] += count
+        work["copied"] += count
         if count == 640 * 8:
             for phys, buf in Cluster.buffers.items():
                 if buf <= dst < buf + 640 * 480 * 4:
@@ -826,9 +882,7 @@ def on_call(_uc, at, _size, _):
     elif n == "Sleep":
         return pause("Sleep", now + max(1, arg(0)))
     elif n == "CreateEventW":
-        fail = Cluster.fail_event and not arg(1) and not arg(3)
-        if fail:
-            Cluster.fail_event = False
+        fail = False
         if not arg(3) and "DIPOQUEUEMEM" in files.values():
             Decoder.event_count += 1
             if Decoder.event_count in (1, 4):
@@ -879,8 +933,6 @@ def on_call(_uc, at, _size, _):
         if STORY == "inactivewait" and current is Car.poll_worker:
             Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
-        if current is Cluster.worker and ms != 0xFFFFFFFF:
-            ms += Cluster.wait_late
         return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: events.get(e), end)
     elif n in ("GetLocalTime", "GetSystemTime"):
         uc.mem_write(arg(0), struct.pack("<8H", 2026, 12, 6, 26, 12, 30, 15, 0))
@@ -919,6 +971,8 @@ def on_call(_uc, at, _size, _):
         else:
             p = changes(name) if w else real(name)
             try:
+                if w and name.endswith("plane.try"):
+                    Cluster.try_writes += 1
                 if w and name.endswith("startup.txt") and startup_faults[:1] == ["create" if how == 2 else "append"]:
                     startup_faults.pop(0)
                     raise OSError()
@@ -941,11 +995,6 @@ def on_call(_uc, at, _size, _):
             r = int(wstr(arg(2)) == "11.103")
         elif code == 0x8000000C:
             reg = u32(arg(2))
-            if reg == 0x27D:
-                Cluster.samples += 1
-            if STORY in ("clusterprecommit", "clustercovercommit", "clusteridentical") and Cluster.pause_flip and reg == 0x27D:
-                Cluster.paused = True
-                return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             w32(arg(4), Cluster.regs[reg])
             w32(arg(6), 4)
             if reg == 0x1B6 and Cluster.flips and Cluster.delays:
@@ -956,25 +1005,20 @@ def on_call(_uc, at, _size, _):
         elif code == 0x80000008:
             assert u32(arg(2)) == 2
             r1, v1, r2, v2 = u32(arg(2) + 4), u32(arg(2) + 8), u32(arg(2) + 16), u32(arg(2) + 20)
-            if STORY in ("clusterblx", "clustercamerablx") and not Cluster.writes:
-                if STORY == "clustercamerablx":
-                    assert now_is("live", "covered") == (3, 1)
-                else:
-                    assert now_is("live", "pictureHeight") == (2, 480)
-                assert bytes(uc.mem_read(arg(2), arg(3))) == Cluster.request
-                buf = Cluster.buffers[v1]
-                Cluster.retired = not any(uc.mem_read(buf, sizes[buf]))
             if Cluster.pause_flip and v1 in Cluster.buffers:
                 Cluster.pending = arg(2), bytes(uc.mem_read(arg(2), arg(3))), v1
                 Cluster.paused = True
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             if Cluster.restore_failures and (v1, v2) == Cluster.CARS:
                 Cluster.restore_failures -= 1
+                if STORY == "map_restore_retry" and not Feed.running:
+                    Feed.index = 0
+                    Feed.running = True
             else:
                 Cluster.regs[r1], Cluster.regs[r2] = v1, v2
                 Cluster.writes.append((v1, v2))
                 if v1 in Cluster.buffers:
-                    Cluster.worker = current
+                    Feed.drawn.append(Feed.index - 1)
                     Cluster.flips.append(now)
                 if STORY in ("speed", "speed8"):
                     flips.append((now, r1, v1, r2, v2))
@@ -1127,6 +1171,7 @@ def on_call(_uc, at, _size, _):
         if STORY == "diag_tick_fallback" and symbol in ("QueryPerformanceCounter", "QueryPerformanceFrequency"):
             r = 0
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
+        Cluster.surface_opens += 1
         w32(arg(0) + 8, 2)
         w32(arg(0) + 32, Cluster.CARS[0], Cluster.CARS[1])
         r = 1
@@ -2212,39 +2257,6 @@ def decode(d_):
         if out_va in Direct.seen[-2:]:
             Direct.overwrite_errors.append(out_va)
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
-        if STORY == "cluster" and p[12] >= 748 and p[13] >= 856:
-            y_base = u32(out + 8)
-            uv_base = y_base + p[14] * p[15]
-            uc.mem_write(y_base, b"\x10" * (p[14] * p[13]))
-            uc.mem_write(uv_base, b"\x80" * (p[14] * (p[13] // 2)))
-            for rx, ry, val in ((54, 338, 235), (53, 338, 120), (54, 337, 120),
-                                (154, 538, 80), (693, 817, 160), (694, 817, 235), (693, 818, 235)):
-                uc.mem_write(y_base + ry * p[14] + rx, bytes([val]))
-        elif STORY == "small":
-            stride = p[14]
-            y_base = u32(out + 8)
-            uv_base = y_base + stride * p[15]
-            top = 0 if p[13] == 480 else 338
-            for x, y, uv in ((54, top, (112, 152)), (692, top + 478, (152, 112))):
-                uc.mem_write(y_base + y * stride + x, bytes([80, 100]))
-                uc.mem_write(y_base + (y + 1) * stride + x, bytes([120, 140]))
-                uc.mem_write(uv_base + (y // 2) * stride + x, bytes(uv if top == 0 else uv[::-1]))
-        if Cluster.patterned:
-            pitch, rows = p[14:16]
-            padding = bytes(pitch - 748)
-            luma = b"".join(row + padding for row in Cluster.luma)
-            chroma = b"".join(row + padding for row in Cluster.chroma)
-            repeats = rows // len(Cluster.luma)
-            uc.mem_write(u32(out + 8), luma * repeats + chroma * repeats)
-        elif STORY in ("clusterfresh", "clusterstatic", "clusterresize", "clusterblx", "clustercamerablx"):
-            pixels = p[14] * p[15]
-            uc.mem_write(u32(out + 8), bytes([17 + d_.made]) * pixels + b"\x80" * (pixels // 2))
-            if STORY == "clusterstatic":
-                d_.deaf = True
-        if STORY in ("clusteridle", "clusterfallback"):
-            outputs.append(now)
-            uc.mem_write(out_va + 338 * p[14] + 54, bytes([17 + d_.made % 200]))
-            uc.mem_write(out_va + (p[15] + 169) * p[14] + 54, b"\x80\x80")
         if STORY == "direct_probe_stripe":
             pixels = p[14] * p[15]
             uc.mem_write(out_va, b"\x10" * pixels + b"\x80" * (pixels // 2))
@@ -2252,7 +2264,7 @@ def decode(d_):
             row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
             for r_i in range(407, 413):
                 uc.mem_write(out_va + r_i * p[14], row_y)
-        elif not Cluster.patterned and not (STORY == "clusterresize" and p[13] == 480):
+        else:
             frame_id = d_.made + 1
             row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
             row_uv = bytes(64 + ((x * 29 + frame_id * 11) % 128) for x in range(p[14]))
@@ -2260,23 +2272,10 @@ def decode(d_):
                 row_y = bytes((16, 235)) * (p[14] // 2)
                 row_uv = bytes((128,)) * p[14]
             band = 160 if p[13] >= 176 else 0
-            if STORY in ("frame_delay", "frame_delay8") and p[13] >= 856:
-                band = 338
             for r_i in range(16):
                 uc.mem_write(out_va + (band + r_i) * p[14], row_y)
             for r_i in range(max(0, band // 2 - 1), min(p[15] // 2, (band + 16) // 2 + 1)):
                 uc.mem_write(out_va + (p[15] + r_i) * p[14], row_uv)
-        if Cluster.motion and p[13] >= 856:
-            pitch, rows = p[14:16]
-            crop = out_va + 338 * pitch
-            if Cluster.motion == "scroll":
-                uc.mem_write(crop, row_y * 480)
-            elif Cluster.motion == "map":
-                uc.mem_write(crop + 240 * pitch + 372, bytes([16 + (d_.made // 12) % 220]) * 8)
-            elif STORY == "clusteridentical":
-                Cluster.sources.add(out_va)
-                uc.mem_write(crop + 479 * pitch + 693, bytes([Cluster.y, d_.made % 256]))
-                uc.mem_write(out_va + (rows + 408) * pitch + 692, bytes([Cluster.u, Cluster.v]))
         if track_frames:
             seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
             uc.mem_write(out_va + 4, struct.pack("<I", seq))
@@ -2426,6 +2425,11 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None):
     cmd = alloc(256)
     wput(cmd, '0x00000004 0x000000E5 "" "" 0:3:1:0:0x0a:2')
     Car.begin()
+    if STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
+        "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster", "build_0f5d5c05",
+        "diag_matched_runs", "diag_cluster8", "frame_delay", "frame_delay8",
+    ):
+        Feed.install()
     before()
     failed = STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl") or (
         not graphics_enabled and STORY in MISSING_RENDERER)
@@ -3274,7 +3278,7 @@ def autolaunch():
     check("full-screen CarPlay starts automatically with zero clicks",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
     advance(1200)
-    check("driver display mirroring engages automatically on 12.3-inch cluster",
+    check("driver display map engages automatically on 12.3-inch cluster",
           Cluster.active() and len(Cluster.writes) >= 1, (Cluster.regs, len(Cluster.writes)))
 
 
@@ -3609,18 +3613,6 @@ def edge(w, h):
           Car.normalized == [((w - 1) / w, (h - 1) / h)] * 2, Car.normalized)
 
 
-def check_cluster_crop(height):
-    check(f"driver display mirrors the 748x{height} frame", Cluster.active(), Cluster.regs)
-    buf = Cluster.buffers[Cluster.regs[0x1B6]]
-    warm = (0xFF713D2A, 0xFF885542, 0xFF9F6C59, 0xFFB78370)
-    cool = (0xFF314E7B, 0xFF486592, 0xFF607DA9, 0xFF7794C1)
-    first, last = (warm, cool) if height == 480 else (cool, warm)
-    for x, y, expected in ((0, 0, first), (638, 478, last)):
-        pixels = tuple(u32(buf + ((y + dy) * 640 + x + dx) * 4) for dy in range(2) for dx in range(2))
-        check(f"748x{height} 1:1 crop preserves 2x2 chroma at ({x}, {y})",
-              pixels == expected, [hex(pixel) for pixel in pixels])
-
-
 def small():
     connected(first_size=False)
     check("an iPhone that was there before keeps its size, touches with it, and that is said", now_is("car", "size") == (2, 1) and picture_size() == Car.UNIT and told() == Car.OURS[:4], (props, told()))
@@ -3632,14 +3624,14 @@ def small():
     check("touches count from the small picture's corner", Car.touches == [(1, 0, 0), (0, 747, 479)], Car.touches)
     check("the unit's player gets every picture of its own size", len(Car.sent) - Car.played < 2 and Car.player in ("waits", "reads"), (Car.played, len(Car.sent)))
     edge(748, 480)
-    check_cluster_crop(480)
+    check("preconnected playback cannot populate the driver display", Cluster.restored())
     Car.unplug()
     advance(1500)
     check("the iPhone is pulled out: now the size is set", now_is("car", "size", "live") == (1, 2, 0) and picture_size() == Car.OURS and Decoder.freed == 1 and Car.says == [3], (props, Car.says))
     Car.connect()
     check("and comes back with the full size, shown at once", until(lambda: props["pictureHeight"] == 856, 6000) and drawn["at"] == place_of(10, 56, 748, 856), props)
     edge(748, 856)
-    check_cluster_crop(856)
+    check("resized center video stays on the center display", Cluster.restored())
 
 
 def menu():
@@ -4865,7 +4857,7 @@ swapthreadrect = swapinputrect
 def unplugcluster():
     connected()
     live()
-    check("mirror active", until(Cluster.active, 1500))
+    check("map active", until(Cluster.active, 1500))
     Cluster.restore_failures = 1000
     Car.unplug()
     advance(9500)
@@ -4980,7 +4972,7 @@ def check_clean_exit(freed=1):
 def clusterrestoreonce():
     connected()
     live()
-    check("mirror owns the display before shutdown", until(Cluster.active, 1500), Cluster.regs)
+    check("map owns the display before shutdown", until(Cluster.active, 1500), Cluster.regs)
     Cluster.restore_failures = 1 if STORY == "clusterrestoreonce" else 1000
     host_quit()
     advance(5000)
@@ -6211,22 +6203,296 @@ def clock():
     check("and after the iPhone was unplugged", tap())
 
 
+def factory_display():
+    connected()
+    live()
+    advance(2200)
+    check("the packaged build leaves the factory display alone without a provider",
+          drawn["n"] >= 120 and not cluster_kind_reads and not Cluster.opened_dtd and
+          not Cluster.writes and not Cluster.reserved and not Feed.opens)
+    place(3)
+    advance(1200)
+    if diag_enabled:
+        _, runs = parse_diag_runs()
+        check("the report distinguishes a missing provider from an idle provider",
+              runs[-1]["session"]["map"] == "off (no source)", runs[-1]["session"])
+
+
+def map_stale():
+    Feed.age = 1500
+    connected()
+    live()
+    advance(500)
+    check("expired packets cannot acquire the display", Feed.reads and not Cluster.opened_dtd)
+    Feed.age = 0
+    Feed.index = 0
+    check("fresh guidance starts at a clean keyframe", until(Cluster.active, 500))
+    Feed.age = 1500
+    check("expired guidance returns the display to Volvo immediately", until(Cluster.restored, 300))
+
+
+def map_loss():
+    connected()
+    check("the map is requested before phone video without a user setting", Feed.opens and not Car.sent)
+    live()
+    check("a real map packet opens the plane", until(Cluster.active, 1200))
+    advance(300)
+    Feed.check_image()
+    peak = profile.peak
+    Feed.running = False
+    check("silent map releases the plane and leaves center playback active",
+          until(Cluster.restored, 1800) and props["live"] == 2 and not profile.counts()["plane"])
+    advance(200)
+    count = len(Cluster.flips)
+    Feed.running = True
+    advance(200)
+    check("inter pictures after loss cannot revive stale guidance", len(Cluster.flips) == count)
+    Feed.index = 0
+    check("a new route starts from a clean random access point", until(Cluster.active, 500))
+    Feed.failed = True
+    Feed.running = False
+    check("route end immediately restores the car display", until(Cluster.restored, 300))
+    place(3)
+    advance(1200)
+    check("no map memory retained on Home", profile.counts() == {"other": 4, "queue": 24, "ring": 1}, profile.counts())
+    print("map peak tracked bytes", peak)
+
+
+def map_restore_retry():
+    connected()
+    live()
+    check("map is active before the stall", until(Cluster.active, 500))
+    Feed.running = False
+    Cluster.restore_failures = 100
+    check("a fresh keyframe arrives as the stale map fails to restore",
+          until(lambda: Feed.running, 2000) and props["live"] == 2, props)
+    symbols = (OUT / (EXE + ".map")).read_text()
+    released = int(re.search(r"\s+cluster_released\s+([0-9a-f]+)\s", symbols)[1], 16)
+    check("failed cleanup keeps both surfaces reserved and the lease held",
+          not call(released | 1) and Cluster.active() and len(Cluster.reserved) == 2 and
+          os.path.exists(real(HOME + "data\\plane.own")))
+    running.append("Lysview.exe")
+    advance(3200)
+    check("a rival cannot take ownership while a restore is pending",
+          props["stopping"] and not owner_handoffs and Cluster.active(), (props, owner_handoffs))
+    Cluster.restore_failures = 0
+    check("handoff completes only after both registers and surfaces are released",
+          until(lambda: props["car"] == -3, 2500) and owner_handoffs == [(Cluster.CARS, set())],
+          (props, owner_handoffs))
+
+
+def map_recovery_keyframe():
+    connected()
+    live()
+    check("initial keyframe supplies the parameter sets", until(Cluster.active, 500))
+    Feed.running = False
+    check("a silent stall releases the display but keeps the feed open", until(Cluster.restored, 1800) and Feed.event)
+    original = Feed.frames[0]
+    start_code = b"\0\0\0\1"
+    idr, = [start_code + nal for nal in original.split(start_code) if nal and (nal[0] & 31) == 5]
+    Feed.frames = [Feed.frames[1]]
+    Feed.index = 0
+    Feed.running = True
+    advance(300)
+    check("inter pictures alone cannot restart a stalled feed", Cluster.restored())
+    Feed.frames = [idr]
+    check("an IDR with matching dependencies resumes the same feed",
+          until(Cluster.active, 800) and len(Feed.opens) == 1 and not Feed.closes)
+    Feed.check_image()
+    Feed.failed = True
+    check("an explicit discontinuity returns the display to Volvo", until(Cluster.restored, 500))
+    advance(500)
+    check("a new route cannot borrow parameter sets from the previous route", Cluster.restored())
+    Feed.frames = [original]
+    check("new parameter sets and an IDR restart playback", until(Cluster.active, 500))
+    Car.unplug()
+    check("disconnect closes the feed", until(lambda: Cluster.restored() and not Feed.event, 1500))
+    Feed.frames = [idr]
+    Car.connect()
+    check("a new connection opens the provider", until(lambda: Feed.event, 6000))
+    advance(1000)
+    check("the new provider cannot reuse headers from a closed feed", Cluster.restored() and props["live"] == 2, props)
+    Feed.frames = [original]
+    check("a complete keyframe starts the new feed", until(Cluster.active, 500))
+
+
+def map_allocation():
+    Cluster.fail_second_pixmap = True
+    connected()
+    live()
+    check("one surface is freed when the second allocation fails",
+          until(lambda: not Cluster.fail_second_pixmap and Cluster.restored(), 1000) and not Cluster.writes)
+    place(3)
+    advance(1200)
+    place(4)
+    live()
+    check("next playback can acquire both surfaces", until(Cluster.active, 1200) and len(Cluster.reserved) == 2)
+
+
+def map_absent():
+    Feed.running = False
+    connected()
+    live()
+    advance(2200)
+    check("center alone never owns the map plane", drawn["n"] >= 120 and not Cluster.opened_dtd and not Cluster.writes)
+    Feed.running = True
+    check("late map appears independently of the center", until(Cluster.active, 500))
+    Car.unplug()
+    check("disconnect closes the map source and surfaces", until(lambda: Cluster.restored() and Feed.event is None, 1500))
+    Car.connect()
+    check("reconnecting starts a fresh map", until(Cluster.active, 6000))
+
+
+def map_late():
+    Feed.running = False
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    advance(600)
+    check("already connected center keeps factory cluster", not Cluster.opened_dtd)
+    Feed.running = True
+    check("a valid late map can accompany a stock height center", until(Cluster.active, 1000))
+    Feed.check_image()
+
+
+def map_invalid():
+    connected()
+    Feed.frames = [b"\0\0\0\1\x65", b"\0\0\0\1\xff", b"bad", Feed.frames[1]]
+    live()
+    advance(500)
+    check("bad headers and missing map dependencies leave center playback alone",
+          not Cluster.opened_dtd and Feed.reads and drawn["n"] > 20)
+
+
+def map_color():
+    connected()
+    original = Feed.frames[0]
+    start_code = b"\0\0\0\1"
+    _, sps, rest = original.split(start_code, 2)
+    assert sps[0] & 31 == 7
+
+    def tagged(full_range, matrix):
+        signal = bytes((0xB7 if full_range else 0xB5, 2, 2, matrix))
+        header = bytes.fromhex("6764001eacb405018d80") + signal + bytes.fromhex("40000003004000000f03c58ba8")
+        return start_code + header + start_code + rest
+
+    Feed.frames = [tagged(True, 6)]
+    live()
+    advance(500)
+    check("full-range map video leaves Volvo in control", Feed.reads and not Cluster.dtd_opens and drawn["n"] > 20)
+    Feed.frames = [tagged(False, 6)]
+    check("limited BT.601 map video is accepted", until(Cluster.active, 500))
+    Feed.frames = [tagged(False, 1)]
+    check("a change to BT.709 restores the factory display", until(Cluster.restored, 500))
+    Feed.frames = [start_code + original.rsplit(start_code, 1)[1]]
+    advance(300)
+    check("a bare IDR cannot reuse headers from before the color change", Cluster.restored())
+    Feed.frames = [tagged(False, 5)]
+    check("a compatible keyframe resumes the map", until(Cluster.active, 500))
+    Feed.frames = [start_code + sps + tagged(True, 6)]
+    check("a second SPS cannot introduce full range", until(Cluster.restored, 500))
+    Feed.frames = [original]
+    check("unspecified video metadata uses limited BT.601", until(Cluster.active, 500))
+
+
+def map_call():
+    connected()
+    live()
+    check("map starts", until(Cluster.active, 1000))
+    Car.menu(1)
+    check("phone call releases both surfaces", until(Cluster.restored, 1000))
+    Car.menu(3)
+    check("return from call starts a new map", until(Cluster.active, 5000))
+    place(3)
+    check("Home restores factory state", until(lambda: Cluster.restored() and Feed.event is None, 1000))
+
+
+def map_race():
+    connected()
+    live()
+    check("map starts", until(Cluster.active, 1000))
+    Cluster.pause_flip = True
+    check("one flip is in flight", until(lambda: Cluster.paused, 300))
+    Car.menu(0)
+    advance(400)
+    Cluster.pause_flip = False
+    check("a late flip releases on camera cover", until(Cluster.restored, 500))
+    count = len(Cluster.flips)
+    advance(300)
+    check("no further map flips under camera", len(Cluster.flips) == count)
+
+
+def map_cadence():
+    connected()
+    live()
+    check("map playback starts before timing", until(Cluster.active, 500))
+    Cluster.delays = [20] * 40
+    initial = len(Cluster.flips)
+    center = drawn["n"]
+    advance(2000)
+    count = len(Cluster.flips) - initial
+    check("20 ms of flip work fits within the 15 fps map period",
+          29 <= count <= 31 and drawn["n"] - center >= 119, (count, drawn["n"] - center))
+
+
+def map_order():
+    Cluster.regs[0x27D] = 0
+    connected()
+    live()
+    advance(800)
+    check("a hidden factory map needs no surfaces or repeated markers",
+          Cluster.dtd_opens == 1 and not Cluster.writes and Cluster.restored() and
+          not Cluster.surface_opens and Cluster.try_writes <= 1 and not os.path.exists(real(HOME + "data\\plane.try")))
+    Feed.running = False
+    Cluster.regs[0x27D] = 0x20
+    check("the latest fresh map appears when the layer becomes visible", until(Cluster.active, 500))
+    Feed.running = True
+    Cluster.regs[0x27D] = 0
+    check("losing the layer restores factory surfaces", until(Cluster.restored, 500))
+    previous = Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)
+    advance(800)
+    check("hidden playback leaves the factory display alone",
+          previous == (Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)))
+    Cluster.regs[0x27D] = 0x20
+    check("the map resumes again in the same session", until(Cluster.active, 500))
+    if diag_enabled:
+        place(3)
+        advance(600)
+        _, runs = parse_diag_runs()
+        check("hidden layers are not open failures", runs[-1]["cluster_frames"]["open_failures"] == 0)
+
+
+def map_load():
+    connected()
+    live()
+    check("map starts before center congestion", until(Cluster.active, 1000))
+    Decoder.delay = 5000
+    check("sustained backlog releases the plane first", until(Cluster.restored, 1500) and Feed.event)
+    reads = Feed.index
+    advance(180)
+    check("decoding continues briefly without flipping", Feed.index > reads and Cluster.restored())
+    check("persistent congestion stops the source", until(lambda: Feed.event is None, 600))
+    Decoder.delay = 0
+    advance(700)
+    check("the map stays suspended on the same connection", Feed.event is None and Cluster.restored())
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("fresh connection recovers both displays", until(Cluster.active, 6000), props)
+
+
 def cluster():
     connected()
     check("driver display does not touch DTD1: before CarPlay is live and exposes no toggle properties",
           not Cluster.writes and not Cluster.opened_dtd and "cluster" not in props and "settingsOpen" not in props, props)
     live()
     advance(2800)
-    check("active CarPlay mirrors 640x480 frames to driver display and clears plane.try",
+    check("independent map updates the driver display and clears plane.try",
           Cluster.active() and len(Cluster.writes) >= 30 and
           os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
           (len(Cluster.writes), hex(Cluster.regs[0x1B6])))
-    buf = Cluster.buffers[Cluster.regs[0x1B6]]
-    px = lambda x, y: struct.unpack_from("<I", uc.mem_read(buf + (y * 640 + x) * 4, 4), 0)[0]
-    corners = (px(0, 0), px(1, 0), px(100, 200), px(638, 479), px(639, 479))
-    check("NEON converter crops 1:1 640x480 with 38 px bottom trim",
-          corners == (0xFFFFFFFF, 0xFF000000, 0xFF4B4B4B, 0xFF000000, 0xFFA8A8A8),
-          [hex(x) for x in corners])
+    Feed.check_image()
+    check("the center retains its only hardware decoder and normal rate",
+          Decoder.made >= 160 and Decoder.freed == 0 and Car.OURS[5] == 60 and not Direct.overwrite_errors)
     for cmd in ((4, 0), (5, 0), (7, 44), (8, 1)):
         press(*cmd)
     advance(220)
@@ -6244,9 +6510,11 @@ def cluster():
 
 
 def cluster8():
+    leftover_plane()
     connected()
     live()
     advance(1000)
+    check_unrepaired()
     check("8-inch driver display is skipped automatically without touching DTD1: registers",
           not Cluster.writes and not Cluster.opened_dtd and not Cluster.reserved and props.get("live") == 2, props)
     reads = len(cluster_kind_reads)
@@ -6264,75 +6532,18 @@ def cluster8():
           (len(cluster_kind_reads), reads))
 
 
-def clustercrop():
-    Cluster.luma = [bytes(16 + (29 * x + 23 * y) % 211 for x in range(748)) for y in range(24)]
-    Cluster.chroma = [bytes(48 + (73 * x + 13 * y) % 157 for x in range(748)) for y in range(12)]
-    height = 480 if STORY == "clustercropstock" else 856
-    connected(first_size=height == 856)
-    live((10, 244 if height == 480 else 56, 748, height))
-    check("the patterned frame reaches the mirror", until(lambda: bool(Cluster.flips), 1500))
-
-    def pixel(x, y):
-        value = (Cluster.luma[y][54 + x] - 16) * 149 // 2
-        pair = 54 + (x & ~1)
-        u, v = (c - 128 for c in Cluster.chroma[y // 2][pair:pair + 2])
-        channels = (129 * u, -25 * u - 52 * v, 102 * v)
-        return bytes(max(0, min(255, (value + delta + 32) >> 6)) for delta in channels) + b"\xff"
-
-    top = max(0, height - 480 - 38)
-    lines = [b"".join(pixel(x, y) for x in range(640)) for y in range(len(Cluster.luma))]
-    expected = b"".join(lines[(top + r) % len(lines)] for r in range(480))
-    advance(420)
-    for buf in Cluster.buffers.values():
-        check("mirror pixels match the 1:1 NV12 crop", uc.mem_read(buf, len(expected)) == expected)
-        check("mirror stores stay within the mapped image",
-              uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
-
-    def direct_path(i):
-        if not direct_bgra_enabled or STORY == "clusterquery":
-            return False
-        if STORY == "clusteruncached" or (i == 1 and STORY in ("clusterstaged", "clustermixed")):
-            return uncached_bgra
-        return STORY != "clusterstaged"
-
-    flips = Counter(first for first, _ in Cluster.writes)
-    check("both mirror surfaces flip repeatedly", len(Cluster.buffers) == 2 and
-          set(flips) == set(Cluster.buffers) and min(flips.values()) > 1, flips)
-    total = 0
-    for i, phys in enumerate(Cluster.buffers):
-        eligible = direct_path(i)
-        expected = 0 if eligible else 240 * flips[phys]
-        total += expected
-        copies = Cluster.row_copies[phys]
-        check("surface %d has %d BGRA row-pair copies across %d flips" % (i, copies, flips[phys]),
-              copies == expected, (copies, expected))
-    check("total BGRA row-pair copies match the selected paths", sum(Cluster.row_copies.values()) == total,
-          (Cluster.row_copies, total))
-    if diag_enabled:
-        place(3)
-        advance(600)
-        _, runs = parse_diag_runs()
-        # A final flip can happen while the launcher regains control.
-        staged, remainder = divmod(sum(Cluster.row_copies.values()), 240)
-        check("reported direct and staged flips match observed row copies",
-              not remainder and runs[-1]["cluster_bgra"] == {"direct": len(Cluster.flips) - staged, "staged": staged},
-              runs[-1]["cluster_bgra"])
-        for i in range(2):
-            probe = runs[-1][f"cluster_buffer_{i}"]
-            unaligned = STORY == "clusterstaged" and i == 0
-            nocache = STORY == "clusteruncached" or (STORY in ("clusterstaged", "clustermixed") and i == 1)
-            partial = STORY == "clusterquery" and i == 0
-            check(f"buffer {i} reports its own direct eligibility and mapping without addresses", probe == {
-                "probes": 1, "enabled": direct_bgra_enabled, "writable": 1,
-                "direct": direct_path(i), "alignment_ok": not unaligned, "query_ok": not partial,
-                "mapping_ok": STORY != "clusterquery", "protection_ok": not nocache or uncached_bgra, "mod16": 4 if unaligned else 0,
-                "query_bytes": 24 if partial else 28, "available": 640 * 480 * 4, "state": 0x1000,
-                "type": (0 if partial else 0x1000000) if STORY == "clusterquery" else 0x20000,
-                "protect": 0x204 if nocache else 4,
-            }, probe)
+def clusterstaged():
+    connected()
+    live()
+    check("the map reaches both surfaces", until(lambda: len(Cluster.flips) >= 4, 2000))
+    for i, (phys, buf) in enumerate(Cluster.buffers.items()):
+        staged = STORY != "clustermixed" or i == 1
+        check("only suitable buffers take direct writes", bool(Cluster.row_copies[phys]) == staged)
+        check("map writes respect the display bounds", uc.mem_read(buf - 8, 8) == uc.mem_read(buf + 640 * 480 * 4, 8) == b"\xA5" * 8)
+    Feed.check_image()
 
 
-clustercropstock = clusterstaged = clustermixed = clusteruncached = clusterquery = clustercrop
+clustermixed = clusteruncached = clusterquery = clusterstaged
 
 
 def clustershortmap():
@@ -6342,7 +6553,7 @@ def clustershortmap():
           until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500)
           and not Cluster.writes and not Cluster.row_copies, (hex(Cluster.next_phys), Cluster.reserved))
     advance(300)
-    check("mapping failure stops further mirror attempts", not Cluster.writes and not Cluster.reserved, Cluster.writes)
+    check("mapping failure stops further map attempts", not Cluster.writes and not Cluster.reserved, Cluster.writes)
     if diag_enabled:
         place(3)
         advance(600)
@@ -6377,7 +6588,7 @@ def clusterunknown():
     advance(400)
     place(4)
     live()
-    check("a new playback session retries after slow cluster configuration and starts mirroring",
+    check("a new playback session retries after slow cluster configuration and starts the map",
           until(Cluster.active, 2000) and len(cluster_kind_reads) > reads and len(Cluster.writes) >= 1,
           (len(cluster_kind_reads), reads, Cluster.regs, len(Cluster.writes)))
 
@@ -6411,16 +6622,101 @@ def clusterdtdretry():
 clusterdtdlimit = clusterdtdretry
 
 
-def clusterrepair():
+def leftover_plane():
     stale = (0x82000000, 0x82200000)
     Cluster.regs[0x1B6], Cluster.regs[0x1B7] = stale[0], stale[0]
     put(HOME + "data\\plane.own", struct.pack("<2I", *stale))
+
+
+def check_unrepaired():
+    check("unverified or unsupported targets retain the marker without driver access",
+          not Cluster.dtd_opens and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")) and
+          not os.path.exists(real(HOME + "data\\plane.fix")))
+
+
+def clusterrepair():
+    leftover_plane()
+    if STORY in ("factory_repair", "factory_repair_late"):
+        Cluster.kind = 0
+    if STORY == "factory_repair_dtd":
+        Cluster.dtd_open_failures = 1
     start(initial_state=2)
+    if STORY in ("factory_repair", "factory_repair_late"):
+        check("startup waits for cluster identification without a provider", cluster_kind_reads and not Feed.opens)
+        if STORY == "factory_repair_late":
+            advance(3500)
+            check("identification polling slows after the initial timeout", len(cluster_kind_reads) == 301)
+        check_unrepaired()
+        Cluster.kind = 2
+    if STORY == "factory_repair_dtd":
+        check("one failed driver open retains the marker without spinning",
+              Cluster.dtd_opens == 1 and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")))
     check("startup repair restores Sensus addresses from leftover plane.own",
-          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          until(Cluster.restored, 1800) and
           not os.path.exists(real(HOME + "data\\plane.own")) and
           not os.path.exists(real(HOME + "data\\plane.fix")),
           (hex(Cluster.regs[0x1B6]), hex(Cluster.regs[0x1B7])))
+
+
+factory_repair = factory_repair_late = factory_repair_dtd = clusterrepair
+
+
+def clusterhandoff():
+    connected()
+    live()
+    check("map takes the display before handoff", until(Cluster.active, 500))
+    other = 0x81400000
+    Cluster.regs[0x1B6] = other
+    place(3)
+    check("active release restores only the register still owned by the map",
+          until(lambda: not Cluster.reserved, 1000) and Cluster.writes[-1] == (other, Cluster.CARS[1]) and
+          not os.path.exists(real(HOME + "data\\plane.own")))
+
+
+def clusterrepair_mixed():
+    leftover_plane()
+    other = 0x81400000
+    Cluster.regs[0x1B7] = other
+    start(initial_state=2)
+    check("repair replaces only the stale address and preserves a handed-off slot",
+          Cluster.writes == [(Cluster.CARS[0], other)] and not os.path.exists(real(HOME + "data\\plane.own")))
+
+
+def clusterrepair_failed():
+    leftover_plane()
+    Cluster.regs[0x1B6] = Cluster.CARS[0]
+    Cluster.restore_failures = 1
+    start(initial_state=2)
+    check("a failed partial repair retains the recovery marker",
+          not Cluster.restore_failures and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")))
+    check("retry completes the partial restore on the same launch",
+          until(Cluster.restored, 1800) and Cluster.dtd_opens == 2 and
+          not os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.fix")))
+
+
+def clusterrepair_limit():
+    leftover_plane()
+    Cluster.dtd_open_failures = 10
+    connected()
+    live()
+    advance(9000)
+    check("playback wakeups cannot exhaust the retry budget early",
+          len(cluster_kind_reads) == 4 and all(b - a >= 1499 for a, b in zip(cluster_kind_reads, cluster_kind_reads[1:])),
+          cluster_kind_reads)
+    check("persistent driver failures exhaust the repair budget without starting the provider",
+          Cluster.dtd_opens == 4 and not Cluster.writes and not Feed.opens and props["live"] == 2 and
+          os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.fix")))
+
+
+def clusterrepair_held():
+    leftover_plane()
+    put(HOME + "data\\plane.fix", b"\x02")
+    connected()
+    live()
+    advance(500)
+    check("interrupted repairs stop without losing ownership records or starting map playback",
+          not Feed.opens and not Cluster.dtd_opens and not Cluster.writes and
+          os.path.exists(real(HOME + "data\\plane.own")) and os.path.exists(real(HOME + "data\\plane.fix")))
 
 
 def clusterheld():
@@ -6439,7 +6735,7 @@ def clusterheld():
     env = dict(os.environ, IPLAYVIEW_TEST_UNIT=UNIT, IPLAYVIEW_TEST_KEEP="1")
     ran = subprocess.run([sys.executable, __file__, "clusterheld_recover"], text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    check("second launch with the same data directory recovers driver display mirroring",
+    check("second launch with the same data directory recovers driver display map",
           ran.returncode == 0, ran.stdout)
 
 
@@ -6449,412 +6745,13 @@ def clusterheld_recover():
     connected()
     live()
     advance(2800)
-    check("recovered launch mirrors 640x480 frames and clears plane.try after bring-up",
+    check("recovered launch presents the map and clears plane.try after bring-up",
           Cluster.active() and len(Cluster.writes) >= 30 and
           os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
           (len(Cluster.writes), hex(Cluster.regs[0x1B6])))
     host_quit()
     advance(3000)
     check_clean_exit()
-
-
-def clusteridentical():
-    Cluster.motion = "static"
-    connected()
-    live()
-    check("first crop reaches the display", until(Cluster.active, 500))
-    advance(2500)
-    count = len(Cluster.flips)
-    copies = sum(Cluster.row_copies.values())
-    advance(500)
-    check("reused buffers with changing padding follow the selected crop policy",
-          (count == len(Cluster.flips) == 30 and sum(Cluster.row_copies.values()) == copies
-           if crop_enabled else len(Cluster.flips) > count)
-          and Decoder.made > 150 and len(Cluster.sources) < Decoder.made and not Direct.overwrite_errors,
-          (len(Cluster.flips), Decoder.made, Cluster.sources))
-
-    def last_pixel():
-        return u32(Cluster.buffers[Cluster.regs[0x1B6]] + 640 * 480 * 4 - 4)
-
-    for plane, value in (("y", 160), ("u", 160), ("v", 160), ("y", 80)):
-        before = last_pixel()
-        setattr(Cluster, plane, value)
-        advance(200)
-        count += 1
-        check("one changed %s sample at the crop edge reaches the display" % plane,
-              (not crop_enabled or len(Cluster.flips) == count) and last_pixel() != before, (Cluster.flips, hex(last_pixel())))
-    Cluster.regs[0x1B6], Cluster.regs[0x1B7] = Cluster.CARS
-    check("an unchanged picture reclaims a displaced display", until(Cluster.active, 200))
-    Cluster.regs[0x27D] = 0
-    check("an unchanged picture restores plane order", until(lambda: Cluster.regs[0x27D] == 0x20, 200))
-    before = last_pixel()
-    Cluster.pause_flip = True
-    check("the unchanged picture still checks ownership", until(lambda: Cluster.paused, 200))
-    count = len(Cluster.flips)
-    Cluster.sources.clear()
-    check("all decoder buffers can be reused during a stalled register read",
-          until(lambda: len(Cluster.sources) == len(Decoder.buffers[1]), 500), Cluster.sources)
-    Car.menu(5)
-    check("popup covers the picture during the register read",
-          until(lambda: now_is("covered", "live") == (1, 3), 500), props)
-    Car.menu(3)
-    check("CarPlay resumes before the register read completes",
-          until(lambda: now_is("covered", "live") == (0, 2), 500), props)
-    Cluster.pause_flip = False
-    check("the stale picture releases both surfaces without another flip",
-          until(Cluster.restored, 500) and len(Cluster.flips) == count)
-    check("the resumed picture repaints fresh surfaces", until(Cluster.active, 5000) and last_pixel() == before)
-    Cluster.paused = False
-    Cluster.pause_flip = True
-    check("another register read stalls before camera takeover", until(lambda: Cluster.paused, 200))
-    count = len(Cluster.flips)
-    Car.menu(0)
-    check("the camera takes over during the register read", until(lambda: props["live"] == 3, 500))
-    Cluster.pause_flip = False
-    check("camera releases both surfaces without another flip", until(Cluster.restored, 1000)
-          and len(Cluster.flips) == count)
-    Car.menu(6)
-    check("an identical crop repaints fresh surfaces after camera takeover",
-          until(Cluster.active, 5000) and last_pixel() == before and not Direct.overwrite_errors)
-
-
-def clustercadence():
-    global now
-    now = 2**32 - 3600
-    Cluster.delays = [8, 8, 16, 16, 60, 0, 150, 0, 0]
-    connected()
-    live()
-    before = drawn["n"]
-    advance(1000)
-    flips = Cluster.flips
-    intervals = [round(b - a) for a, b in zip(flips, flips[1:])]
-    check("the frame budget spans tick counter rollover", flips and flips[0] < 2**32 < flips[-1], flips)
-    check("conversion time is part of each 66 ms period",
-          intervals[:4] == [74, 66, 74, 66], flips)
-    check("a slow frame still leaves at least 20 ms before the next flip",
-          len(intervals) > 5 and min(intervals) >= 20, intervals)
-    check("a multi-period stall skips missed frames without a catch-up burst",
-          intervals[4:9] == [110, 72, 216, 48, 66], intervals)
-    check("center draws continue during mirror work", drawn["n"] - before >= 55, drawn)
-    count = len(flips)
-    Cluster.delays = [95] * 8
-    advance(1250)
-    gaps = [round(b - a) for a, b in zip(flips[count:], flips[count + 1:])]
-    check("sustained 95 ms work skips exactly one tick per frame", gaps[:7] == [132] * 7, gaps)
-    count = len(flips)
-    Cluster.wait_late = 4
-    advance(550)
-    Cluster.wait_late = 0
-    gaps = [round(b - a) for a, b in zip(flips[count:], flips[count + 1:])]
-    check("late timer dispatch does not accumulate", gaps[:6] == [70] + [66] * 5, gaps)
-    Decoder.deaf = True
-    advance(250)
-    count = len(flips)
-    made = Decoder.made
-    Decoder.deaf = False
-    for _ in range(25):
-        advance(1)
-        if Decoder.made != made:
-            break
-    check("a new picture wakes the static mirror immediately",
-          Decoder.made > made and len(flips) == count + 1, (now, flips))
-    Car.menu(0)
-    advance(50)
-    check("camera detection restores the car before the pending deadline",
-          now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
-    advance(250)
-    check("takeover during the frame wait restores the car without another flip",
-          len(flips) == count + 1 and Cluster.writes[-1] == Cluster.CARS and not Cluster.reserved, Cluster.writes)
-    Car.menu(6)
-    check("mirroring resumes after takeover", until(lambda: len(flips) > count + 1, 5000))
-    count = len(flips)
-    press(2, 0)
-    advance(2)
-    check("stopping CarPlay interrupts the deadline wait",
-          len(flips) == count and now - flips[-1] < 66 and Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
-    advance(100)
-    check("stop releases the mirror buffers without another flip", len(flips) == count and not Cluster.reserved)
-
-
-def clusterfallback():
-    connected()
-    live()
-    advance(300)
-    Decoder.deaf = True
-    advance(150)
-    worker = Cluster.worker
-    advance(worker.wake - now)
-    check("missing event keeps the 20 ms fallback", worker.waits_for is None and worker.wake - now == 20)
-    count = len(Cluster.flips)
-    Decoder.deaf = False
-    advance(20)
-    check("polling still picks up the next frame", len(Cluster.flips) == count + 1)
-
-
-def clusteridle():
-    connected()
-    live()
-    advance(300)
-    flips = Cluster.flips
-
-    def gaps(times):
-        return [round(b - a, 2) for a, b in zip(times, times[1:])]
-
-    def motion(delay):
-        Cluster.delays = [delay] * 40
-        advance(250)
-        count, draws, wakes = len(flips), len(renders), Cluster.wakes
-        advance(2000)
-        Cluster.delays.clear()
-        intervals = gaps(flips[count:])
-        center = gaps(renders[draws:])
-        print("motion", delay, "wait returns", Cluster.wakes - wakes, "flips", len(flips) - count,
-              "intervals", Counter(intervals), "center draws", len(renders) - draws,
-              "center p95", sorted(center)[(95 * len(center) - 1) // 100] if center else None)
-        check("mirror skips missed deadlines and retains its budget",
-              len(intervals) >= (14 if delay else 29) and set(intervals) == {132 if delay else 66}, intervals)
-        check("center holds 60 fps throughout mirror work",
-              len(center) == 119 and min(center) >= 12 and max(center) <= 21, center)
-
-    motion(0)
-    motion(95)
-    advance(500)
-    check("motion recovers without catch-up after overload", gaps(flips[-5:]) == [66] * 4, flips[-5:])
-
-    first = []
-    for idle in (2000, 7, 21, 54, 91):
-        Decoder.deaf = True
-        advance(132)
-        count, wakes, made = len(flips), Cluster.wakes, Decoder.made
-        draws = len(renders)
-        advance(idle)
-        check("no stale flip or draw during idle", len(flips) == count and len(renders) == draws, flips[-2:])
-        if idle == 2000:
-            print("idle wait returns", Cluster.wakes - wakes)
-            if "--legacy-idle" in sys.argv:
-                check("fixed polling wakes every 20 ms", Cluster.wakes - wakes == 100)
-            else:
-                check("idle wakeups stay within one per mirror period", 30 <= Cluster.wakes - wakes <= 31)
-        Decoder.deaf = False
-        for _ in range(25):
-            advance(1)
-            if Decoder.made != made:
-                break
-        check("first output wakes the idle worker", Decoder.made == made + 1 and len(flips) == count + 1)
-        first.append(flips[-1] - outputs[-1])
-        gray = ((1 + made % 200) * 149 + 64) >> 7
-        check("first flip uses the new image",
-              u32(Cluster.buffers[Cluster.regs[0x1B6]]) == 0xFF000000 + gray * 0x010101)
-        advance(75)
-        check("normal cadence resumes immediately", gaps(flips[-2:]) == [66], flips[-2:])
-    print("first flip after output", first)
-    check("no polling delay after idle", all(0 <= lag < 1 for lag in first), first)
-    check("minimum spacing survives rapid transitions", min(gaps(flips)) >= 20, flips)
-    Decoder.deaf = True
-    advance(140)
-    Cluster.worker.wake += 4
-    advance(Cluster.worker.wake - now)
-    count = len(flips)
-    writes = len(Cluster.writes)
-
-    def delay_recheck(address):
-        if address == Car.blocked_read and not Car.failed_reads:
-            Car.on_read = None
-            check("owner recheck starts well before the idle timeout", Cluster.worker.wake - now > 15)
-            pause("owner recheck", now + 8)
-
-    Car.on_read = delay_recheck
-    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
-    advance(150)
-    check("a delayed successful owner recheck keeps the same mirror surfaces",
-          not Car.on_read and not Car.failed_reads and Cluster.active() and len(Cluster.writes) == writes
-          and len(flips) == count, Cluster.writes[writes:])
-    advance(Cluster.worker.wake - now)
-    Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
-    Car.menu(0)
-    advance(50)
-    check("camera takeover crossed a failed owner read", not Car.failed_reads)
-    check("camera interrupts the idle wait", Cluster.writes[-1] == Cluster.CARS, Cluster.writes[-2:])
-    advance(100)
-    check("camera releases both surfaces without another flip", Cluster.restored() and len(flips) == count)
-    Decoder.deaf = False
-    Car.menu(6)
-    check("new frames restore the mirror after takeover", until(Cluster.active, 5000) and len(flips) > count)
-
-
-def clusterfresh():
-    Cluster.kind = 0
-    connected()
-    live()
-    check("detection starts before the first flip", until(lambda: bool(cluster_kind_reads), 1000))
-    if STORY == "clusterresize":
-        units = settings(748, 480) + [b"\x25" + bytes(200)]
-        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
-        check("the new picture is active during detection",
-              until(lambda: now_is("live", "pictureHeight") == (2, 480), 1000), props)
-    advance(1800)
-    Decoder.deaf = True
-    advance(100)
-    check("no flip before positive detection", not Cluster.opened_dtd and not Cluster.writes)
-    check("the expected frames reached the decoder",
-          Decoder.made == 1 if STORY == "clusterstatic" else Decoder.made > 90, Decoder.made)
-    Cluster.kind = 2
-    check("an additional frame is unnecessary after detection", until(lambda: bool(Cluster.writes), 500))
-    pixel = u32(Cluster.buffers[Cluster.writes[0][0]])
-    gray = (Decoder.made * 149 + 64) >> 7
-    check("the first flip shows the latest decoded image",
-          pixel == 0xFF000000 + gray * 0x010101, (hex(pixel), gray, Decoder.made))
-
-
-clusterstatic = clusterresize = clusterfresh
-
-
-def clusterblx():
-    def before_call(_uc, at, size, reg):
-        if Cluster.paused or arg(1) != 0x80000008 or uc.reg_read(reg) & ~1 != by_name.get("DeviceIoControl"):
-            return
-        phys = u32(arg(2) + 8)
-        if phys not in Cluster.buffers:
-            return
-        assert props["pictureHeight"] == 856 and u32(Cluster.buffers[phys])
-        Cluster.request = bytes(uc.mem_read(arg(2), arg(3)))
-        Cluster.paused = True
-        if STORY == "clustercamerablx":
-            Car.menu(0)
-            return pause("Retry", now + 200)
-        units = settings(748, 480) + [b"\x25" + bytes(200)]
-        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
-        pause("Retry", NEVER, on=lambda: now_is("live", "pictureHeight") == (2, 480))
-
-    image = uc.mem_read(base, struct.unpack_from("<I", exe, opt + 56)[0])
-    for i, (op,) in enumerate(struct.iter_unpack("<H", image)):
-        if op & 0xFF87 == 0x4780:
-            reg = (op >> 3) & 15
-            if reg <= 12:
-                at = base + 2 * i
-                uc.hook_add(UC_HOOK_CODE, before_call, UC_ARM_REG_R0 + reg, begin=at, end=at)
-    Cluster.kind = 0
-    connected()
-    live()
-    check("discovery starts before the first write", until(lambda: cluster_kind_reads, 1000))
-    advance(250)
-    Cluster.kind = 2
-    if STORY == "clustercamerablx":
-        check("the camera takes over promptly during preemption at the write instruction",
-              until(lambda: Cluster.paused, 500) and until(lambda: now_is("live", "covered") == (3, 1), 100)
-              and not Cluster.writes and not Decoder.freed, props)
-        check("the delayed call completes during camera takeover",
-              until(lambda: Cluster.writes, 500) and not Decoder.freed, props)
-    else:
-        check("the center resizes during preemption at the write instruction",
-              until(lambda: Cluster.writes, 1000) and Cluster.paused and Decoder.freed == 1, props)
-    check("the late call cannot display the retired frame", Cluster.retired)
-    check("the obsolete plane is immediately restored", Cluster.writes[1:] == [Cluster.CARS], Cluster.writes)
-    if STORY == "clustercamerablx":
-        check("the camera keeps the display after restoration",
-              until(lambda: not Cluster.reserved, 500) and len(Cluster.writes) == 2 and not Decoder.freed, props)
-        Car.menu(3)
-    check("the mirror resumes on the current generation",
-          until(lambda: len(Cluster.writes) > 2 and Cluster.writes[-1][0] in Cluster.buffers, 1000))
-
-
-clustercamerablx = clusterblx
-
-
-def clustercommit():
-    Cluster.kind = 0
-    connected()
-    live()
-    check("discovery starts before the first write", until(lambda: cluster_kind_reads, 1000))
-    Cluster.pause_flip = True
-    Cluster.kind = 2
-    check("the first flip is pending", until(lambda: Cluster.paused, 500) and not Cluster.writes)
-    if STORY == "clustercovercommit":
-        Car.menu(5)
-        check("a popup covers the converted frame", until(lambda: now_is("live", "covered") == (3, 1), 500))
-        Car.menu(3)
-        check("the same decoder resumes before register validation finishes",
-              until(lambda: now_is("live", "covered") == (2, 0), 500) and not Decoder.freed)
-        Cluster.pause_flip = False
-        advance(1)
-        check("the pre-popup frame is rejected", not Cluster.writes, Cluster.writes)
-        check("the mirror presents a new frame", until(lambda: Cluster.writes, 1000))
-        return
-    if STORY == "clusterprecommit":
-        for height in (480, 856):
-            units = settings(748, height) + [b"\x25" + bytes(200)]
-            Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
-            check("the center changes size during register validation",
-                  until(lambda: now_is("live", "pictureHeight") == (2, height), 1000), props)
-        Cluster.pause_flip = False
-        advance(1)
-        check("matching dimensions cannot authorize an old generation", Decoder.freed == 2 and not Cluster.writes)
-        check("a fresh frame replaces the rejected submission", until(lambda: Cluster.writes, 1000))
-        return
-    if STORY == "clustercommitstop":
-        place(3)
-        advance(300)
-        check("Home releases the decoder while the driver is stalled",
-              Decoder.freed == 1 and now_is("requested", "stopping", "live") == (0, 0, 0)
-              and picture_size() == Car.UNIT and not Cluster.writes, props)
-        advance(8500)
-        check("the stalled mirror does not trigger a decoder restore failure",
-              now_is("live", "car") == (0, 2) and not Cluster.writes, props)
-    else:
-        units = settings(748, 480) + [b"\x25" + bytes(200)]
-        Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
-        advance(60)
-        check("the session processes the transition while the write is pending", props["live"] == 1, props)
-        check("a short write keeps its generation until submission",
-              Decoder.freed == 0 and Decoder.ports[1][13] == 864 and not Cluster.writes, (Decoder.freed, props))
-        if STORY != "clustercommit":
-            advance(175)
-            check("the center display resizes independently of a stalled write",
-                  now_is("requested", "live", "pictureHeight") == (1, 2, 480)
-                  and Decoder.freed == 1 and not Cluster.writes, props)
-    if STORY != "clustercommit":
-        addr, request, phys = Cluster.pending
-        buf = Cluster.buffers[phys]
-        check("the stalled request stays intact while its private surface is cleared",
-              bytes(uc.mem_read(addr, len(request))) == request and not any(uc.mem_read(buf, sizes[buf])))
-    if STORY == "clustercommitstuck":
-        host_quit()
-        check("shutdown reports the stuck driver and releases both decoder generations",
-              until(lambda: gui not in threads, 6000) and exit_state.get("rc") == 1
-              and exit_state.get("freed") == 2, exit_state)
-        return
-    Cluster.pause_flip = False
-    advance(1)
-    check("the obsolete write is immediately followed by a restore",
-          len(Cluster.writes) == 2 and Cluster.writes[0] != Cluster.CARS and Cluster.writes[1] == Cluster.CARS,
-          Cluster.writes)
-    if STORY == "clustercommitstop":
-        check("the display is released and Home stays healthy",
-              until(lambda: not Cluster.reserved, 500) and now_is("live", "car") == (0, 2), props)
-    else:
-        check("the new generation takes over after the flip",
-              until(lambda: now_is("live", "pictureHeight") == (2, 480) and Decoder.freed == 1
-                    and len(Cluster.writes) > 2 and Cluster.writes[-1] != Cluster.CARS, 1000), props)
-
-
-clustercovercommit = clusterprecommit = clustercommitstop = clustercommitstuck = clustercommitlate = clustercommit
-
-
-def clustercamerastart():
-    Cluster.kind = 0
-    connected()
-    live()
-    check("waiting on cluster detection before the first flip",
-          until(lambda: bool(cluster_kind_reads), 1000) and not Cluster.writes)
-    Car.menu(0)
-    check("CarPlay pauses for the camera", until(lambda: now_is("live", "covered") == (3, 1), 1000), props)
-    Cluster.kind = 2
-    advance(600)
-    check("the pending mirror frame is discarded and its resources are released",
-          not Cluster.writes and not Cluster.reserved and
-          not os.path.exists(real(HOME + "data\\plane.own")), Cluster.writes)
-    Car.menu(6)
-    check("mirroring starts after the camera clears", until(Cluster.active, 5000), Cluster.regs)
 
 
 def bounded_frames(height, marker):
@@ -8367,7 +8264,7 @@ def popupshort():
     connected()
     live()
     advance(1200)
-    check("cluster mirroring is active before popup", until(Cluster.active, 2000), Cluster.regs)
+    check("independent map is active before popup", until(Cluster.active, 2000), Cluster.regs)
     Car.menu(5)
     check("popup pauses center and cluster without DiPO calls",
           until(lambda: props.get("covered") == 1 and props.get("live") == 3 and Cluster.restored(), 600)
@@ -8406,7 +8303,7 @@ def popupshort():
           now_is("live", "covered", "pictureHeight") == (2, 0, 856) and
           len(Car.written) == before_writes and Decoder.given[-1] in Car.sent[-3:],
           (ok, resume_ms, Car.says, Car.lost, Decoder.freed, props, Car.written[before_writes:]))
-    check("touch and cluster mirroring recover immediately after short popup",
+    check("touch and independent map recover immediately after short popup",
           tap() and until(Cluster.active, 1500), (Car.touches, Cluster.regs))
     place(3)
     advance(1200)
@@ -8419,7 +8316,7 @@ def popupwrap():
     connected()
     live()
     advance(1200)
-    check("cluster mirroring is active before long popup", until(Cluster.active, 2000), Cluster.regs)
+    check("independent map is active before long popup", until(Cluster.active, 2000), Cluster.regs)
     Car.menu(5)
     check("popup enters covered state",
           until(lambda: props.get("covered") == 1 and props.get("live") == 3 and Cluster.restored(), 600), props)
@@ -9233,8 +9130,7 @@ def direct():
     check("zero-copy writes no direct marker files",
           not ({"direct.good", "direct.try", "direct.try2", "direct.bad"} & data_files()), data_files())
     check("OMX never overwrites a direct buffer still on screen", not Direct.overwrite_errors, Direct.overwrite_errors)
-    check("driver display cluster mirrors cleanly from direct OMX buffers",
-          Cluster.active() and len(Cluster.writes) >= 2, (Cluster.regs, len(Cluster.writes)))
+    check("center OMX buffers stay independent of the cluster", Cluster.restored() and not Cluster.opened_dtd)
     place(3)
     check("Home cleanly releases EGLImages with one teardown glFinish before freeing OMX buffers",
           until(lambda: now_is("live", "stopping", "requested") == (0, 0, 0), 4000) and
@@ -9316,26 +9212,13 @@ def direct_small():
           (Direct.direct_draws - before_draws, Direct.overwrite_errors))
 
 
-def direct_cluster_crop():
-    connected()
-    live()
-    advance(2000)
-    check("direct rendering is active with the mirror on", Direct.direct_draws > 80, Direct.direct_draws)
-    before = len(Cluster.flips)
-    advance(500)
-    check("the fixed mirror keeps flipping from direct OMX frames",
-          len(Cluster.flips) - before >= 6 and not Direct.overwrite_errors, Direct.overwrite_errors)
-    Car.menu(0)
-    advance(500)
-    check("pausing playback releases both mirror surfaces", Cluster.restored(), Cluster.regs)
-    Car.menu(6)
-    check("the mirror restarts on a direct frame", until(Cluster.active, 5000))
-
-
 def build_0f5d5c05():
+    leftover_plane()
     connected()
     live()
     advance(1500)
+    check_unrepaired()
+    check("unsupported build cannot request or draw a map", not Feed.opens and not Cluster.opened_dtd)
     check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
           now_is("car", "size", "live") == (2, 2, 2) and drawn["n"] > 60 and tap(),
           (props, drawn["n"]))
@@ -9352,9 +9235,11 @@ def build_0f5d5c05():
 
 
 def wrongplaces():
+    leftover_plane()
     start()
     place(4)
     advance(600)
+    check_unrepaired()
     check("build missing a referenced global address is rejected without writes",
           now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and
           owned_mutexes.get("CarPlayCoreOwner", 0) == 0,
@@ -9659,12 +9544,12 @@ rival_used_restart = rival_idle_restart
 def rival_cluster():
     connected()
     live()
-    check("driver display mirror is active", until(Cluster.active, 1000), Cluster.regs)
+    check("driver display map is active", until(Cluster.active, 1000), Cluster.regs)
     Cluster.restore_failures = {"rival_cluster_retry": 15, "rival_cluster_stuck": 1000}.get(STORY, 0)
     running.append("Lysview.exe")
     if STORY == "rival_cluster_stuck":
         advance(12000)
-        check("failed mirror cleanup ends the drain and retains ownership",
+        check("failed map cleanup ends the drain and retains ownership",
               now_is("car", "live", "stopping", "canRestart") == (-1, -6, 0, 0) and
               not owner_handoffs and owned_mutexes["CarPlayCoreOwner"] == 1, (props, owner_handoffs))
     else:
@@ -10135,11 +10020,12 @@ EXPECTED_CENTER_LABELS = [
 ]
 
 EXPECTED_CLUSTER_LABELS = [
-    "mirror_convert [mirror_nv12_start -> mirror_nv12_end]",
-    "mirror_flip_work [mirror_nv12_start -> dtd_flip_done]",
-    "mirror_decode_to_flip [omx_fill_done -> dtd_flip_done]",
-    "mirror_arrive_to_flip [ring_read -> dtd_flip_done]",
-    "mirror_flip_interval [dtd_flip_done_prev -> dtd_flip_done]",
+    "map_decode [map_decode_start -> map_decoded]",
+    "map_convert [map_rows_start -> map_rows_end]",
+    "map_flip_work [map_rows_start -> dtd_flip_done]",
+    "map_decode_to_flip [map_decoded -> dtd_flip_done]",
+    "map_arrive_to_flip [map_read -> dtd_flip_done]",
+    "map_flip_interval [dtd_flip_done_prev -> dtd_flip_done]",
 ]
 
 
@@ -10171,7 +10057,7 @@ def parse_diag_runs():
         elif line.startswith("session: "):
             section = None
             m = re.match(
-                r"^session: reason=(\S+) duration_ms=(\d+) size=(\d+x\d+) mirror=(.+?) clock=(\S+) freq_hz=(\d+)$",
+                r"^session: reason=(\S+) duration_ms=(\d+) size=(\d+x\d+) map=(.+?) clock=(\S+) freq_hz=(\d+)$",
                 line,
             )
             assert m, "bad session line: " + line
@@ -10179,7 +10065,7 @@ def parse_diag_runs():
                 "reason": m.group(1),
                 "duration_ms": int(m.group(2)),
                 "size": m.group(3),
-                "mirror": m.group(4),
+                "map": m.group(4),
                 "clock": m.group(5),
                 "freq_hz": int(m.group(6)),
             }
@@ -10191,7 +10077,7 @@ def parse_diag_runs():
 
 
 def check_diag_run_schema(run, label):
-    check(label + ": BGRA paths account for every mirror flip",
+    check(label + ": BGRA paths account for every map flip",
           run["cluster_bgra"]["direct"] + run["cluster_bgra"]["staged"] == run["cluster_frames"]["flips"])
     check(label + ": all center timing boundaries are clearly labeled",
           list(run["center_timings_us"]) == EXPECTED_CENTER_LABELS, list(run["center_timings_us"]))
@@ -10337,36 +10223,35 @@ diag_export_retry = diag_export_error = diag_export
 
 
 def diag_matched_runs():
-    marker = real(HOME + "data\\diag.nomirror")
-    put(HOME + "data\\diag.nomirror", b"1")
+    Feed.running = False
     connected()
     live()
     advance(2000)
-    check("no diag.txt file writes occur during active playback (mirror off)", not diag_writes, diag_writes)
-    check("starting with diag.nomirror skips cluster hardware", not Cluster.opened_dtd and not Cluster.writes)
+    check("no diag.txt file writes occur during active playback (map off)", not diag_writes, diag_writes)
+    check("no map stream leaves the factory display alone", not Cluster.opened_dtd and not Cluster.writes)
     place(3)
     advance(600)
-    check("exactly one diag.txt write occurs when mirror-off run ends", len(diag_writes) == 1, diag_writes)
+    check("exactly one diag.txt write occurs when map-off run ends", len(diag_writes) == 1, diag_writes)
 
-    os.remove(marker)
+    Feed.running = True
     place(4)
     live()
     Cluster.delays = [3] * 100
     advance(2000)
-    check("no diag.txt file writes occur during active playback (mirror on)", len(diag_writes) == 1, diag_writes)
-    check("removing diag.nomirror enables mirroring in the next run", Cluster.opened_dtd and bool(Cluster.flips))
+    check("no diag.txt file writes occur during active playback (map on)", len(diag_writes) == 1, diag_writes)
+    check("the map stream enables drawing in the next run", Cluster.opened_dtd and bool(Cluster.flips))
     place(3)
     advance(600)
-    check("second diag.txt write occurs when mirror-on run ends", len(diag_writes) == 2, diag_writes)
+    check("second diag.txt write occurs when map-on run ends", len(diag_writes) == 2, diag_writes)
 
     raw, runs = parse_diag_runs()
     check("diag.txt stays strictly bounded and contains no H.264 start codes",
           len(raw) <= 16384 and b"\x00\x00\x00\x01" not in raw and len(runs) == 2, (len(raw), len(runs)))
     off_run, on_run = runs
-    check_diag_run_schema(on_run, "mirror=on")
-    check_diag_run_schema(off_run, "mirror=off")
-    check("mirror=on run reports 748x856 QPC timings, flips, and zero failures",
-          on_run["session"]["mirror"] == "on" and on_run["session"]["clock"] == "qpc"
+    check_diag_run_schema(on_run, "map=on")
+    check_diag_run_schema(off_run, "map=off")
+    check("map=on run reports 748x856 QPC timings, flips, and zero failures",
+          on_run["session"]["map"] == "on" and on_run["session"]["clock"] == "qpc"
           and on_run["session"]["freq_hz"] == 1_000_000 and on_run["session"]["size"] == "748x856"
           and on_run["center_frames"]["arrived"] >= 120
           and on_run["center_frames"]["arrived"] == on_run["center_frames"]["decoded"] == on_run["center_frames"]["drawn"]
@@ -10379,16 +10264,16 @@ def diag_matched_runs():
           and on_run["cluster_frames"]["open_failures"] == 0,
           on_run)
     arrive_int = on_run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
-    flip_work = on_run["cluster_timings_us"]["mirror_flip_work [mirror_nv12_start -> dtd_flip_done]"]
-    conv_only = on_run["cluster_timings_us"]["mirror_convert [mirror_nv12_start -> mirror_nv12_end]"]
-    flip_int = on_run["cluster_timings_us"]["mirror_flip_interval [dtd_flip_done_prev -> dtd_flip_done]"]
-    check("mirror=on timing quantiles reflect 60 fps arrival, 3 ms flip work, and 66 ms cluster cadence",
+    flip_work = on_run["cluster_timings_us"]["map_flip_work [map_rows_start -> dtd_flip_done]"]
+    conv_only = on_run["cluster_timings_us"]["map_convert [map_rows_start -> map_rows_end]"]
+    flip_int = on_run["cluster_timings_us"]["map_flip_interval [dtd_flip_done_prev -> dtd_flip_done]"]
+    check("map=on timing quantiles reflect 60 fps arrival, 3 ms flip work, and 66 ms cluster cadence",
           all(st["n"] for st in (arrive_int, flip_work, conv_only, flip_int))
           and 15000 <= arrive_int["p50"] <= 18000 and flip_work["p50"] >= 2800
           and conv_only["p95"] < flip_work["p50"] and flip_int["p50"] >= 55000,
           (arrive_int, flip_work, conv_only, flip_int))
-    check("mirror=off run reports matching center counts with zero cluster activity",
-          off_run["session"]["mirror"] == "off (diag)" and off_run["session"]["size"] == "748x856"
+    check("map=off run reports matching center counts with zero cluster activity",
+          off_run["session"]["map"] == "off (idle)" and off_run["session"]["size"] == "748x856"
           and off_run["center_frames"]["arrived"] >= 120
           and off_run["center_frames"]["arrived"] == off_run["center_frames"]["decoded"] == off_run["center_frames"]["drawn"]
           and off_run["center_superseded"]["total"] == 0
@@ -10396,7 +10281,7 @@ def diag_matched_runs():
           and off_run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0}
           and all(st["n"] == 0 for st in off_run["cluster_timings_us"].values()),
           off_run)
-    put(HOME + "data\\diag.nomirror", b"1")
+    Feed.running = False
     writes_before = len(Cluster.writes)
     place(4)
     live()
@@ -10404,9 +10289,9 @@ def diag_matched_runs():
     place(3)
     advance(600)
     _, runs = parse_diag_runs()
-    check("restoring diag.nomirror disables flips again while center playback continues",
+    check("an absent stream stops flips again while center playback continues",
           len(diag_writes) == len(runs) == 3 and len(Cluster.writes) == writes_before
-          and runs[-1]["session"]["mirror"] == "off (diag)" and runs[-1]["center_frames"]["drawn"] >= 30,
+          and runs[-1]["session"]["map"] == "off (idle)" and runs[-1]["center_frames"]["drawn"] >= 30,
           (diag_writes, len(Cluster.writes), writes_before, runs[-1]))
     print("diag_summary " + json.dumps({"on": on_run, "off": off_run}))
 
@@ -10424,8 +10309,8 @@ def diag_cluster8():
           (Cluster.opened_dtd, diag_writes, len(runs)))
     run = runs[0]
     check_diag_run_schema(run, "8-inch")
-    check("8-inch run reports mirror=off (cluster) with full center timings and zero cluster failures",
-          run["session"]["mirror"] == "off (cluster)"
+    check("8-inch run reports map=off (cluster) with full center timings and zero cluster failures",
+          run["session"]["map"] == "off (cluster)"
           and run["center_frames"]["drawn"] >= 120
           and run["center_failures"]["total"] == 0
           and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},
@@ -10565,7 +10450,7 @@ def diag_covered_and_redraw():
 def diag_bounded_log():
     seed = ""
     for i in range(1, 13):
-        seed += f"=== iPlayView diag v0.0.0 run={i} ===\nsession: reason=idle duration_ms=100 size=748x856 mirror=on clock=qpc freq_hz=1000000\n"
+        seed += f"=== iPlayView diag v0.0.0 run={i} ===\nsession: reason=idle duration_ms=100 size=748x856 map=on clock=qpc freq_hz=1000000\n"
         seed += "x" * 1180 + "\n"
     put(HOME + "data\\diag.txt", seed.encode("ascii"))
     connected()
@@ -10629,27 +10514,8 @@ def diag_qpc_non1mhz():
           (arrive_int, run["center_frames"]["arrived"]))
 
 
-def diag_build_nomirror():
-    connected()
-    live()
-    advance(1000)
-    place(3)
-    advance(600)
-    _, runs = parse_diag_runs()
-    run = runs[0]
-    check_diag_run_schema(run, "build-nomirror")
-    check("IPLAYVIEW_DIAG_NO_MIRROR=1 skips cluster thread and DTD1 on 12.3-inch units",
-          not Cluster.opened_dtd and not Cluster.writes and not cluster_kind_reads
-          and "-perf-nomirror run=" in run["header"] and not any(k.startswith("cluster_buffer_") for k in run)
-          and run["session"]["mirror"] == "off (diag)"
-          and run["center_frames"]["drawn"] >= 60
-          and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},
-          (Cluster.opened_dtd, Cluster.writes, cluster_kind_reads, run))
-
-
 def allocations():
     connected()
-    mirror = 2 if Cluster.kind == 2 else 0
     retained = None
     for session in range(1, 4):
         if session > 1:
@@ -10663,13 +10529,13 @@ def allocations():
             check("no repeated ring, queue or probe allocations",
                   not any(profile.created[k] for k in ("ring", "queue", "readback", "texture")), profile.created)
         expected = 0x70800 + 8192 + 24 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
-        expected += mirror * 640 * 480 * 4 + profile.sizes()["other"]
+        expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
               profile.peak == sum(profile.live.values()) == expected, profile.peak)
         warm = profile.report(session, "startup")
-        check("full decoder pools, warmed queue and expected mirror surfaces",
+        check("full decoder pools, warmed queue and no surfaces without a map",
               warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 24 and warm["ring"] == 1
-              and warm["mirror"] == mirror and Cluster.active() == bool(mirror)
+              and not warm["plane"] and Cluster.restored()
               and 0 < warm["image"] <= 8 and not warm["readback"] and not warm["texture"], warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
         advance(2000)
@@ -10728,11 +10594,7 @@ def allocation_recovery():
           not profile.fail_local and props["live"] == -1 and not Decoder.use
           and profile.counts() == {"other": 4}, (props, profile.live))
 
-    Cluster.fail_second_pixmap = True
     live()
-    check("failed second pixmap releases the first",
-          until(lambda: not Cluster.fail_second_pixmap and Cluster.restored(), 1500)
-          and not profile.counts()["mirror"] and profile.created["mirror"] == 1, profile.live)
     advance(500)
     before = drawn["n"]
     profile.fail_local = "queue"
@@ -10750,8 +10612,7 @@ def allocation_recovery():
 
     place(4)
     live()
-    check("mirror allocation retries on the next playback session",
-          until(Cluster.active, 2000) and profile.counts()["mirror"] == 2, props)
+    advance(500)
     size = sum(profile.live.values())
     Car.write(struct.pack("<Q", 0), struct.pack(">I", len(large)) + large)
     advance(1000)
@@ -10760,7 +10621,7 @@ def allocation_recovery():
           profile.live)
     place(3)
     advance(1500)
-    check("the larger slot is retained and both mirror surfaces released",
+    check("the larger slot is retained after cleanup",
           Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 24
           and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
 
@@ -10814,7 +10675,7 @@ def frame_delay():
               and list(ready) == sorted(ready) and list(shown) == sorted(shown)
               and all(i == prev + 1 or (i - first) % 30 == 0 for prev, i in zip([first - 1] + list(ready), ready))
               and first + 119 in shown and all(received[i] <= fed[i] <= ready[i] <= shown[i] for i in shown))
-        check(mode + " runs in the requested mirror mode", (len(Cluster.flips) > initial) == (Cluster.kind == 2))
+        check(mode + " keeps the driver display independent", (len(Cluster.flips) > initial) == (Cluster.kind == 2))
         if mode == "burst":
             check("each burst draws its newest picture", list(shown) == list(range(first + 3, first + 120, 4)))
         times = list(shown.values())
@@ -10825,6 +10686,7 @@ def frame_delay():
                      gap=percentiles(b - a for a, b in zip(times, times[1:])),
                      skipped=120 - len(shown), decoded=len(ready))
         print(mode, json.dumps(stats))
+        profile.report(1, mode)
         check(mode + " stays within frame age, draw interval and skip limits",
               stats["age"][0] <= median and stats["age"][1] <= p95 and stats["gap"][1] <= gap
               and stats["skipped"] <= skipped and stats["out_draw"][1] < 1, stats)
@@ -10839,9 +10701,6 @@ frame_delay8 = frame_delay
 def speed():
     def on_block(_uc, _at, size, _):
         work["code"] += size
-
-    def on_write(_uc, _kind, _at, size, _value, _):
-        work["written"] += size
 
     def measure(name, ms):
         for k in work:
@@ -10864,7 +10723,7 @@ def speed():
             outputs=outputs,
             renders=renders,
             kind=Cluster.kind,
-            mirroring=Cluster.active(),
+            map_active=Cluster.active(),
             buffers=list(Cluster.buffers),
             flips=flips,
             cluster_writes=len(flips),
@@ -10873,7 +10732,6 @@ def speed():
 
     image_size = (struct.unpack_from("<I", exe, opt + 56)[0] + 0xFFF) & ~0xFFF
     uc.hook_add(UC_HOOK_BLOCK, on_block, begin=base, end=base + image_size - 1)
-    uc.hook_add(UC_HOOK_MEM_WRITE, on_write, begin=HEAP, end=HEAP + HEAP_SIZE - 1)
     start(initial_state=3, wait_ms=600)
     place(4)
     advance(1500)
@@ -10882,29 +10740,6 @@ def speed():
     Car.connect()
     live()
     advance(2500)
-    if STORY == "clustercost":
-        for motion in ("static", "map", "scroll"):
-            Cluster.motion = motion
-            for key in work:
-                work[key] = 0
-            samples, writes, copies = Cluster.samples, len(Cluster.flips), sum(Cluster.row_copies.values())
-            made, shown = Decoder.made, drawn["n"]
-            advance(2000)
-            samples = Cluster.samples - samples
-            pairs = sum(Cluster.row_copies.values()) - copies
-            check("120 new center frames during " + motion,
-                  Decoder.made - made == drawn["n"] - shown == 120 and not Direct.overwrite_errors)
-            flips_now = len(Cluster.flips) - writes
-            check("each staged conversion yields a flip during " + motion,
-                  samples >= 30 and pairs == flips_now * 240, (samples, pairs, flips_now))
-            if crop_enabled and motion != "scroll":
-                check("duplicate crops skip work during " + motion,
-                      0 < flips_now < samples if motion == "map" else flips_now == 0, flips_now)
-            else:
-                check("every sample reaches the cluster during " + motion, flips_now == samples, flips_now)
-            print(motion, dict(samples=samples, conversions=pairs // 240, flips=flips_now,
-                               code=work["code"], written=work["written"], staged=samples * 644 * 720), flush=True)
-        return
     measure("full view (8-inch cluster)" if STORY == "speed8" else "full view", 2000)
     place(3)
     advance(2000)
@@ -10922,7 +10757,7 @@ def speed():
            Direct.imports, Decoder.ports[1][4], Direct.finishes, Direct.images, Direct.textures, Direct.syncs))
 
 
-clustercost = speed8 = speed
+speed8 = speed
 
 
 def refused():

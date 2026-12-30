@@ -12,23 +12,17 @@ The first two stories trace each picture from its write to the simulated DiPO ri
 
 ## Unicorn results
 
-Each pair gives p50 / p95 in simulated milliseconds. Age covers ring write through draw submission for drawn frames. Gap measures consecutive center draw submissions. Skips count pictures from the 120 inputs that never reached a center draw, including superseded decoded pictures. The baseline uses `ddfd7ba` with the same test harness. Mirroring uses the 12.3-inch cluster. The 8-inch cluster bypasses the mirror.
+The table compares beta 10 at `38d671d` with the independent 15 fps map fixture on the simulated 12.3-inch cluster. Both runs use the same center workload. Age measures ring write to draw submission. Gap measures consecutive center submissions. Values are p95 in simulated milliseconds. Skips include decoded pictures superseded by newer ones.
 
-| Workload | Mirror | Age before | Age after | Gap before | Gap after | Skips before → after |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Steady | On | 1.72 / 4.03 | 1.72 / 4.03 | 16 / 20 | 16 / 20 | 0 → 0 |
-| Steady | Off | 1.72 / 3.72 | 1.72 / 3.72 | 16 / 20 | 16 / 20 | 0 → 0 |
-| Bursts | On | 1.36 / 3.72 | 1.36 / 3.72 | 66 / 70 | 66 / 70 | 90 → 90 |
-| Bursts | Off | 1.36 / 4.03 | 1.36 / 4.03 | 64.31 / 69.65 | 64.31 / 69.65 | 90 → 90 |
-| Delayed fences | Both | 134.70 / 200.03 | 101.36 / 155.36 | 16 / 48 | 16 / 36 | 9 → 6 |
-| Backlog | On | 505.36 / 758.70 | 425.36 / 678.70 | 80 / 80 | 80 / 80 | 93 → 93 |
-| Backlog | Off | 462.03 / 758.70 | 418.70 / 678.70 | 80 / 80 | 80 / 80 | 91 → 91 |
+| Workload | Beta 10 age | Map age | Beta 10 gap | Map gap | Beta 10 skips | Map skips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Steady | 3.78 | 4.03 | 20.00 | 20.66 | 0 | 0 |
+| Bursts | 4.03 | 4.03 | 70.25 | 70.25 | 90 | 90 |
+| Delayed fences | 155.36 | 154.04 | 36.00 | 36.00 | 6 | 6 |
+| Backlog | 677.11 | 677.11 | 80.00 | 80.00 | 93 | 91 |
 
-## Where frames waited
+With allocation profiling enabled in both runs, tracked peak storage rose from 14,562,568 to 17,348,615 bytes. The 8-inch run peaked at 12,104,968 bytes. The profiler counts local allocations, OMX payloads, GL texture storage and driver display surfaces. It excludes static data, stacks, allocator overhead, shared mappings and private driver memory.
 
-The simulated output-to-draw delay stayed at 0.03 ms. Selecting the latest decoded frame still left two earlier waits.
+The separate speed benchmark presents 30 map frames and 120 center frames in two seconds. Executed ARM code rose from about 70.4 million to 338.8 million bytes. The `map_cadence` scenario adds 20 ms of display work per update and checks that the player sustains the requested rate. The new `copied` counter measures explicit `memcpy` bytes only. The previous heap write hook crashes Unicorn during software decoding, so total memory writes cannot be compared.
 
-- When every output buffer was pinned by GPU fences, the capture thread waited up to 16 ms between checks. Checking every 4 ms only while all slots are busy costs more wakeups during saturation. Buffers still require confirmed completion and release by all readers. In the delayed-fence runs, p95 ring-to-feed time fell from 111.33 to 78 ms and p95 feed-to-output time fell from 96 to 88 ms.
-- The decoder could be waiting for an input buffer when a new IDR arrived. It now rechecks the queue before taking the first buffer. It can skip a delta frame immediately followed by an IDR if the delta carries no parameter sets. Partially submitted pictures finish. Under backlog, p95 ring-to-feed time fell from 438.67 to 358.67 ms. Four queued inputs still account for 320 ms at 80 ms per output.
-
-The simulated clock excludes GPU execution costs, actual OS scheduling and panel scanout. Compare matched [diagnostic runs](https://github.com/ZsomborRajki/iPlayView/issues/70) on a parked IHU before drawing conclusions about device latency. Device diagnostics start at ring processing, while the emulator can timestamp the producer write.
+The simulated clock excludes actual CPU and GPU execution time, OS scheduling and panel scanout. [Matched reports from the parked unit](graphics-diagnostic.md) are needed to measure the cost of the new player on hardware.

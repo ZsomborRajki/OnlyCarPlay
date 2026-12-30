@@ -14,7 +14,7 @@ SPEED = str(ROOT / "tests" / "test_speed.py")
 
 DIAG_STORIES = (
     "frame_schedule",
-    "clustermixed",
+    "clustermixed", "clusterstaged", "clusterquery", "clustershortmap", "clusterbadquery",
     "diag_export",
     "diag_usb_poll",
     "diag_export_error",
@@ -61,6 +61,8 @@ DIAG_STORIES = (
     "unplugread",
     "unplugstream",
     "unplugreplace",
+    "factory_display",
+    "map_order",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",
@@ -73,8 +75,7 @@ DIAG_STORIES = (
 
 def run(cmd, env=None):
     merged = os.environ.copy()
-    for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_GRAPHICS_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR",
-                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_UNCACHED_BGRA", "IPLAYVIEW_NV12_PIPELINED", "IPLAYVIEW_CROP_CHECK"):
+    for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_GRAPHICS_DIAG", "IPLAYVIEW_CONNECT_MARKER"):
         merged.pop(key, None)
     if env:
         merged.update(env)
@@ -88,7 +89,7 @@ def print_matched_comparison(stdout):
     for line in stdout.splitlines():
         if line.startswith("diag_summary "):
             data = json.loads(line[len("diag_summary "):])
-            print("\nMatched runs (mirroring on vs off):")
+            print("\nMatched runs (with and without map data):")
             for tag in ("on", "off"):
                 r = data[tag]
                 cf = r["center_frames"]
@@ -96,7 +97,7 @@ def print_matched_comparison(stdout):
                 ce = r["center_failures"]
                 mf = r["cluster_frames"]
                 print(
-                    f"  mirror={r['session']['mirror']} ({r['session']['size']}, {r['session']['duration_ms']} ms): "
+                    f"  map={r['session']['map']} ({r['session']['size']}, {r['session']['duration_ms']} ms): "
                     f"center arrived={cf['arrived']} decoded={cf['decoded']} drawn={cf['drawn']} "
                     f"superseded={cs['total']} failures={ce['total']} | "
                     f"cluster flips={mf['flips']} superseded={mf['superseded']} failures={mf['failures']}"
@@ -134,24 +135,6 @@ def main():
         print(run([sys.executable, UNIT, "graphics"]), end="")
         print(run([sys.executable, UNIT, "graphics_no_target"]), end="")
 
-        perf = {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIRECT_BGRA": "1"}
-        print("\n== Checking per-buffer direct BGRA probes ==")
-        run([sys.executable, BUILD], perf)
-        for story in ("clustermixed", "clusterstaged", "clusterquery", "clustershortmap", "clusterbadquery"):
-            print(run([sys.executable, UNIT, story]), end="")
-
-        print("\n== Checking the pipelined performance comparison ==")
-        run([sys.executable, BUILD], {**perf, "IPLAYVIEW_NV12_PIPELINED": "1"})
-        run([sys.executable, PACKAGE])
-        run([sys.executable, PAGE])
-        for story in ("clustermixed", "clusterstaged", "clustercropstock"):
-            print(run([sys.executable, UNIT, story]), end="")
-
-        print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
-        run([sys.executable, BUILD], {**perf, "IPLAYVIEW_DIAG_NO_MIRROR": "1"})
-        run([sys.executable, PACKAGE])
-        run([sys.executable, PAGE])
-        print(run([sys.executable, UNIT, "diag_build_nomirror"]), end="")
     finally:
         print("\n== Restoring default build ==")
         run([sys.executable, BUILD])

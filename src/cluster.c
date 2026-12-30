@@ -1,14 +1,11 @@
-#include "app.h"
-
-#ifndef IPLAYVIEW_DIRECT_BGRA
-#define IPLAYVIEW_DIRECT_BGRA 0
-#endif
+#include "dipo.h"
+#include "navigation.h"
 
 enum {
-  DISP_W = 640,
+  DISP_W = MAP_W,
   DISP_H = 480,
   DISP_BYTES = DISP_W * DISP_H * 4,
-  BOTTOM_TRIM = 38,
+  MAP_TOP = DISP_H / 12,
   REG_FIRST = 0x1B6,
   REG_SECOND = 0x1B7,
   REG_ORDER = 0x27D,
@@ -18,16 +15,17 @@ enum {
   IOCTL_WRITE = (int)0x80000008u,
   IOCTL_VER = 0x12090003,
   OBJ_BYTES = 0x400,
-  MAX_RECLAIMS = 10,
   MAX_OPEN_RETRIES = 3,
+  REPAIR_RETRY_MS = 1500,
   MIN_FLIP_MS = 20,
-  CADENCE_MS = 66
+  CADENCE_MS = 1000 / MAP_RATE
 };
 
 enum {
   OPEN_UNSUPPORTED = -1,
   OPEN_TRANSIENT = 0,
-  OPEN_OK = 1
+  OPEN_OK = 1,
+  OPEN_HIDDEN = 2
 };
 
 enum {
@@ -58,14 +56,12 @@ static struct {
   void (*surf_ctor)(void *);
   void (*surf_dtor)(void *);
   int (*surf_open)(void *, int, int);
-  void (*surf_show)(void *, int);
   int (*surf_w)(void *);
   int (*surf_h)(void *);
   u32 (*surf_front)(void *);
   u32 (*surf_back)(void *);
   void *(*pix_create)(int, int, gfx_surface *);
   int (*pix_delete)(void *);
-  void (*surf_info)(int, unsigned, gfx_surface *);
   void (*ugm_ctor)(void *);
   void (*ugm_dtor)(void *);
   int (*ugm_open)(void *, u32, u32, u32 *);
@@ -85,8 +81,9 @@ static u32 buf_phys[2], car_phys[2];
 static volatile int owning, writing_regs, stopping;
 static int surfaces_in_use;
 static volatile int dev_state, worker_started, worker_done;
-static int held, buf_idx, uncovered, try_marked, own_marked;
-static u32 frame_count, reclaim_count, last_flip_at;
+static int held, playback, repair_pending, buf_idx, try_marked, own_marked;
+static u32 generation, disconnects;
+static u32 frame_count, last_flip_start;
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
 static void path_own(wchar_t *w) { wsprintfW(w, L"%splane.own", g_data_dir); }
@@ -134,31 +131,29 @@ static int open_dtd(void)
 static int load_graphics(void)
 {
   static int resolved;
-  if (resolved) return resolved > 0;
-  resolved = -1;
-  HANDLE g = sys_load_dll("GraphicsLib.dll");
-  HANDLE core = sys_load_dll("coredll.dll");
+  static HANDLE g, core;
+  if (resolved) return 1;
+  if (!g) g = sys_load_dll("GraphicsLib.dll");
+  if (!core) core = sys_load_dll("coredll.dll");
   if (!g || !core) return 0;
   gfx.surf_ctor = sys_sym(g, "??0NPrimarySurface@@QAA@XZ");
   gfx.surf_dtor = sys_sym(g, "??1NPrimarySurface@@UAA@XZ");
   gfx.surf_open = sys_sym(g, "?Open@NPrimarySurface@@QAAHHH@Z");
-  gfx.surf_show = sys_sym(g, "?Show@NPrimarySurface@@QAAXH@Z");
   gfx.surf_w = sys_sym(g, "?GetWidth@NSurface@@QAAHXZ");
   gfx.surf_h = sys_sym(g, "?GetHeight@NSurface@@QAAHXZ");
   gfx.surf_front = sys_sym(g, "?GetCurrentDisplayingAddress@NSurface@@QAAKXZ");
   gfx.surf_back = sys_sym(g, "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ");
   gfx.pix_create = sys_sym(g, "NGFX_CreatePixmapSurface");
   gfx.pix_delete = sys_sym(g, "NGFX_DeletePixmapSurface");
-  gfx.surf_info = sys_sym(g, "NGFX_GetSurfaceInfo");
   gfx.ugm_ctor = sys_sym(g, "??0NUGMAccess@@QAA@XZ");
   gfx.ugm_dtor = sys_sym(g, "??1NUGMAccess@@UAA@XZ");
   gfx.ugm_open = sys_sym(g, "?Open@NUGMAccess@@QAAHKKPAK@Z");
   gfx.ugm_close = sys_sym(g, "?Close@NUGMAccess@@QAAHXZ");
   gfx.vquery = sys_sym(core, "VirtualQuery");
   gfx.ioctl = sys_sym(core, "DeviceIoControl");
-  if (!gfx.surf_ctor || !gfx.surf_dtor || !gfx.surf_open || !gfx.surf_show ||
+  if (!gfx.surf_ctor || !gfx.surf_dtor || !gfx.surf_open ||
       !gfx.surf_w || !gfx.surf_h || !gfx.surf_front || !gfx.surf_back ||
-      !gfx.pix_create || !gfx.pix_delete || !gfx.surf_info ||
+      !gfx.pix_create || !gfx.pix_delete ||
       !gfx.ugm_ctor || !gfx.ugm_dtor || !gfx.ugm_open || !gfx.ugm_close ||
       !gfx.vquery || !gfx.ioctl) return 0;
   resolved = 1;
@@ -186,7 +181,7 @@ static int disjoint_bufs(u32 a, u32 b)
          (a < b ? b - a : a - b) >= DISP_BYTES;
 }
 
-static int read_car_surface(u32 *a, u32 *b, int show)
+static int read_car_surface(u32 *a, u32 *b)
 {
   static gfx_obj s __attribute__((aligned(64)));
   init_obj(&s);
@@ -199,14 +194,26 @@ static int read_car_surface(u32 *a, u32 *b, int show)
     *b = s.body[9];
     ok = disjoint_bufs(*a, *b) && (front == *a || front == *b);
   }
-  if (ok && show) gfx.surf_show(s.body, -1);
   gfx.surf_dtor(s.body);
   return ok;
 }
 
-static int is_our_addr(u32 a)
+static int restore_plane(const u32 *saved, const u32 *factory)
 {
-  return a && (a == buf_phys[0] || a == buf_phys[1]);
+  u32 cur[2];
+  for (int pass = 0; pass < 2; pass++) {
+    if (!reg_read(REG_FIRST, &cur[0]) || !reg_read(REG_SECOND, &cur[1])) return 0;
+    int changed = 0;
+    for (int i = 0; i < 2; i++) {
+      if (cur[i] != factory[i] && (cur[i] == saved[0] || cur[i] == saved[1])) {
+        cur[i] = factory[i];
+        changed = 1;
+      }
+    }
+    if (!changed) return 1;
+    if (pass || !reg_write_pair(cur[0], cur[1])) return 0;
+  }
+  return 0;
 }
 
 static int is_writable(const u8 *p, int index)
@@ -225,13 +232,10 @@ static int is_writable(const u8 *p, int index)
     int query_ok = queried == sizeof m;
     int mapping_ok = m.state == 0x1000 && available >= DISP_BYTES && (m.type == 0x20000 || m.type == 0x40000);
     int protection_ok = m.protect == 0x04;
-#if IPLAYVIEW_DIAG && IPLAYVIEW_UNCACHED_BGRA
-    protection_ok |= m.protect == 0x204;
-#endif
-    direct_bgra[index] = IPLAYVIEW_DIRECT_BGRA && writable && alignment_ok && query_ok && mapping_ok && protection_ok;
+    direct_bgra[index] = writable && alignment_ok && query_ok && mapping_ok && protection_ok;
 #if IPLAYVIEW_DIAG
     diag_bgra_probe probe = {
-      IPLAYVIEW_DIRECT_BGRA, writable, direct_bgra[index], alignment_ok, query_ok, mapping_ok, protection_ok,
+      1, writable, direct_bgra[index], alignment_ok, query_ok, mapping_ok, protection_ok,
       addr & 15u, queried, available, m.state, m.type, m.protect
     };
     diag_on_bgra_probe(index, &probe);
@@ -242,46 +246,36 @@ static int is_writable(const u8 *p, int index)
 
 void cluster_emergency_restore(void)
 {
-  u32 a = 0, b = 0;
   stopping = 1;
   __sync_synchronize();
   for (int i = 0; i < 50 && writing_regs; i++) Sleep(2);
-  if (!owning || !dtd_handle) return;
-  int known = reg_read(REG_FIRST, &a) && reg_read(REG_SECOND, &b);
-  if (!known || is_our_addr(a) || is_our_addr(b)) reg_write_pair(car_phys[0], car_phys[1]);
+  if (owning && dtd_handle) restore_plane(buf_phys, car_phys);
 }
 
-static void repair_leftover(void)
+static int repair_leftover(void)
 {
   wchar_t own_w[320], fix_w[320];
   DWORD n = 0;
-  u32 a = 0, b = 0, cur[2];
+  u32 factory[2];
   path_own(own_w);
-  if (!ihu_file_exists(own_w)) return;
+  if (!ihu_file_exists(own_w)) return OPEN_OK;
   wsprintfW(fix_w, L"%splane.fix", g_data_dir);
   u8 *prev = ihu_file_exists(fix_w) ? ihu_read_file(fix_w, &n) : 0;
   u8 tries = prev && n ? prev[0] : 0;
   if (prev) ihu_free(prev);
-  if (tries >= 2) {
-    DeleteFileW(own_w);
-    DeleteFileW(fix_w);
-    return;
-  }
+  if (tries >= 2) return OPEN_UNSUPPORTED;
   tries++;
-  sys_write_file(fix_w, &tries, 1);
+  if (!sys_write_file(fix_w, &tries, 1)) return OPEN_TRANSIENT;
   n = 0;
   u32 *saved = ihu_read_file(own_w, &n);
   int done = saved && n != 8;
-  if (saved && !done && load_graphics() && open_dtd() && read_car_surface(&a, &b, 0) &&
-      reg_read(REG_FIRST, &cur[0]) && reg_read(REG_SECOND, &cur[1])) {
-    int left = (cur[0] == saved[0] || cur[0] == saved[1]) &&
-               (cur[1] == saved[0] || cur[1] == saved[1]) &&
-               !(cur[0] == a && cur[1] == b);
-    done = !left || reg_write_pair(a, b);
+  if (saved && !done && load_graphics() && open_dtd() && read_car_surface(&factory[0], &factory[1])) {
+    done = restore_plane(saved, factory);
   }
   if (saved) ihu_free(saved);
-  if (done) DeleteFileW(own_w);
+  if (done) done = DeleteFileW(own_w);
   DeleteFileW(fix_w);
+  return done ? OPEN_OK : OPEN_TRANSIENT;
 }
 
 static void release_surface(void)
@@ -289,22 +283,11 @@ static void release_surface(void)
   wchar_t w[320];
   if (owning) {
     u32 a = 0, b = 0;
-    int known = reg_read(REG_FIRST, &a) && reg_read(REG_SECOND, &b);
-    if (!known || is_our_addr(a) || is_our_addr(b)) {
-      if (read_car_surface(&a, &b, 0)) {
-        car_phys[0] = a;
-        car_phys[1] = b;
-      }
-      gfx_surface info;
-      memset(&info, 0, sizeof info);
-      if (uncovered) gfx.surf_info(0, 1, &info);
-      if (uncovered && info.w == DISP_W && info.h == DISP_H &&
-          is_writable((u8 *)(size_t)info.shown, -1) && is_writable((u8 *)(size_t)info.back, -1)) {
-        sys_zero((void *)(size_t)info.shown, DISP_BYTES);
-        sys_zero((void *)(size_t)info.back, DISP_BYTES);
-      }
-      if (!reg_write_pair(car_phys[0], car_phys[1])) return;
+    if (read_car_surface(&a, &b)) {
+      car_phys[0] = a;
+      car_phys[1] = b;
     }
+    if (!restore_plane(buf_phys, car_phys)) return;
     Sleep(3 * MIN_FLIP_MS);
     owning = 0;
   }
@@ -322,13 +305,33 @@ static void release_surface(void)
     buf_virt[i] = 0;
     buf_phys[i] = 0;
   }
-  uncovered = 0;
   __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
 }
 
 int cluster_released(void)
 {
   return !__atomic_load_n(&surfaces_in_use, __ATOMIC_ACQUIRE);
+}
+
+static int supported_build(void)
+{
+  return carplay_link > 0 && dipo_bld->sum == 0x4971FD1Fu;
+}
+
+static void wait_cluster(u32 ms)
+{
+  if (worker_event) WaitForSingleObject(worker_event, ms);
+  else Sleep(ms);
+}
+
+static void wait_repair_retry(void)
+{
+  // Playback wakeups must not consume the repair budget early.
+  u32 start = GetTickCount(), elapsed = 0;
+  while (!stopping && elapsed < REPAIR_RETRY_MS) {
+    wait_cluster(REPAIR_RETRY_MS - elapsed);
+    elapsed = GetTickCount() - start;
+  }
 }
 
 static int supported_cluster(void)
@@ -339,23 +342,26 @@ static int supported_cluster(void)
   unsigned char (*kind)(void *) = sys_sym(dll, "?GetCombinedInstrument@APS_SharedMemoryCarConfigGetter@@QAAEXZ");
   void (*dtor)(void *) = sys_sym(dll, "??1APS_SystemSetting@@UAA@XZ");
   if (!ctor || !kind || !dtor) {
-    diag_set_mirror_mode(DIAG_MIRROR_OFF_CLUSTER);
+    diag_set_map_mode(DIAG_MAP_OFF_CLUSTER);
     return OPEN_UNSUPPORTED;
   }
   ctor(setting);
   int k = kind(setting) & 0xFF;
-  if (!k) set_try_marker(0);
-  for (int i = 0; !k && i < 300 && !stopping && carplay_is_showing(); i++) {
+  for (int i = 0; !k && i < 300 && !stopping && (repair_pending || carplay_requested()); i++) {
     Sleep(10);
     k = kind(setting) & 0xFF;
+  }
+  // Without a provider there may never be another playback session to retry on.
+  while (!k && repair_pending && !stopping && supported_build()) {
+    wait_repair_retry();
+    if (!stopping && supported_build()) k = kind(setting) & 0xFF;
   }
   dtor(setting);
   if (stopping || !k) return OPEN_TRANSIENT;
   if (k != 2) {
-    diag_set_mirror_mode(DIAG_MIRROR_OFF_CLUSTER);
+    diag_set_map_mode(DIAG_MAP_OFF_CLUSTER);
     return OPEN_UNSUPPORTED;
   }
-  set_try_marker(1);
   return OPEN_OK;
 }
 
@@ -364,28 +370,20 @@ static int open_cluster(void)
   u32 a = 0, b = 0;
   wchar_t w[320];
   if (!load_graphics()) {
-    diag_set_mirror_mode(DIAG_MIRROR_OFF_CLUSTER);
+    diag_set_map_mode(DIAG_MAP_OFF_CLUSTER);
     return OPEN_UNSUPPORTED;
   }
+  u32 order;
+  if (!dtd_handle) set_try_marker(1);
+  if (stopping || !open_dtd() || !reg_read(REG_ORDER, &order)) {
+    if (!stopping) diag_fail_map_open();
+    return OPEN_TRANSIENT;
+  }
+  if ((order & ORDER_MASK) != ORDER_OURS) return OPEN_HIDDEN;
   set_try_marker(1);
-  int support = supported_cluster();
-  if (support != OPEN_OK) {
-    release_surface();
-    return support;
-  }
-  if (stopping || !open_dtd()) {
-    if (!stopping) diag_fail_mirror_open();
-    release_surface();
-    return OPEN_TRANSIENT;
-  }
-  if (!read_car_surface(&car_phys[0], &car_phys[1], 0)) {
-    diag_fail_mirror_open();
-    release_surface();
-    return OPEN_TRANSIENT;
-  }
-  if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1]) {
-    diag_fail_mirror_open();
-    release_surface();
+  if (!read_car_surface(&car_phys[0], &car_phys[1]) ||
+      !reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1]) {
+    diag_fail_map_open();
     return OPEN_TRANSIENT;
   }
   for (int i = 0; i < 2; i++) {
@@ -394,8 +392,7 @@ static int open_cluster(void)
     memset(&s, 0, sizeof s);
     pixmap[i] = gfx.pix_create(DISP_W, DISP_H, &s);
     if (!pixmap[i]) {
-      diag_fail_mirror_open();
-      release_surface();
+      diag_fail_map_open();
       return OPEN_TRANSIENT;
     }
     buf_phys[i] = gfx.surf_back(pixmap[i]);
@@ -405,9 +402,8 @@ static int open_cluster(void)
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
     if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va, i)) {
       int permanent = !obj_intact(&ugm_obj[i]) || ugm_opened[i];
-      diag_fail_mirror_open();
-      if (permanent) diag_set_mirror_mode(DIAG_MIRROR_OFF_FAILED);
-      release_surface();
+      diag_fail_map_open();
+      if (permanent) diag_set_map_mode(DIAG_MAP_OFF_FAILED);
       return permanent ? OPEN_UNSUPPORTED : OPEN_TRANSIENT;
     }
     buf_virt[i] = (u8 *)(size_t)va;
@@ -415,95 +411,42 @@ static int open_cluster(void)
   if (!disjoint_bufs(buf_phys[0], buf_phys[1]) ||
       !disjoint_bufs(buf_phys[0], a) || !disjoint_bufs(buf_phys[0], b) ||
       !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b)) {
-    diag_fail_mirror_open();
-    diag_set_mirror_mode(DIAG_MIRROR_OFF_FAILED);
-    release_surface();
+    diag_fail_map_open();
+    diag_set_map_mode(DIAG_MAP_OFF_FAILED);
     return OPEN_UNSUPPORTED;
+  }
+  for (int i = 0; i < 2; i++) {
+    sys_zero(buf_virt[i], MAP_TOP * DISP_W * 4);
+    sys_zero(buf_virt[i] + (MAP_TOP + MAP_H) * DISP_W * 4, (DISP_H - MAP_TOP - MAP_H) * DISP_W * 4);
   }
   path_own(w);
   if (!sys_write_file(w, buf_phys, sizeof buf_phys)) {
-    diag_fail_mirror_open();
+    diag_fail_map_open();
     DeleteFileW(w);
-    release_surface();
     return OPEN_TRANSIENT;
   }
   own_marked = 1;
-  frame_count = reclaim_count = 0;
+  frame_count = 0;
   buf_idx = 0;
-  last_flip_at = GetTickCount() - MIN_FLIP_MS;
   return OPEN_OK;
 }
 
-static void render_pair(u8 *dst, const u8 *y0, const u8 *y1, const u8 *uv, int direct)
+static void draw_map(const soft_picture *p)
 {
-  static u32 row_bgra[2 * DISP_W] __attribute__((aligned(64)));
-  u32 *out = direct ? (u32 *)(void *)dst : row_bgra;
-  nv12_two_rows_to_bgra(out, out + DISP_W, y0, y1, uv, DISP_W);
-  if (!direct) sys_copy(dst, row_bgra, sizeof row_bgra);
-}
-
-#if IPLAYVIEW_CROP_CHECK
-typedef struct {
-  u8 rows[DISP_H * 3 / 2][DISP_W + 4];
-  int pad;
-  mirror_generation generation;
-} mirror_crop;
-
-static mirror_crop crops[2] __attribute__((aligned(64)));
-
-__attribute__((target("neon")))
-static int same_crop(const mirror_crop *a, const mirror_crop *b)
-{
-  typedef u32 block __attribute__((vector_size(16), aligned(1), may_alias));
-  if (a->generation.decoder != b->generation.decoder || a->generation.cover != b->generation.cover) return 0;
-  for (int r = 0; r < DISP_H * 3 / 2; r++) {
-    const block *x = (const block *)(a->rows[r] + a->pad);
-    const block *y = (const block *)(b->rows[r] + b->pad);
-    block diff = {0};
-    for (int i = 0; i < DISP_W / 16; i += 4) {
-      diff |= (x[i] ^ y[i]) | (x[i + 1] ^ y[i + 1]) | (x[i + 2] ^ y[i + 2]) | (x[i + 3] ^ y[i + 3]);
-    }
-    if (__builtin_reduce_or(diff)) return 0;
-  }
-  return 1;
-}
-#endif
-
-static void prepare_nv12(const u8 *y, const u8 *uv, int w, int h, int pitch)
-{
-  int left = ((w - DISP_W) / 2) & ~1;
-  int top = (h - DISP_H - BOTTOM_TRIM) & ~1;
-  if (top < 0) top = 0;
-  int pad = left & 3;
-  u32 len = DISP_W + (pad ? 4 : 0);
-#if IPLAYVIEW_CROP_CHECK
-  mirror_crop *crop = &crops[buf_idx];
-  crop->pad = pad;
-#else
-  static u8 y0[DISP_W + 4] __attribute__((aligned(64)));
-  static u8 y1[DISP_W + 4] __attribute__((aligned(64)));
-  static u8 chroma[DISP_W + 4] __attribute__((aligned(64)));
-  u8 *dst = buf_virt[buf_idx];
-  int direct = direct_bgra[buf_idx];
-#endif
-  for (int r = 0; r < DISP_H; r += 2) {
-#if IPLAYVIEW_CROP_CHECK
-    u8 *y0 = crop->rows[r], *y1 = crop->rows[r + 1], *chroma = crop->rows[DISP_H + r / 2];
-#endif
-    const u8 *src = y + (top + r) * pitch + left - pad;
-    decoder_copy_uncached(y0, src, len);
-    decoder_copy_uncached(y1, src + pitch, len);
-    decoder_copy_uncached(chroma, uv + ((top + r) / 2) * pitch + left - pad, len);
-#if !IPLAYVIEW_CROP_CHECK
-    render_pair(dst, y0 + pad, y1 + pad, chroma + pad, direct);
-    dst += DISP_W * 8;
-#endif
+  static u32 rows[DISP_W * 2] __attribute__((aligned(64)));
+  u32 *dst = (u32 *)(void *)buf_virt[buf_idx] + DISP_W * MAP_TOP;
+  for (int r = 0; r < MAP_H; r += 2, dst += DISP_W * 2) {
+    u32 *out = direct_bgra[buf_idx] ? dst : rows;
+    const u8 *y = p->y + r * p->row;
+    int offset = (r / 2) * p->uv_row;
+    map_rows_to_bgra(out, out + DISP_W, y, y + p->row, p->u + offset, p->v + offset, DISP_W);
+    if (out != dst) sys_copy(dst, rows, sizeof rows);
   }
 }
 
 static void close_cluster(void)
 {
-  diag_mirror_reset_interval();
+  diag_map_reset_interval();
   if (dev_state < 0 && owning) release_surface();
   if (dev_state <= 0) return;
   release_surface();
@@ -513,227 +456,220 @@ static void close_cluster(void)
 
 static int fail_cluster(void)
 {
-  diag_fail_mirror();
-  diag_set_mirror_mode(DIAG_MIRROR_OFF_FAILED);
-  diag_mirror_reset_interval();
+  diag_fail_map();
+  diag_set_map_mode(DIAG_MAP_OFF_FAILED);
+  diag_map_reset_interval();
   release_surface();
   set_try_marker(0);
   dev_state = DEV_PERMANENT_FAIL;
   return 0;
 }
 
-static int mirror_visible(int w, int h)
+static int current(u32 token, u32 captured)
 {
-  return !stopping && carplay_is_showing() && w == carplay_w && h == carplay_h;
+  return !stopping && carplay_is_showing() && carplay_link == CARPLAY_LINK_PHONE &&
+         token == __atomic_load_n(&generation, __ATOMIC_ACQUIRE) && GetTickCount() - captured < MAP_STALE_MS;
 }
 
-#if IPLAYVIEW_CROP_CHECK
-static int needs_render(int w, int h)
+static int submit_frame(const map_picture *p, u32 token)
 {
+  last_flip_start = GetTickCount();
+  u64 start = diag_now();
+  draw_map(&p->image);
+  u64 converted = diag_now();
   u32 a, b, order;
-  if (try_marked || !owning || !same_crop(&crops[buf_idx], &crops[buf_idx ^ 1])) return 1;
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
-  if (!mirror_visible(w, h) || !decoder_mirror_current(crops[buf_idx].generation)) {
-    diag_mirror_cancelled();
+  if ((order & ORDER_MASK) != ORDER_OURS ||
+      (owning ? a != buf_phys[buf_idx ^ 1] || b != a : a != car_phys[0] || b != car_phys[1])) {
     close_cluster();
-    return 0;
-  }
-  return a != buf_phys[buf_idx ^ 1] || b != a || (order & ORDER_MASK) != ORDER_OURS;
-}
-
-static void render_crop(void)
-{
-  const mirror_crop *crop = &crops[buf_idx];
-  int pad = crop->pad;
-  u8 *dst = buf_virt[buf_idx];
-  for (int r = 0; r < DISP_H; r += 2, dst += DISP_W * 8) {
-    render_pair(dst, crop->rows[r] + pad, crop->rows[r + 1] + pad,
-                crop->rows[DISP_H + r / 2] + pad, direct_bgra[buf_idx]);
-  }
-}
-#endif
-
-#if IPLAYVIEW_DIAG
-static int submit_frame(mirror_generation generation, int w, int h, u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t)
-#else
-static int submit_frame(mirror_generation generation, int w, int h)
-#endif
-{
-  u32 a = 0, b = 0, order = 0;
-  if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
-  if (owning && !(is_our_addr(a) && is_our_addr(b))) {
-    u32 cur[2] = { 0, 0 };
-    if (!read_car_surface(&cur[0], &cur[1], 0) || a != cur[0] || b != cur[1]) return fail_cluster();
-    if (++reclaim_count > MAX_RECLAIMS) return fail_cluster();
-    car_phys[0] = a;
-    car_phys[1] = b;
-  }
-  if (!owning && (a != car_phys[0] || b != car_phys[1])) return fail_cluster();
-  if (!mirror_visible(w, h) || !decoder_begin_mirror_flip(generation, buf_virt[buf_idx], DISP_BYTES)) {
-    diag_mirror_cancelled();
-    close_cluster();
+    if (dev_state == DEV_IDLE) diag_set_map_mode(DIAG_MAP_UNKNOWN);
     return 0;
   }
   writing_regs = 1;
   __sync_synchronize();
-  if (!mirror_visible(w, h)) {
+  if (!current(token, p->captured)) {
     writing_regs = 0;
-    decoder_end_mirror_flip();
-    diag_mirror_cancelled();
+    diag_map_cancelled();
     close_cluster();
     return 0;
   }
   owning = 1;
   int ok = reg_write_pair(buf_phys[buf_idx], buf_phys[buf_idx]);
-#if IPLAYVIEW_DIAG
-  u64 flip_done_t = ok ? diag_now() : 0;
-  int direct = direct_bgra[buf_idx];
-#endif
   __sync_synchronize();
   writing_regs = 0;
-  int current = decoder_end_mirror_flip();
   if (!ok) return fail_cluster();
-  if (!current || !mirror_visible(w, h)) {
-    diag_mirror_cancelled();
+  if (!current(token, p->captured)) {
+    diag_map_cancelled();
     close_cluster();
     return 0;
   }
-  last_flip_at = GetTickCount();
+  diag_on_map_flip(p->read_at, p->decoded_at, start, converted, diag_now(), direct_bgra[buf_idx]);
   buf_idx ^= 1;
-  if ((order & ORDER_MASK) != ORDER_OURS) {
-    if (order & ORDER_MASK) return fail_cluster();
-    uncovered = 1;
-    if (!read_car_surface(&a, &b, 1)) return fail_cluster();
-  }
-#if IPLAYVIEW_DIAG
-  diag_on_mirror_flip(arrive_t, dec_out_t, conv_start_t, conv_end_t, flip_done_t, direct);
-#endif
   if (++frame_count == 30) set_try_marker(0);
   return 1;
 }
 
 void cluster_wake(void)
 {
+  __atomic_add_fetch(&generation, 1, __ATOMIC_RELEASE);
   if (worker_event) SetEvent(worker_event);
 }
 
-static void wait_cluster(u32 ms)
+void cluster_disconnect(void)
 {
-  if (worker_event) WaitForSingleObject(worker_event, ms);
-  else Sleep(ms);
+  __atomic_add_fetch(&disconnects, 1, __ATOMIC_RELEASE);
+  cluster_wake();
+}
+
+static int load_stage(u32 now, int disconnected)
+{
+  static u32 since;
+  static int stage, waiting;
+  if (disconnected || carplay_link != CARPLAY_LINK_PHONE) stage = waiting = 0;
+  if (!carplay_is_showing() || decoder_backlog() <= 10) waiting = 0;
+  else if (!waiting) {
+    since = now;
+    waiting = 1;
+  } else if (stage < 2 && now - since >= (stage ? 300u : 100u)) {
+    stage++;
+    since = now;
+    diag_set_map_mode(DIAG_MAP_OFF_LOAD);
+  }
+  return stage;
+}
+
+static int start_surface(u32 token, u32 captured)
+{
+  static int attempts;
+  if (dev_state != DEV_IDLE) return 0;
+  __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
+  if (!current(token, captured)) {
+    release_surface();
+    return 0;
+  }
+  int result = open_cluster();
+  if (result == OPEN_OK) {
+    attempts = 0;
+    dev_state = DEV_ACTIVE;
+    return OPEN_OK;
+  }
+  release_surface();
+  set_try_marker(0);
+  if (result == OPEN_HIDDEN) return OPEN_HIDDEN;
+  if (result == OPEN_UNSUPPORTED || ++attempts > MAX_OPEN_RETRIES) {
+    dev_state = DEV_PERMANENT_FAIL;
+    diag_set_map_mode(DIAG_MAP_OFF_FAILED);
+  } else dev_state = DEV_RETRY_WAIT;
+  return 0;
 }
 
 static DWORD cluster_thread(void *unused)
 {
-  u32 seq = 0, deadline = GetTickCount();
-#if IPLAYVIEW_DIAG
-  u32 prev_seq = 0;
-#endif
-  int open_retries = 0;
+  int supported = 0, opened = 0, pending = 0;
+  u32 token = 0, displayed = 0, session = 0;
+  map_picture frame = {0};
   (void)unused;
-  sys_touch_stack(6);
-  while (!stopping) {
-    if (!carplay_is_showing() || dev_state < 0 || diag_mirror_disabled()) {
-      if (dev_state > 0 || (dev_state < 0 && owning)) close_cluster();
+  sys_touch_stack(16);
+  int retries = 0;
+  while (repair_pending && !stopping) {
+    while (!stopping && (carplay_link == CARPLAY_LINK_NONE || carplay_link == CARPLAY_LINK_RIVAL)) wait_cluster(250);
+    if (stopping || !supported_build()) break;
+    supported = supported_cluster();
+    if (stopping || supported == OPEN_UNSUPPORTED) break;
+    if (supported != OPEN_OK || !supported_build()) continue;
+    int result = repair_leftover();
+    if (dtd_handle) CloseHandle(dtd_handle);
+    dtd_handle = 0;
+    repair_pending = result != OPEN_OK;
+    if (!repair_pending) break;
+    if (result == OPEN_UNSUPPORTED || ++retries > MAX_OPEN_RETRIES) {
+      diag_set_map_mode(DIAG_MAP_OFF_HELD);
+      break;
+    }
+    wait_repair_retry();
+  }
+  while (!stopping && playback && !repair_pending) {
+    u32 now = GetTickCount();
+    u32 serial = __atomic_load_n(&disconnects, __ATOMIC_ACQUIRE);
+    int stage = load_stage(now, session != serial);
+    if (session != serial) {
+      session = serial;
+      if (dev_state == DEV_ACTIVE) close_cluster();
+      if (opened) map_close();
+      pending = opened = 0;
+    }
+    int visible = carplay_is_showing();
+    int eligible = (visible || carplay_is_connecting()) && supported_build();
+    if (!eligible || stage == 2 || dev_state < 0) {
+      if (dev_state == DEV_ACTIVE || owning) close_cluster();
+      if (opened) map_close();
+      pending = opened = 0;
       if (dev_state == DEV_PERMANENT_FAIL && !owning) break;
-      if (dev_state == DEV_RETRY_WAIT && !carplay_is_showing() && !owning) dev_state = DEV_IDLE;
-      seq = 0;
-#if IPLAYVIEW_DIAG
-      prev_seq = 0;
-#endif
-      wait_cluster(100);
-      deadline = GetTickCount();
+      if (!eligible && dev_state == DEV_RETRY_WAIT) dev_state = DEV_IDLE;
+      wait_cluster(owning ? 100 : 500);
       continue;
     }
-    u32 start = GetTickCount();
-    if ((int)(deadline - start) > 0) {
-      wait_cluster(deadline - start);
-      continue;
-    }
-    const u8 *uv = 0;
-    int w = 0, h = 0, pitch = 0;
-    u32 next_seq = seq;
-#if IPLAYVIEW_DIAG
-    u64 arrive_t = 0, dec_out_t = 0;
-    const u8 *y = decoder_take_mirror_timed(&uv, &w, &h, &pitch, &next_seq, worker_event, &arrive_t, &dec_out_t);
-#else
-    const u8 *y = decoder_take_mirror(&uv, &w, &h, &pitch, &next_seq, worker_event);
-#endif
-    if (y && !dev_state && w >= DISP_W && h >= DISP_H) {
-      decoder_release_mirror();
-      __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
-      if (stopping || !carplay_is_showing()) {
-        __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
+    if (supported != OPEN_OK) {
+      supported = supported_cluster();
+      if (supported == OPEN_UNSUPPORTED) break;
+      if (supported != OPEN_OK) {
+        dev_state = DEV_RETRY_WAIT;
         continue;
       }
-      int opened = open_cluster();
-      if (opened == OPEN_OK) {
-        open_retries = 0;
-        dev_state = DEV_ACTIVE;
-        diag_set_mirror_mode(DIAG_MIRROR_ON);
-        deadline = GetTickCount();
-      } else {
-        __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
-        set_try_marker(0);
-        if (!stopping) {
-          if (opened == OPEN_TRANSIENT && !carplay_is_showing()) {
-            dev_state = DEV_IDLE;
-          } else if (opened == OPEN_TRANSIENT && open_retries < MAX_OPEN_RETRIES) {
-            open_retries++;
-            dev_state = DEV_RETRY_WAIT;
-          } else {
-            if (opened == OPEN_TRANSIENT) diag_set_mirror_mode(DIAG_MIRROR_OFF_FAILED);
-            dev_state = DEV_PERMANENT_FAIL;
-          }
-        }
+    }
+    if (!opened) {
+      if (!map_open(worker_event)) {
+        wait_cluster(500);
+        continue;
       }
+      opened = 1;
+    }
+    u32 epoch = __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
+    if (token != epoch || stage || !visible) {
+      if (dev_state == DEV_ACTIVE) close_cluster();
+      pending = 0;
+      token = epoch;
+    }
+    if (dev_state == DEV_ACTIVE && now - displayed >= MAP_STALE_MS) {
+      close_cluster();
+      diag_set_map_mode(DIAG_MAP_UNKNOWN);
+      map_reset();
+      pending = 0;
+    }
+    // Either close above may still own the old buffers. Retry cleanup first.
+    if (dev_state < 0) continue;
+    int result = map_next(&frame);
+    if (result == MAP_LOST) {
+      if (dev_state == DEV_ACTIVE) {
+        close_cluster();
+        diag_set_map_mode(DIAG_MAP_UNKNOWN);
+      }
+      map_reset();
+      pending = 0;
+      wait_cluster(20);
       continue;
     }
-    seq = next_seq;
-    if (y) {
-      int render = dev_state > 0 && !stopping && w >= DISP_W && h >= DISP_H;
-#if IPLAYVIEW_DIAG
-      u64 conv_start_t = 0;
-      if (render) {
-        if (prev_seq && next_seq > prev_seq + 1u) diag_superseded_mirror(next_seq - prev_seq - 1u);
-        prev_seq = next_seq;
-        conv_start_t = diag_now();
+    if (result == MAP_PICTURE) {
+      if (pending) diag_superseded_map(1);
+      pending = visible && !stage && current(token, frame.captured);
+    }
+    now = GetTickCount();
+    if (pending && (dev_state == DEV_IDLE || now - last_flip_start >= CADENCE_MS)) {
+      pending = 0;
+      if (current(token, frame.captured)) {
+        int state = dev_state == DEV_ACTIVE ? OPEN_OK : start_surface(token, frame.captured);
+        if (state == OPEN_HIDDEN) pending = 1;
+        else if (state == OPEN_OK && submit_frame(&frame, token)) displayed = frame.captured;
       }
-#endif
-      if (render) prepare_nv12(y, uv, w, h, pitch);
-#if IPLAYVIEW_CROP_CHECK
-      mirror_generation generation = decoder_release_mirror();
-      if (render && !stopping) {
-        crops[buf_idx].generation = generation;
-        render = needs_render(w, h);
-        if (render) render_crop();
-      }
-#endif
-#if IPLAYVIEW_DIAG
-      u64 conv_end_t = render ? diag_now() : 0;
-#endif
-#if !IPLAYVIEW_CROP_CHECK
-      mirror_generation generation = decoder_release_mirror();
-#endif
-      if (stopping) {
-        if (render) diag_mirror_cancelled();
-        close_cluster();
-      } else if (render) {
-#if IPLAYVIEW_DIAG
-        submit_frame(generation, w, h, arrive_t, dec_out_t, conv_start_t, conv_end_t);
-#else
-        submit_frame(generation, w, h);
-#endif
-      }
-      u32 end = GetTickCount();
-      deadline += ((end - deadline) / CADENCE_MS + 1u) * CADENCE_MS;
-      if (frame_count && deadline - last_flip_at < MIN_FLIP_MS) deadline += CADENCE_MS;
-    } else {
-      wait_cluster(worker_event && dev_state == DEV_ACTIVE ? CADENCE_MS : 20);
-      deadline = GetTickCount();
+    }
+    if (result == MAP_EMPTY) {
+      u32 delay = visible ? 50 : 250;
+      if (pending && now - last_flip_start < CADENCE_MS) delay = CADENCE_MS - (now - last_flip_start);
+      wait_cluster(delay);
     }
   }
   close_cluster();
+  map_close();
   for (int attempt = 0; owning && attempt < 3; attempt++) {
     Sleep(20);
     close_cluster();
@@ -749,18 +685,21 @@ static DWORD cluster_thread(void *unused)
 void cluster_init(void)
 {
   wchar_t w[320];
-  repair_leftover();
-#if IPLAYVIEW_DIAG && IPLAYVIEW_DIAG_NO_MIRROR
-  return;
-#endif
+  path_own(w);
+  repair_pending = ihu_file_exists(w);
   path_try(w);
-  if (ihu_file_exists(w)) {
-    held = 1;
-    diag_set_mirror_mode(DIAG_MIRROR_OFF_HELD);
-    return;
-  }
+  held = ihu_file_exists(w);
+  playback = !held && navigation.open && navigation.read && navigation.close;
+  if (held) diag_set_map_mode(DIAG_MAP_OFF_HELD);
+  else if (!playback) diag_set_map_mode(DIAG_MAP_OFF_SOURCE);
+  if (!repair_pending && !playback) return;
   worker_event = CreateEventW(0, 0, 0, 0);
-  if (sys_spawn_thread(cluster_thread, 0, 64 * 1024, 253)) worker_started = 1;
+  if (worker_event && sys_spawn_thread(cluster_thread, 0, 512 * 1024, 253)) worker_started = 1;
+  else {
+    if (worker_event) CloseHandle(worker_event);
+    worker_event = 0;
+    diag_set_map_mode(DIAG_MAP_OFF_FAILED);
+  }
 }
 
 int cluster_shutdown(u32 start)
