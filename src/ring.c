@@ -23,10 +23,6 @@ static u32 guard_put;
 static int guard_valid;
 
 static u32 ring_at, ring_seen, ring_behind;
-static u32 release_at, release_bytes, release_progress;
-static u8 release_tail[16];
-static int release_retry;
-static int release_valid, native_reader;
 static u32 cover_bytes, cover_mark_ts;
 static u32 scan_at, scan_end;
 static int scan_valid;
@@ -121,58 +117,6 @@ void ring_wait(DWORD ms)
   else Sleep(ms);
 }
 
-void ring_capture_release(int retry)
-{
-  release_retry = retry;
-  if (!retry) player_policy = PLAYER_ALL;
-  release_progress = GetTickCount();
-  release_at = ring_mem->put;
-  release_bytes = 0;
-  release_valid = release_at <= RING_SIZE && !(release_at & 3);
-  if (release_valid) ring_copy_out(release_tail, release_at, RING_SIZE - sizeof release_tail, sizeof release_tail);
-}
-
-void ring_yield_release(void)
-{
-  player_policy = PLAYER_ALL;
-  release_retry = 0;
-  ring_track_release();
-}
-
-void ring_track_release(void)
-{
-  if (!release_valid) return;
-  u32 put = ring_mem->put;
-  u32 bytes = (put + RING_SIZE - release_at) % RING_SIZE;
-  u32 now = GetTickCount();
-  u8 tail[sizeof release_tail];
-  ring_copy_out(tail, release_at, RING_SIZE - sizeof tail, sizeof tail);
-  if (memcmp(tail, release_tail, sizeof tail) || put > RING_SIZE || (put & 3) || bytes < release_bytes || ring_mem->used >= RING_SIZE ||
-      (release_retry && release_bytes && now - release_progress > 400)) {
-    release_valid = 0;
-    return;
-  }
-  if (bytes != release_bytes) release_progress = now;
-  release_bytes = bytes;
-}
-
-void ring_log_release(unsigned origin)
-{
-  diag_handoff(DIAG_USB_BUFFER, origin, release_valid ? release_bytes : 0, release_valid);
-#if IPLAYVIEW_DIAG
-  if (origin == 2) {
-    h264_sps s;
-    int known = release_valid && probe_first_picture(release_at, release_bytes, &s);
-    if (known) {
-      u8 tail[sizeof release_tail];
-      ring_copy_out(tail, release_at, RING_SIZE - sizeof tail, sizeof tail);
-      known = !memcmp(tail, release_tail, sizeof tail);
-    }
-    diag_handoff(DIAG_USB_HANDOFF_SIZE, known ? s.width : 0, known ? s.height : 0, known);
-  }
-#endif
-}
-
 int ring_open(void)
 {
   if (!ring_mem) {
@@ -203,7 +147,6 @@ int ring_open(void)
   if (!guard_used) return 0;
   u32 put = ring_mem->put;
   if (put > RING_SIZE || (put & 3)) return 0;
-  native_reader = 0;
   if (!dipo_st.stream) player_policy = PLAYER_FIRST;
   ring_at = ring_seen = put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
@@ -219,23 +162,6 @@ int ring_open(void)
   need_sps = 1;
   active_has_pps = 0;
   ring_lost = 0;
-  return 1;
-}
-
-int ring_open_replacement(void)
-{
-  if (!ring_open()) return 0;
-  native_reader = 1;
-  player_policy = PLAYER_ALL;
-  ring_track_release();
-  ring_log_release(release_retry);
-  if (release_valid) {
-    ring_at = release_at;
-    ring_behind = release_bytes;
-    u32 consumed = (got_prev + RING_SIZE - release_at) % RING_SIZE;
-    if (got_prev <= RING_SIZE && !(got_prev & 3) && consumed && consumed <= release_bytes)
-      stream_begun = 1;
-  }
   return 1;
 }
 
@@ -261,7 +187,7 @@ void ring_mark_covered(u32 covered_ts)
 
 void ring_on_poll(int active, u32 stream)
 {
-  if (active && !native_reader && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
+  if (active && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
     player_policy = PLAYER_FIRST;
   }
 }
@@ -283,7 +209,6 @@ void ring_discard(void)
 
 void ring_reset_stream(void)
 {
-  native_reader = 0;
   clear_prefix();
   memset(&active_sps, 0, sizeof active_sps);
   active_has_pps = 0;
@@ -658,7 +583,7 @@ void ring_pump(u32 now)
       u32 n = *(volatile u32 *)(ring_mem->data + ring_at);
       u32 from = ring_at + 4;
       u32 part = RING_SIZE - from;
-      if (!n || n > RING_SIZE - 8 || (native_reader && 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE)) {
+      if (!n || n > RING_SIZE - 8 || 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE) {
         ring_at = ring_seen;
         cover_bytes = 0;
         cover_mark_ts = 0;
@@ -694,8 +619,7 @@ void ring_pump(u32 now)
     if (!ring_skip_to_key(end, &behind, now)) break;
   }
   ring_behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
-  if ((!native_reader || (dipo_taken && carplay_is_showing() && carplay_h == FULL_H && !need_sps && !ring_lost)) &&
-      ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 &&
+  if (ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 &&
       ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
     ring_mem->got = ring_mem->put;
     ring_mem->used = 0;

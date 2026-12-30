@@ -73,29 +73,13 @@ int carplay_requested(void);
 int carplay_stopping(void);
 int carplay_is_connecting(void);
 int carplay_is_showing(void);
-void carplay_set_wanted(int on, int usb_grant);
+void carplay_set_wanted(int on);
 void carplay_set_layout_pending(int pending);
-void carplay_set_layout(int full_view, int tile_or_hidden, int usb_departure);
+void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
-enum {
-  USB_RETURN_NONE, USB_RETURN_WAITING, USB_RETURN_CONNECTING, USB_RETURN_EARLY_LIVE,
-  USB_RETURN_NATIVE, USB_RETURN_SENT, USB_RETURN_STALE, USB_RETURN_PAGE
-};
-enum {
-  USB_ALLOWED, USB_NO_REQUEST, USB_NOT_ARMED, USB_BUSY, USB_UNAVAILABLE,
-  USB_ESTABLISHED, USB_READ_FAILED, USB_PROTECTED, USB_DISCONNECTED, USB_BAD_LAYOUT,
-  USB_EXPIRED, USB_CANCELLED, USB_NATIVE_LOST, USB_STALE, USB_REOPENED, USB_HOME
-};
-enum { USB_DEPARTURE = 1, USB_DECISION, USB_RECOVERY, USB_GRANT };
-int carplay_usb_return_state(unsigned layout, int *native_page);
-int carplay_usb_release_pending(void);
+int carplay_factory_layout(void);
 int carplay_usb_reconnecting(void);
-int carplay_usb_verify_pending(void);
-void carplay_usb_confirm_full(void);
-int carplay_usb_pin_request(int urgent);
-int carplay_usb_pin_valid(void);
-int carplay_usb_grant_valid(int stream_required, int require_phone_owner);
-void carplay_usb_cancel_hidden(unsigned reason);
+int carplay_usb_preventing(void);
 void carplay_touch_press(u32 point);
 int carplay_can_reset(void);
 int carplay_resetting(void);

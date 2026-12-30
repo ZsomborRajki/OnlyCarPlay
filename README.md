@@ -4,24 +4,26 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 
 > **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay and OpenGL ES 3.0. Not affiliated with Volvo Cars or Apple.
 
-## v1.2.6-beta.8 for IHU 3.2
+## v1.2.6-beta.9 for IHU 3.2
 
-Start with [the performance package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6-beta.8/iPlayView_v1.2.6-beta.8-perf.vbf) to test what happens when the adapter’s loading screen disappears and Sensus starts to open the factory CarPlay screen. Open iPlayView first and wait for the full-screen USB prompt. Connect the adapter, keep it powered and give video up to 10 seconds to return on its own. Test direct USB separately. The [collection guide](docs/graphics-diagnostic.md) explains how to export the report and check whether iPlayView retried.
+[Download the performance package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6-beta.9/iPlayView_v1.2.6-beta.9-perf.vbf) to test connection with a wireless adapter or a direct USB cable. Beta 9 uses the [CarPlay Core prevention approach](https://github.com/nis057489/Sensus-CarPlay-Core/pull/5) while iPlayView is fullscreen. It keeps the factory CarPlay receiver and removes the automatic fullscreen request after a USB takeover.
 
-| [USB package](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.8) | Driver display | Manual report |
+Open iPlayView first and wait for the full-screen USB prompt. Connect the adapter, keep it powered through the loading screen and watch for phone video. Test the direct cable separately. The [collection guide](docs/graphics-diagnostic.md) explains how to export the report.
+
+| [USB package](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.9) | Driver display | Manual report |
 | --- | --- | --- |
-| `iPlayView_v1.2.6-beta.8.vbf` | Standard converter | No |
-| `iPlayView_v1.2.6-beta.8-perf.vbf` | Standard converter | Yes |
-| `iPlayView_v1.2.6-beta.8-perf-uncached.vbf` | Experimental direct writes to uncached buffers | Yes |
+| `iPlayView_v1.2.6-beta.9.vbf` | Standard converter | No |
+| `iPlayView_v1.2.6-beta.9-perf.vbf` | Standard converter | Yes |
+| `iPlayView_v1.2.6-beta.9-perf-uncached.vbf` | Experimental direct writes to uncached buffers | Yes |
 
 While parked, install one file using the USB steps below. Choose **Reinstall** if prompted. Each package replaces the current copy and uses version code 13. The Homebrew catalog stays on [v1.2.5](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.5), which you can reinstall for rollback.
 
 Only the uncached experiment also accepts protection 0x204 for direct BGRA writes. All builds check alignment, writability and mapping bounds. Other buffers use the staged row copy. To reproduce a package, run the matching command after setting up the local build environment. Save the VBF before building another variant.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BW
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BX
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 IPLAYVIEW_UNCACHED_BGRA=1 build/tools/bin/python build.py usb BY
+IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BZ
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CA
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 IPLAYVIEW_UNCACHED_BGRA=1 build/tools/bin/python build.py usb CB
 ```
 
 ## Features
@@ -56,9 +58,9 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 
 1. Download `iPlayView_v1.2.5.vbf` from [stable releases](https://github.com/ZsomborRajki/iPlayView/releases/latest) or choose one of the beta files above. To build the regular beta locally:
    ```sh
-   IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BW
+   IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BZ
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.6-beta.8.vbf`.
+   This creates `build/iplayview/usb/iPlayView_v1.2.6-beta.9.vbf`.
 2. Copy the selected VBF to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
 4. Select the same file to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
@@ -69,7 +71,9 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 
 While parked, open **iPlayView** with your iPhone unplugged. If the launcher stays in the tile, tap **Open full screen**. Wait for the USB prompt, then connect your iPhone.
 
-If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. Beta.2 watches for a delayed native video start for up to 12 seconds. It also handles a short initial picture before iPlayView becomes hidden. These additional cases have only been tested in the emulator. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
+During startup, iPlayView briefly marks the display as belonging to the phone. This lets a wireless adapter start video without asking Sensus to open the factory page. After the adapter’s loading picture ends, iPlayView waits up to five seconds for phone video. Home and Cancel end the wait.
+
+If Sensus still opens the factory page, iPlayView hands back the display. It can notify the factory page once if Sensus missed the request for video. To return to fullscreen, reopen **iPlayView** manually with the device still connected.
 
 If the phone connects before Qt renders the first frame, Sensus may already have negotiated a 748 × 480 picture. iPlayView waits for a valid OpenGL ES 3 context before changing the display. For 748 × 856 playback, disconnect the phone while parked and reconnect it at the full-screen USB prompt.
 
@@ -165,13 +169,13 @@ The Unicorn speed test reports work per second while idle and per frame during p
 
 See [frame scheduling measurements](docs/frame-delay.md) for ring-to-draw latency, skipped pictures and draw cadence under bursts, delayed fences and decoder backlog.
 
-The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BX`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
+The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CA`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
 
 Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Center playback stages (frame arrival, decoder feed/output, draw submission), superseded frames, failures, and cluster mirror conversion/flips are reported separately with median (`p50`) and `p95` timings in microseconds. For matched runs with cluster mirroring disabled on a 12.3-inch unit, either create `\HDD3\Qt\0x000000E5\data\diag.nomirror` between runs or build with `IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1`. Disabled builds compile out all diagnostic code and retain the default speed baseline; run `build/tools/bin/python tests/test_diag.py` to verify both modes and restore the default build.
 
 Video playback uses zero-copy OMX-to-EGLImage rendering exclusively. Each OMX output buffer is imported once into a cached `EGLImage` and texture after a one-frame byte-order and fence verification, gated for decoder reuse via per-buffer `EGL_KHR_fence_sync` fences (with zero per-frame `glFinish`), and released on Qt's render thread or scene graph invalidation before freeing OMX storage.
 
-The default build only reads the phone’s ownership word. After connection it waits up to five seconds for a nonzero starting value to change. An initial zero allows immediate startup, so a delayed second zero is indistinguishable from an immediate one.
+The default build reads the phone’s connection word separately from the display owner. After connection it waits up to five seconds for a nonzero starting value to change. An initial zero allows immediate startup, so a delayed second zero is indistinguishable from an immediate one.
 
 For emulator testing, run `IPLAYVIEW_CONNECT_MARKER=1 build/tools/bin/python build.py` and rerun `build/tools/bin/python tests/test_unit.py`. The suite selects the connection tests for the active build. This experimental mode writes a temporary marker to distinguish repeated values. A simultaneous phone update can be lost because the two processes do not share a lock for this word. Run the normal build again to restore the default.
 

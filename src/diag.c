@@ -789,8 +789,6 @@ void diag_checkpoint(unsigned stage)
   static const char *const labels[] = {
     "launch", "qt", "shell", "cluster", "qml", "show", "worker", "event_loop",
     "first_swap", "fullscreen_request", "fullscreen", "shutdown", "exit",
-    "usb_wait", "usb_connecting", "usb_early_live", "usb_native",
-    "usb_request", "usb_grant", "usb_expired", "usb_cancel",
     "discovery", "early_phone"
   };
   wchar_t path[320];
