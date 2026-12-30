@@ -100,7 +100,7 @@ static void set_try_marker(int on)
 static int reg_read(u32 reg, u32 *val)
 {
   DWORD got = 0;
-  return gfx.ioctl && gfx.ioctl(dtd_handle, IOCTL_READ, &reg, 4, val, 4, &got, 0) && got == 4;
+  return gfx.ioctl(dtd_handle, IOCTL_READ, &reg, 4, val, 4, &got, 0) && got == 4;
 }
 
 static int reg_write_pair(u32 first, u32 second)
@@ -108,7 +108,7 @@ static int reg_write_pair(u32 first, u32 second)
   u32 req[7] = { 2, REG_FIRST, first, 0xFFFFFFFFu, REG_SECOND, second, 0xFFFFFFFFu };
   u32 dummy[4];
   DWORD got = 0;
-  return gfx.ioctl && gfx.ioctl(dtd_handle, IOCTL_WRITE, req, sizeof req, dummy, sizeof dummy, &got, 0) != 0;
+  return gfx.ioctl(dtd_handle, IOCTL_WRITE, req, sizeof req, dummy, sizeof dummy, &got, 0);
 }
 
 static int open_dtd(void)
@@ -116,7 +116,6 @@ static int open_dtd(void)
   static const wchar_t ver[] = L"11.103";
   DWORD got = 0;
   if (dtd_handle) return 1;
-  if (!gfx.ioctl) return 0;
   HANDLE h = CreateFileW(L"DTD1:", GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if (h == INVALID_HANDLE_VALUE) return 0;
   if (!gfx.ioctl(h, IOCTL_VER, (void *)ver, sizeof ver, 0, 0, &got, 0)) {
@@ -295,11 +294,6 @@ int cluster_released(void)
   return !__atomic_load_n(&surfaces_in_use, __ATOMIC_ACQUIRE);
 }
 
-static int supported_build(void)
-{
-  return carplay_link > 0 && dipo_bld->sum == 0x4971FD1Fu;
-}
-
 static void wait_cluster(u32 ms)
 {
   if (worker_event) WaitForSingleObject(worker_event, ms);
@@ -308,7 +302,6 @@ static void wait_cluster(u32 ms)
 
 static void wait_repair_retry(void)
 {
-  // Playback wakeups must not consume the repair budget early.
   u32 start = GetTickCount(), elapsed = 0;
   while (!stopping && elapsed < REPAIR_RETRY_MS) {
     wait_cluster(REPAIR_RETRY_MS - elapsed);
@@ -326,7 +319,7 @@ static int cluster_kind(void)
   if (!ctor || !kind || !dtor) return -1;
   ctor(setting);
   int k = kind(setting) & 0xFF;
-  for (int i = 0; !k && !stopping && supported_build(); i++) {
+  for (int i = 0; !k && !stopping && carplay_link > 0; i++) {
     wait_cluster(i < 30 ? 100 : REPAIR_RETRY_MS);
     k = kind(setting) & 0xFF;
   }
@@ -340,11 +333,16 @@ static int find_cluster(void)
   int kind = 0;
   while (!kind && !stopping) {
     while (!stopping && (carplay_link == CARPLAY_LINK_NONE || carplay_link == CARPLAY_LINK_RIVAL)) wait_cluster(250);
-    if (stopping || !supported_build()) break;
+    if (stopping || carplay_link <= 0) break;
     kind = cluster_kind();
   }
-  if (kind != TWELVE_INCH && !stopping) diag_set_map_mode(DIAG_MAP_OFF_CLUSTER);
   return kind == TWELVE_INCH;
+}
+
+static void blank_rows(u8 *buf, int from, int to)
+{
+  u32 *p = (u32 *)(void *)buf;
+  for (int i = from * DISP_W; i < to * DISP_W; i++) p[i] = 0;
 }
 
 static int open_cluster(void)
@@ -354,51 +352,37 @@ static int open_cluster(void)
   if (!load_graphics()) return OPEN_UNSUPPORTED;
   u32 order;
   if (!dtd_handle) set_try_marker(1);
-  if (stopping || !open_dtd() || !reg_read(REG_ORDER, &order)) {
-    if (!stopping) diag_fail_map_open();
-    return OPEN_TRANSIENT;
-  }
+  if (stopping || !open_dtd() || !reg_read(REG_ORDER, &order)) return OPEN_TRANSIENT;
   if ((order & ORDER_MASK) != ORDER_OURS) return OPEN_HIDDEN;
   set_try_marker(1);
   if (!read_car_surface(&car_phys[0], &car_phys[1]) ||
-      !reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1]) {
-    diag_fail_map_open();
+      !reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1])
     return OPEN_TRANSIENT;
-  }
   for (int i = 0; i < 2; i++) {
     gfx_surface s;
     u32 va = 0;
     memset(&s, 0, sizeof s);
     pixmap[i] = gfx.pix_create(DISP_W, DISP_H, &s);
-    if (!pixmap[i]) {
-      diag_fail_map_open();
-      return OPEN_TRANSIENT;
-    }
+    if (!pixmap[i]) return OPEN_TRANSIENT;
     buf_phys[i] = gfx.surf_back(pixmap[i]);
     init_obj(&ugm_obj[i]);
     gfx.ugm_ctor(ugm_obj[i].body);
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
-    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va)) {
-      int permanent = !obj_intact(&ugm_obj[i]) || ugm_opened[i];
-      diag_fail_map_open();
-      return permanent ? OPEN_UNSUPPORTED : OPEN_TRANSIENT;
-    }
+    if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va))
+      return !obj_intact(&ugm_obj[i]) || ugm_opened[i] ? OPEN_UNSUPPORTED : OPEN_TRANSIENT;
     buf_virt[i] = (u8 *)(size_t)va;
   }
   if (!disjoint_bufs(buf_phys[0], buf_phys[1]) ||
       !disjoint_bufs(buf_phys[0], a) || !disjoint_bufs(buf_phys[0], b) ||
-      !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b)) {
-    diag_fail_map_open();
+      !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b))
     return OPEN_UNSUPPORTED;
-  }
   for (int i = 0; i < 2; i++) {
-    sys_zero(buf_virt[i], MAP_TOP * DISP_W * 4);
-    sys_zero(buf_virt[i] + (MAP_TOP + MAP_H) * DISP_W * 4, (DISP_H - MAP_TOP - MAP_H) * DISP_W * 4);
+    blank_rows(buf_virt[i], 0, MAP_TOP);
+    blank_rows(buf_virt[i], MAP_TOP + MAP_H, DISP_H);
   }
   path_own(w);
   if (!sys_write_file(w, buf_phys, sizeof buf_phys)) {
-    diag_fail_map_open();
     DeleteFileW(w);
     return OPEN_TRANSIENT;
   }
@@ -424,7 +408,6 @@ static void close_cluster(void)
 {
   if (dev_state < 0 && owning) release_surface();
   if (dev_state <= 0) return;
-  diag_map_reset_interval();
   release_surface();
   set_try_marker(0);
   dev_state = owning ? DEV_PERMANENT_FAIL : DEV_IDLE;
@@ -432,8 +415,6 @@ static void close_cluster(void)
 
 static int fail_cluster(void)
 {
-  diag_fail_map();
-  diag_map_reset_interval();
   release_surface();
   set_try_marker(0);
   dev_state = DEV_PERMANENT_FAIL;
@@ -445,11 +426,9 @@ static int current(u32 token)
   return !stopping && token == __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE);
 }
 
-static int submit_frame(const map_picture *p, u32 token)
+static int submit_frame(const soft_picture *p, u32 token)
 {
-  u64 start = diag_now();
-  draw_map(&p->image);
-  u64 converted = diag_now();
+  draw_map(p);
   u32 a, b, order;
   if (!reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || !reg_read(REG_ORDER, &order)) return fail_cluster();
   if ((order & ORDER_MASK) != ORDER_OURS ||
@@ -461,7 +440,6 @@ static int submit_frame(const map_picture *p, u32 token)
   __sync_synchronize();
   if (!current(token)) {
     writing_regs = 0;
-    diag_map_cancelled();
     close_cluster();
     return 0;
   }
@@ -471,12 +449,10 @@ static int submit_frame(const map_picture *p, u32 token)
   writing_regs = 0;
   if (!ok) return fail_cluster();
   if (!current(token)) {
-    diag_map_cancelled();
     close_cluster();
     return 0;
   }
   last_flip = GetTickCount();
-  diag_on_map_flip(p->read_at, p->decoded_at, start, converted, diag_now());
   buf_idx ^= 1;
   if (++frame_count == 30) set_try_marker(0);
   return 1;
@@ -511,10 +487,7 @@ static int start_surface(u32 token, u32 now)
   }
   release_surface();
   set_try_marker(0);
-  if (result == OPEN_HIDDEN) {
-    if (current(token)) diag_set_map_mode(DIAG_MAP_OFF_HIDDEN);
-  }
-  else dev_state = result == OPEN_UNSUPPORTED ? DEV_PERMANENT_FAIL : DEV_RETRY_WAIT;
+  if (result != OPEN_HIDDEN) dev_state = result == OPEN_UNSUPPORTED ? DEV_PERMANENT_FAIL : DEV_RETRY_WAIT;
   return 0;
 }
 
@@ -522,7 +495,7 @@ static void play(void)
 {
   u32 token = 0, came = 0;
   int open = 0, pending = 0, late = 0;
-  map_picture frame = {0};
+  soft_picture frame = {0};
   while (!stopping) {
     if (dev_state == DEV_PERMANENT_FAIL) {
       if (!owning) return;
@@ -532,10 +505,7 @@ static void play(void)
     }
     u32 now = GetTickCount(), stream = __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE);
     if (stream != token) late = 0;
-    else if (centre_waits(now) && !late) {
-      late = 1;
-      diag_set_map_mode(DIAG_MAP_OFF_LOAD);
-    }
+    else if (centre_waits(now)) late = 1;
     if (stream != token || !stream || late) {
       close_cluster();
       map_close();
@@ -551,16 +521,13 @@ static void play(void)
     int got = map_next(&frame);
     if (got == MAP_LATE) {
       late = 1;
-      diag_set_map_mode(DIAG_MAP_OFF_LOAD);
       continue;
     }
     now = GetTickCount();
     if (got == MAP_PICTURE) {
-      if (pending && dev_state == DEV_ACTIVE) diag_superseded_map(1);
       came = now;
       pending = 1;
     } else if (got != MAP_EMPTY) pending = 0;
-    if (got == MAP_LOST) diag_set_map_mode(DIAG_MAP_UNKNOWN);
     if (got == MAP_LOST || now - came >= MAP_SILENT_MS) {
       close_cluster();
       pending = 0;
@@ -583,19 +550,13 @@ static DWORD cluster_thread(void *unused)
     dtd_handle = 0;
     repair_pending = result != OPEN_OK;
     if (!repair_pending) break;
-    if (result == OPEN_UNSUPPORTED || ++retries > MAX_OPEN_RETRIES) {
-      diag_set_map_mode(DIAG_MAP_OFF_HELD);
-      break;
-    }
+    if (result == OPEN_UNSUPPORTED || ++retries > MAX_OPEN_RETRIES) break;
     wait_repair_retry();
   }
   if (found && playback && !repair_pending) {
     map_allow(1);
     play();
-    if (!stopping) {
-      map_allow(-1);
-      diag_set_map_mode(DIAG_MAP_OFF_FAILED);
-    }
+    if (!stopping) map_allow(-1);
   }
   close_cluster();
   map_close();
@@ -619,14 +580,12 @@ void cluster_init(void)
   path_try(w);
   held = ihu_file_exists(w);
   playback = map_init() && !held;
-  if (held) diag_set_map_mode(DIAG_MAP_OFF_HELD);
   if (!repair_pending && !playback) return;
   worker_event = CreateEventW(0, 0, 0, 0);
-  if (worker_event && sys_spawn_thread(cluster_thread, 0, 512 * 1024, 253)) worker_started = 1;
+  if (worker_event && sys_spawn_thread(cluster_thread, 512 * 1024, 253)) worker_started = 1;
   else {
     if (worker_event) CloseHandle(worker_event);
     worker_event = 0;
-    diag_set_map_mode(DIAG_MAP_OFF_FAILED);
   }
 }
 

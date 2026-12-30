@@ -73,7 +73,7 @@ static int known(void)
 
 static u32 server_now(u32 *hook)
 {
-  u32 server = dipo_u32(dipo_st.client ? dipo_st.client : dipo_u32(dipo_bld->client));
+  u32 server = dipo_u32(dipo_st.client ? dipo_st.client : dipo_u32(DIPO_CLIENT));
   return server && dipo_read(server + SERVER_COPY, hook, 12) && hook[0] && hook[2] ? server : 0;
 }
 
@@ -107,7 +107,7 @@ static u32 write_block(void)
   if (ok) {
     memcpy(p, &FIRST, sizeof FIRST);
     memcpy(mine + data, (const void *)from, code);
-    p->input = dipo_bld->input;
+    p->input = DIPO_INPUT;
     p->lib = lib;
     for (int i = 0; i < HOOKS; i++) {
       p->thunk[i][0] = LOAD_IP;
