@@ -65,6 +65,10 @@ extern "C" int ihu_main(void)
   wsprintfW(path, L"%sqml\\main.qml", app_dir);
   carplay_start();
   new (ihu_alloc(1024)) QGuiApplication(args.argc, args.argv, 0x050100);
+  static const struct { QByteArrayData data; char chars[6]; } basic = { { -1, 5, 0, sizeof(QByteArrayData) }, "basic" };
+  const void *loop = &basic;
+  auto put_env = (bool (*)(const char *, const void *))sys_sym(sys_load_dll("Qt5Core.dll"), "?qputenv@@YA_NPBDABVQByteArray@@@Z");
+  if (put_env) put_env("QSG_RENDER_LOOP", &loop);
   QQuickView *view = new (ihu_alloc(1024)) QQuickView(0);
   view->setResizeMode(QQuickView::SizeRootObjectToView);
   {
