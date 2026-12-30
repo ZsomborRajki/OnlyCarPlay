@@ -39,7 +39,7 @@ STORIES = [
     "usb_gap_factory", "usb_gap_lent", "usb_gap_rival", "usb_gap_gl", "usb_gap_stable",
     "usb_gap_input", "usb_gap_screen", "usb_gap_client", "usb_gap_settings", "usb_gap_told", "usb_gap_session",
     "usb_gap_owner_race", "usb_gap_menu_race", "usb_gap_no_key", "usb_gap_touch",
-    "allocations", "allocations8", "allocation_failures", "allocation_recovery",
+    "allocations", "allocations8", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
     "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
@@ -156,16 +156,15 @@ STORIES = [
 ]
 
 DIRECT_STORIES = [
-    "direct", "direct_rgba", "direct_bad_pixels", "direct_few_bufs", "direct_open_fail",
+    "direct", "direct_few_bufs", "direct_open_fail",
     "direct_small",
     "direct_no_sampler", "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context",
-    "direct_ambiguous", "direct_ambiguous_timeout", "direct_probe_stripe",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
     "direct_delayed_resize", "direct_stuck_return", "direct_delayed_swap", "direct_no_fence",
-    "direct_probe_sync_failure", "direct_probe_wait_failure",
-    "direct_probe_destroy_sync_once", "direct_probe_destroy_sync_stuck",
+    "direct_first_sync_failure", "direct_wait_failure",
+    "direct_destroy_sync_once", "direct_destroy_sync_stuck",
     "direct_sync_failure", "direct_delayed_release",
-    "direct_probe_loss", "direct_import_loss", "direct_partial", "direct_partial_no_reorder",
+    "direct_first_loss", "direct_draw_loss", "direct_partial", "direct_partial_no_reorder",
     "direct_draw_failure", "direct_draw_host_error", "direct_no_egl", "direct_no_destroy", "direct_no_preservation",
     "direct_alloc_idle", "direct_alloc_pending", "direct_destroy_failure", "direct_teardown_host_error",
     "direct_import_failure",
@@ -421,37 +420,31 @@ MAY_WRITE = re.compile(
 class Graphics:
     failed_query = None
     sampler = 0
-    buffers = {0x88EB: 0, 0x88EC: 0}
-    pixel = {0x0D02: 0, 0x0D03: 0, 0x0D04: 0, 0x0D05: 4, 0x0CF2: 0, 0x0CF3: 0, 0x0CF4: 0, 0x0CF5: 4}
 
 
 class Direct:
     no_display = STORY == "direct_no_display"
     next_id, next_tex, next_img, next_sync = 5, 11, 0xE6000001, 0xE7000001
-    shader_order, prog_order, cur_prog = {}, {}, 0
+    cur_prog = 0
     uniforms = {}
     caps = set()
-    fbo, read_fbo, fbo_tex, fbo_prog = 0, 0, 0, 0
     images, textures, syncs = {}, {}, {}
     seen, direct_draws, memcpy_after_direct = [], 0, 0
     overwrite_errors = []
     pending_gpu = {}
     last_drawn_addr = None
     in_render = False
-    ambiguous = STORY in ("direct_ambiguous", "direct_ambiguous_timeout")
     return_delay, returning = 0, None
     gpu_delay = 80
     withhold_swaps = 0
     delay_render_until = 0
     callback_delay = .03
-    reads = 0
     imports = destroys = finishes = swap_seq = 0
     import_failure = False
     few_bufs = STORY == "direct_few_bufs"
-    sync_failure = STORY == "direct_probe_sync_failure"
-    wait_failure = STORY == "direct_probe_wait_failure"
-    destroy_sync_failures = (1 if STORY == "direct_probe_destroy_sync_once"
-                             else -1 if STORY == "direct_probe_destroy_sync_stuck" else 0)
+    sync_failure = STORY == "direct_first_sync_failure"
+    wait_failure = STORY == "direct_wait_failure"
+    destroy_sync_failures = {"direct_destroy_sync_once": 1, "direct_destroy_sync_stuck": -1}.get(STORY, 0)
     draw_failure = False
     gl_error = link_error = draw_errors = rejected_imports = context_losses = 0
 
@@ -518,50 +511,6 @@ class Direct:
         cls.next_img += 4
         cls.images[img] = (addr, w * 4, h)
         return img
-
-    @classmethod
-    def read_pixels(cls, w, h):
-        assert cls.fbo == cls.read_fbo == 99 and not any(Graphics.buffers.values())
-        assert list(Graphics.pixel.values()) == [0, 0, 0, 4] * 2
-        cls.reads += 1
-        addr, stride, total_h = cls.textures[cls.fbo_tex]
-        rows = total_h * 2 // 3
-        left, top, width, ch = cls.uniforms[cls.fbo_prog]
-        start_row = top + 1 - h
-        assert left == 0 and w == width and 0 <= start_row <= ch - h and ch <= rows
-        raw = bytes(uc.mem_read(addr, stride * total_h))
-        shader_ord = cls.prog_order[cls.fbo_prog]
-        gpu_ord = "rgba" if STORY in ("direct_rgba", "direct_ambiguous") else "bgra"
-        same_ord = shader_ord == gpu_ord
-
-        def byte(x, y):
-            if STORY == "direct_bad_pixels":
-                return 9
-            i = x & 3
-            if not same_ord:
-                i = (2, 1, 0, 3)[i]
-            return raw[y * stride + (x & ~3) + i]
-
-        clamp = lambda v: max(0, min(255, round(v)))
-        Y = [[byte(x, start_row + y) for x in range(w)] for y in range(h)]
-        c_lo = max(0, start_row // 2 - 1)
-        c_hi = min(ch // 2 - 1, (start_row + h - 1) // 2 + 1)
-        C = {cy: [byte(x, rows + cy) for x in range(w)] for cy in range(c_lo, c_hi + 1)}
-
-        def colour(x, y, comp):
-            px, py = x // 2, (start_row + y) // 2
-            qx = max(0, min(w // 2 - 1, px + (1 if x & 1 else -1)))
-            qy = max(0, min(ch // 2 - 1, py + (1 if y & 1 else -1)))
-            return (9 * C[py][2 * px + comp] + 3 * C[py][2 * qx + comp] +
-                    3 * C[qy][2 * px + comp] + C[qy][2 * qx + comp]) / 16 - 128
-
-        out = bytearray()
-        for y in reversed(range(h)):
-            for x in range(w):
-                l = (Y[y][x] - 16) * 1.1644
-                u, v = colour(x, y, 0), colour(x, y, 1)
-                out += bytes((clamp(l + 1.596 * v), clamp(l - 0.3918 * u - 0.813 * v), clamp(l + 2.0172 * u), 255))
-        return bytes(out)
 
 
 class Cluster:
@@ -653,7 +602,7 @@ if STORY.startswith("allocation") or STORY in ("backlog_boundary", "frame_delay"
     profile = AllocationProfile()
 
 gl_calls = [] if STORY.startswith("glwarmup") or STORY in (
-    "glhome", "glcamera", "glcontextwait", "glqueryloss", "es2", "glvertices", "direct_context", "direct_probe_loss"
+    "glhome", "glcamera", "glcontextwait", "glqueryloss", "es2", "glvertices", "direct_context", "direct_first_loss"
 ) else None
 
 
@@ -1346,14 +1295,9 @@ def on_call(_uc, at, _size, _):
         Graphics.failed_query = None
     elif n == "glGetIntegerv":
         w32(arg(1), *{
-            **{k: (v,) for k, v in Graphics.pixel.items()},
             0x8919: (Graphics.sampler,),
-            0x8CAA: (Direct.read_fbo,),
-            0x88ED: (Graphics.buffers[0x88EB],),
-            0x88EF: (Graphics.buffers[0x88EC],),
             0x0BA2: drawn.get("last", (0, 0, 768, 1024)),
             0x8B8D: (Direct.cur_prog,),
-            0x8CA6: (Direct.fbo,),
             0x84E0: (frame_trace.unit,),
             0x8069: (frame_trace.bindings.get(frame_trace.unit, 0),),
         }[arg(0)])
@@ -1366,25 +1310,13 @@ def on_call(_uc, at, _size, _):
     elif n == "glBindSampler":
         assert arg(0) == 0
         Graphics.sampler = arg(1)
-    elif n == "glPixelStorei":
-        Graphics.pixel[arg(0)] = arg(1)
-    elif n == "glBindBuffer":
-        assert arg(0) in Graphics.buffers
-        Graphics.buffers[arg(0)] = arg(1)
     elif n == "glCreateShader" or n == "glCreateProgram":
         r = Direct.next_id
         Direct.next_id += 1
     elif n == "glShaderSource":
         src = cstr(u32(arg(2)))
         assert src.startswith("#version 300 es\n")
-        assert "gl_VertexID" in src or "texelFetch" in src and "ivec2(gl_FragCoord.xy)" in src
-        if "#define BYTES rgba" in src:
-            Direct.shader_order[arg(0)] = "rgba"
-        elif "#define BYTES bgra" in src:
-            Direct.shader_order[arg(0)] = "bgra"
-    elif n == "glAttachShader":
-        if arg(1) in Direct.shader_order:
-            Direct.prog_order[arg(0)] = Direct.shader_order[arg(1)]
+        assert "gl_VertexID" in src or src.count("texelFetch(") == src.count(".bgra;") == 2 and "ivec2(gl_FragCoord.xy)" in src
     elif n == "glUseProgram":
         Direct.cur_prog = arg(0)
     elif n == "glGetUniformLocation":
@@ -1403,28 +1335,10 @@ def on_call(_uc, at, _size, _):
             info = Direct.textures.pop(u32(arg(1) + 4 * i), None)
             if info:
                 assert Direct.in_render and not Direct.is_gpu_pending(info[0])
-    elif n == "glGenFramebuffers":
-        w32(arg(1), 99)
-    elif n == "glBindFramebuffer":
-        assert arg(0) in (0x8CA8, 0x8CA9, 0x8D40)
-        if arg(0) != 0x8CA8:
-            Direct.fbo = arg(1)
-        if arg(0) != 0x8CA9:
-            Direct.read_fbo = arg(1)
-    elif n == "glFramebufferTexture2D":
-        assert Direct.fbo == 99
-    elif n == "glCheckFramebufferStatus":
-        r = 0x8CD5
     elif n == "glFinish":
         assert Direct.in_render
         Direct.finishes += 1
         Direct.pending_gpu.clear()
-    elif n == "glReadPixels":
-        uc.mem_write(arg(6), Direct.read_pixels(arg(2), arg(3)))
-        if STORY == "direct_import_loss" and Direct.fbo_tex in Direct.textures:
-            Direct.gl_error = 0x0507
-        elif Direct.fbo_tex in Direct.textures:
-            Direct.pending_gpu.pop(Direct.textures[Direct.fbo_tex][0], None)
     elif n == "eglGetCurrentDisplay":
         assert Direct.in_render
         r = 0 if Direct.no_display else 0xE610
@@ -1439,7 +1353,7 @@ def on_call(_uc, at, _size, _):
         r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
-        if Direct.destroy_sync_failures and Direct.reads:
+        if Direct.destroy_sync_failures:
             if Direct.destroy_sync_failures > 0:
                 Direct.destroy_sync_failures -= 1
             r = 0
@@ -1469,9 +1383,9 @@ def on_call(_uc, at, _size, _):
         Direct.textures[drawn["bind"]] = Direct.images[arg(1)]
     elif n == "glLinkProgram":
         assert Direct.in_render
-        if Direct.link_error and gl_calls.count(n) == 2:
+        if Direct.link_error:
             Direct.gl_error, Direct.link_error = Direct.link_error, 0
-        if STORY == "direct_probe_loss" and Car.phone() and not Direct.context_losses:
+        if STORY == "direct_first_loss" and Car.phone() and not Direct.context_losses:
             Direct.context_losses += 1
             Direct.gl_error = 0x0507
     elif n == "glGetError":
@@ -1483,22 +1397,13 @@ def on_call(_uc, at, _size, _):
     elif n == "glBindTexture":
         frame_trace.bind(arg(0), arg(1))
         drawn["bind"] = arg(1)
-    elif n == "glTexImage2D":
-        assert not Graphics.buffers[0x88EC] and drawn["bind"]
-        assert not any(list(Graphics.pixel.values())[4:7])
-        assert arg(6) == 0x1908 and not arg(8), "Unexpected frame upload"
     elif n == "glViewport":
         drawn["last"] = tuple(arg(i) for i in range(4))
     elif n == "glDrawArrays":
         assert (arg(0), arg(1), arg(2)) == (4, 0, 3)
         texture = frame_trace.sampled()
         assert not Direct.caps and texture == drawn["bind"] and not Graphics.sampler
-        assert Direct.cur_prog in Direct.prog_order
-        if Direct.fbo == 99:
-            Direct.fbo_tex = texture
-            Direct.fbo_prog = Direct.cur_prog
-            Direct.pending_gpu[Direct.textures[Direct.fbo_tex][0]] = (now + 80, None)
-        elif Direct.draw_failure and texture in Direct.textures:
+        if Direct.draw_failure and texture in Direct.textures:
             Direct.pending_gpu[Direct.textures[texture][0]] = (now + 80, None)
             Direct.gl_error = 0x0505
             Direct.draw_errors += 1
@@ -1506,9 +1411,6 @@ def on_call(_uc, at, _size, _):
             drawn["at"] = drawn["last"]
             drawn["n"] = drawn.get("n", 0) + 1
             drawn["when"] = now
-            assert not Direct.ambiguous
-            if STORY in ("direct_rgba", "direct_ambiguous"):
-                assert Direct.prog_order[Direct.cur_prog] == "rgba"
             addr, pitch, total = Direct.textures[texture]
             x, y, width, height = drawn["at"]
             assert Direct.uniforms[Direct.cur_prog] == (x, y + height - 1, width, height)
@@ -1517,6 +1419,8 @@ def on_call(_uc, at, _size, _):
             Direct.last_drawn_addr = addr
             Direct.direct_draws += 1
             Direct.seen.append(addr)
+            if STORY == "direct_draw_loss":
+                Direct.gl_error, Direct.pending_gpu[addr] = 0x0507, (NEVER, None)
             if track_frames:
                 seq = struct.unpack_from("<I", uc.mem_read(addr, 8), 4)[0]
                 if trace_timing:
@@ -1524,7 +1428,7 @@ def on_call(_uc, at, _size, _):
                 elif seq is not None and seq < len(Car.sent_at):
                     drawn.setdefault("ages", []).append((now, seq, now - Car.sent_at[seq]))
     if profile:
-        profile.record(n, r, arg, u32, drawn)
+        profile.record(n, r, arg, u32)
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -2468,25 +2372,6 @@ def decode(d_):
         if out_va in Direct.seen[-2:]:
             Direct.overwrite_errors.append(out_va)
         uc.mem_write(out + 0x38, bytes(uc.mem_read(b + 0x38, 8)))
-        if STORY == "direct_probe_stripe":
-            pixels = p[14] * p[15]
-            uc.mem_write(out_va, b"\x10" * pixels + b"\x80" * (pixels // 2))
-            frame_id = d_.made + 1
-            row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
-            for r_i in range(407, 413):
-                uc.mem_write(out_va + r_i * p[14], row_y)
-        else:
-            frame_id = d_.made + 1
-            row_y = bytes(16 + ((x * 13 + frame_id * 17) % 220) for x in range(p[14]))
-            row_uv = bytes(64 + ((x * 29 + frame_id * 11) % 128) for x in range(p[14]))
-            if Direct.ambiguous:
-                row_y = bytes((16, 235)) * (p[14] // 2)
-                row_uv = bytes((128,)) * p[14]
-            band = 160 if p[13] >= 176 else 0
-            for r_i in range(16):
-                uc.mem_write(out_va + (band + r_i) * p[14], row_y)
-            for r_i in range(max(0, band // 2 - 1), min(p[15] // 2, (band + 16) // 2 + 1)):
-                uc.mem_write(out_va + (p[15] + r_i) * p[14], row_uv)
         if track_frames:
             seq = Car.sent.index(d) if d in Car.sent else 0xFFFFFFFF
             uc.mem_write(out_va + 4, struct.pack("<I", seq))
@@ -2540,8 +2425,6 @@ def deliver(signal, *values):
         w32(SCRATCH + 64, *values)
     Direct.in_render = signal == "afterRendering()"
     if signal == "sceneGraphInvalidated()":
-        if profile:
-            profile.invalidate()
         Direct.textures.clear()
         Direct.pending_gpu.clear()
     call(u32(meta + 12), receiver, 0, ids[slot], SCRATCH)
@@ -9515,9 +9398,6 @@ def lose_context():
 def check_pipeline(lost):
     check("only rebuild the pipeline after context loss",
           gl_calls.count("glCreateProgram") == lost and "glBufferData" not in gl_calls)
-    if lost:
-        check("direct pipeline rebuilds with zero texture uploads",
-              "glTexImage2D" not in gl_calls, gl_calls)
 
 
 def glhome():
@@ -9559,28 +9439,27 @@ def glwarmup():
     Direct.link_error = {"glwarmup_loss": 0x0507, "glwarmup_retry": 0x0502}.get(STORY, 0)
     place(4)
     advance(600)
-    check("fullscreen prepares both byte orders without touching Qt bindings or video",
-          gl_calls.count("glLinkProgram") == 2 and gl_calls.count("glDeleteShader") == 4
-          and not any(n.startswith(("glBind", "glUse", "glUniform", "glDraw", "glViewport", "glRead",
-                                    "glEnable", "glDisable", "glActive", "glGen", "glPixel")) for n in gl_calls)
-          and not Direct.images and not Direct.syncs and not Direct.reads and not Direct.direct_draws, gl_calls)
+    check("fullscreen prepares the program without touching Qt bindings or video",
+          gl_calls.count("glLinkProgram") == 1 and gl_calls.count("glDeleteShader") == 2
+          and not any(n.startswith(("glBind", "glUse", "glUniform", "glDraw", "glViewport",
+                                    "glEnable", "glDisable", "glActive", "glGen")) for n in gl_calls)
+          and not Direct.images and not Direct.syncs and not Direct.direct_draws, gl_calls)
     if STORY == "glwarmup_loss":
         check("context loss stops GL immediately", gl_calls[-1] == "glGetError" and "glDeleteProgram" not in gl_calls)
         lose_context()
         emit("afterRendering()")
-        check("the replacement context rebuilds both programs", gl_calls.count("glLinkProgram") == 2)
+        check("the replacement context rebuilds the program", gl_calls.count("glLinkProgram") == 1)
     elif STORY == "glwarmup_retry":
-        check("a partial failure releases both programs without cancelling the request",
-              gl_calls.count("glDeleteProgram") == 2 and props["requested"])
+        check("a failure releases the program without cancelling the request",
+              gl_calls.count("glDeleteProgram") == 1 and props["requested"])
     gl_calls.clear()
     for _ in range(3):
         emit("afterRendering()")
     check("no repeated GL work while waiting for the phone", not gl_calls, gl_calls)
     Car.connect()
     live()
-    check("first video reuses prepared programs or retries failed preparation and verifies real pixels",
-          gl_calls.count("glLinkProgram") == (2 if STORY == "glwarmup_retry" else 0)
-          and Direct.reads >= 2 and Direct.direct_draws > 0)
+    check("first video reuses the prepared program or retries failed preparation",
+          gl_calls.count("glLinkProgram") == int(STORY == "glwarmup_retry") and Direct.direct_draws > 0)
 
 
 glwarmup_retry = glwarmup_loss = glwarmup
@@ -9588,9 +9467,9 @@ glwarmup_retry = glwarmup_loss = glwarmup
 
 def glwarmup_full():
     start(initial_state=4)
-    check("a direct fullscreen launch prepares both shaders before USB",
-          props["requested"] and gl_calls.count("glLinkProgram") == 2
-          and not Direct.images and not Direct.syncs and not Direct.reads, gl_calls)
+    check("a direct fullscreen launch prepares the program before USB",
+          props["requested"] and gl_calls.count("glLinkProgram") == 1
+          and not Direct.images and not Direct.syncs, gl_calls)
 
 
 def glwarmup_cancel():
@@ -9606,7 +9485,7 @@ def glwarmup_cancel():
     check("a pending layout transition suppresses preparation", not gl_calls)
     emit("notifyDidSetWidgetState()")
     advance(600)
-    check("a stable manual request prepares the shaders", gl_calls.count("glLinkProgram") == 2)
+    check("a stable manual request prepares the program", gl_calls.count("glLinkProgram") == 1)
 
 
 def glfirstdraw():
@@ -10143,19 +10022,20 @@ def direct_display_loss():
     check_clean_exit()
 
 
-def direct_import_loss():
+def direct_draw_loss():
     connected()
     advance(6000)
-    check("context loss during readback retains the attached output without further draws",
-          Direct.reads == 1 and Direct.images and Direct.textures and Direct.pending_gpu
-          and not Decoder.freed and props["live"] == -6, props)
+    check("context loss in the first draw retains its output without further draws",
+          Direct.direct_draws == 1 and Direct.images and Direct.textures and Direct.pending_gpu
+          and not Decoder.freed and props["live"] == -6,
+          (Direct.direct_draws, Direct.images, Direct.textures, Direct.pending_gpu, props))
     host_quit()
     advance(3000)
     check("unconfirmed GPU completion blocks reuse and reports failure",
           exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
 
 
-def direct_probe_loss():
+def direct_first_loss():
     start()
     Direct.gl_error = 0x0502
     place(4)
@@ -10165,12 +10045,12 @@ def direct_probe_loss():
     Car.connect()
     check("initial GL setup loses the context", until(lambda: Direct.context_losses, 3000))
     advance(300)
-    check("the suspended probe leaves no GPU work or imported siblings",
-          not Direct.images and not Direct.textures and not Direct.pending_gpu and not Direct.reads
+    check("the suspended draw leaves no GPU work or imported siblings",
+          not Direct.images and not Direct.textures and not Direct.pending_gpu and not Direct.direct_draws
           and gl_calls[-1:] == ["glGetError"] and props["live"] == 2, gl_calls[-5:])
     lose_context()
-    check("a replacement context probes and renders direct video",
-          until(lambda: Direct.direct_draws > 10, 1800) and Direct.reads >= 2 and "glVertexAttribPointer" not in gl_calls, props)
+    check("a replacement context renders direct video",
+          until(lambda: Direct.direct_draws > 10, 1800) and "glVertexAttribPointer" not in gl_calls, props)
     host_quit()
     lose_context()
     advance(5000)
@@ -10205,13 +10085,12 @@ def direct_context():
     connected()
     live()
     check("direct rendering starts before scene invalidation", until(lambda: Direct.direct_draws > 10, 800))
-    reads, draws = Direct.reads, Direct.direct_draws
+    draws = Direct.direct_draws
     lose_context()
     check("scene invalidation releases cached EGLImages with zero GLES calls", not Direct.images and not Direct.textures)
-    check("the new context reuses the learned byte order and resumes direct video without re-probing",
-          until(lambda: Direct.direct_draws > draws + 10, 1000) and Direct.reads == reads
-          and Direct.finishes == 0 and 0 < len(Direct.images) <= Decoder.ports[1][4],
-          (Direct.reads, reads, Direct.finishes, len(Direct.images)))
+    check("the new context resumes direct video",
+          until(lambda: Direct.direct_draws > draws + 10, 1000) and Direct.finishes == 0 and 0 < len(Direct.images) <= Decoder.ports[1][4],
+          (Direct.finishes, len(Direct.images)))
     place(3)
     check("leaving after context recreation releases cached images and restores Qt's vertex layout",
           until(lambda: Decoder.freed == 1, 4000) and not Direct.pending_gpu and not Direct.images and not Direct.textures
@@ -10222,7 +10101,7 @@ def direct_no_preservation():
     connected_settling()
     advance(2000)
     check("rejected preservation closes playback cleanly without an unpreserved retry",
-          Direct.rejected_imports == 1 and not Direct.reads and not Direct.direct_draws
+          Direct.rejected_imports == 1 and not Direct.direct_draws
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1, props)
     host_quit()
     advance(3000)
@@ -10306,40 +10185,6 @@ def direct_teardown_host_error():
           until(lambda: Decoder.freed == 1 and now_is("live", "stopping", "requested") == (0, 0, 0), 4000)
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu,
           (Decoder.freed, props, Direct.images, Direct.textures, Direct.syncs))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
-
-
-def direct_ambiguous():
-    connected_settling()
-    check("neutral alternating luma defers both matching byte orders without glFinish",
-          until(lambda: Direct.reads >= 4, 1500) and not Direct.direct_draws and Direct.finishes == 0,
-          (Direct.reads, Direct.direct_draws, Direct.finishes))
-    Direct.ambiguous = False
-    check("informative colour selects RGBA", until(lambda: Direct.direct_draws > 20, 1500) and props["live"] == 2)
-
-
-def direct_ambiguous_timeout():
-    connected_settling()
-    advance(4500)
-    check("persistently ambiguous frames fail cleanly within the probe budget and release the display",
-          Direct.direct_draws == 0 and Direct.finishes == 1
-          and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
-          and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
-
-
-def direct_probe_stripe():
-    connected()
-    live()
-    advance(2000)
-    check("rotating probe rows finds a narrow stripe off row 16n+3 and draws zero-copy",
-          Direct.direct_draws > 80 and Direct.finishes == 0 and props["live"] == 2,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, props))
     host_quit()
     advance(3000)
     check_clean_exit()
@@ -10446,55 +10291,55 @@ def direct_delayed_swap():
     check_clean_exit()
 
 
-def direct_probe_sync_failure():
+def direct_first_sync_failure():
     connected_settling()
     advance(2000)
-    check("failing eglCreateSyncKHR during probe releases probe cache with one teardown glFinish and closes cleanly",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+    check("eglCreateSyncKHR failing for the first picture drains once and closes cleanly",
+          Direct.direct_draws == 1 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
     host_quit()
     advance(5000)
     check_clean_exit()
 
 
-def direct_probe_wait_failure():
+def direct_wait_failure():
     connected_settling()
     advance(2000)
-    check("failing eglClientWaitSyncKHR during probe closes cleanly before any direct draw",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+    check("eglClientWaitSyncKHR failing closes cleanly after the first picture",
+          Direct.direct_draws == 1 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
     host_quit()
     advance(5000)
     check_clean_exit()
 
 
-def direct_probe_destroy_sync_once():
+def direct_destroy_sync_once():
     connected_settling()
     advance(2000)
-    check("one-shot eglDestroySyncKHR failure during probe retries after glFinish and closes cleanly",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes == 1
+    check("eglDestroySyncKHR failing once retries after glFinish and closes cleanly",
+          0 < Direct.direct_draws <= 3 and Direct.finishes == 1
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu
           and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.images, Direct.textures, Direct.syncs, Decoder.freed, props))
     host_quit()
     advance(5000)
     check_clean_exit()
 
 
-def direct_probe_destroy_sync_stuck():
+def direct_destroy_sync_stuck():
     connected()
     advance(3500)
-    check("persistent eglDestroySyncKHR failure during probe keeps the fatal release path and retains OMX storage",
-          Direct.reads >= 1 and Direct.direct_draws == 0 and Direct.finishes >= 1
+    check("persistent eglDestroySyncKHR failure keeps the fatal release path and retains OMX storage",
+          0 < Direct.direct_draws <= 3 and Direct.finishes >= 1
           and Direct.syncs and not Direct.textures and not Decoder.freed and props["live"] == -6,
-          (Direct.reads, Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
+          (Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
     host_quit()
     advance(3000)
-    check("stuck probe fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("stuck fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
 
 
 def direct_sync_failure():
@@ -10615,26 +10460,6 @@ def direct():
           exit_state.get("rc") == 0 and not Direct.images and not Direct.textures and not Direct.syncs
           and not ({"direct.good", "direct.try", "direct.try2", "direct.bad"} & data_files()),
           (exit_state, Direct.images, Direct.textures, Direct.syncs, data_files()))
-
-
-def direct_rgba():
-    connected()
-    live()
-    advance(2500)
-    check("FBO self-test selects rgba byte order and activates direct mode",
-          Direct.direct_draws > 100, Direct.direct_draws)
-
-
-def direct_bad_pixels():
-    connected_settling()
-    advance(2000)
-    check("FBO self-test rejects corrupted EGLImage output and closes playback cleanly",
-          Direct.direct_draws == 0 and not Direct.images and not Direct.textures and not Direct.syncs
-          and now_is("car", "requested", "live") == (-1, 0, 0) and Decoder.freed == 1,
-          (Direct.direct_draws, Direct.images, Decoder.freed, props))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
 
 
 def direct_few_bufs():
@@ -11294,12 +11119,9 @@ def allocations():
             Car.connect()
         live()
         advance(1000)
-        if session == 1:
-            check("renderer probes byte order once with a readback and RGBA texture",
-                  profile.created["readback"] == 1 and profile.created["texture"] == 1, profile.created)
-        else:
-            check("no repeated ring, queue or probe allocations",
-                  not any(profile.created[k] for k in ("ring", "queue", "readback", "texture")), profile.created)
+        if session > 1:
+            check("no repeated ring or queue allocations",
+                  not profile.created["ring"] and not profile.created["queue"], profile.created)
         expected = 0x70800 + 8192 + 24 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
         expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
@@ -11308,7 +11130,7 @@ def allocations():
         check("full decoder pools, warmed queue and no surfaces without a map",
               warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 24 and warm["ring"] == 1
               and not warm["plane"] and Cluster.restored()
-              and 0 < warm["image"] <= 8 and not warm["readback"] and not warm["texture"], warm)
+              and 0 < warm["image"] <= 8, warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
         advance(2000)
         check("120 frames at full capacity with one fence per draw and no other tracked resources created",
@@ -11347,15 +11169,6 @@ def allocations8():
     Cluster.kind = 1
     allocations()
     check("8-inch playback never opens DTD1", not Cluster.opened_dtd)
-
-
-def allocation_failures():
-    profile.fail_local = "readback"
-    connected()
-    advance(3000)
-    check("failed renderer readback allocation releases OMX and imported resources",
-          not profile.fail_local and Decoder.freed == 1 and not Direct.images and not Direct.syncs
-          and not Direct.textures and Cluster.restored(), (props, profile.live))
 
 
 def allocation_recovery():

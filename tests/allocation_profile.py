@@ -14,8 +14,6 @@ class AllocationProfile:
     def local_kind(size):
         if size == 0x70800 + 8192:
             return "ring"
-        if size == 748 * 16 * 4:
-            return "readback"
         if size and size % 65536 == 0:
             return "queue"
         return "other"
@@ -44,14 +42,11 @@ class AllocationProfile:
         if size:
             self.peak_by_kind[kind] = max(self.peak_by_kind[kind], self.sizes()[kind])
 
-    def invalidate(self):
-        self.live = {k: v for k, v in self.live.items() if k[0] != "texture"}
-
-    def record(self, name, result, arg, read, drawn):
+    def record(self, name, result, arg, read):
         if name == "LocalAlloc" and result:
             self.add(self.local_kind(arg(1)), result, arg(1))
         elif name == "LocalFree":
-            key, = [k for k in self.live if k[0] in ("ring", "readback", "queue", "other") and k[1] == arg(0)]
+            key, = [k for k in self.live if k[0] in ("ring", "queue", "other") and k[1] == arg(0)]
             del self.live[key]
         elif name == "omx.allocate" and not result:
             self.add(("input", "output")[arg(2)], read(arg(1)), arg(4))
@@ -61,12 +56,6 @@ class AllocationProfile:
             self.add("plane", result, arg(0) * arg(1) * 4)
         elif name == "NGFX_DeletePixmapSurface" and result:
             del self.live["plane", arg(0)]
-        elif name == "glTexImage2D":
-            size = arg(3) * arg(4) * {0x1903: 1, 0x8227: 2, 0x1908: 4}[arg(6)]
-            self.add("texture", drawn["bind"], size)
-        elif name == "glDeleteTextures":
-            for i in range(arg(0)):
-                self.live.pop(("texture", read(arg(1) + 4 * i)), None)
         elif name == "eglCreateImageKHR" and result:
             self.add("image", result)
         elif name == "eglDestroyImageKHR" and result:
