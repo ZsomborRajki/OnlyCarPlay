@@ -59,6 +59,10 @@ static u32 loan_word = NO_LOAN, loan_input;
 static int loan_echo, ipc_words_stay;
 static u32 full_input;
 static int offered_full;
+#if IPLAYVIEW_DIAG
+static u32 noted_word = NO_LOAN;
+static int ipc_watched;
+#endif
 static struct {
   u32 screen, input, session;
   int restored, confirmed;
@@ -345,6 +349,9 @@ int dipo_attach(void)
 
 int dipo_ipc_used(void)
 {
+#if IPLAYVIEW_DIAG
+  if (ipc_watched) return 0;
+#endif
   return ipc_q != 0;
 }
 
@@ -521,6 +528,25 @@ static int connect_ipc(void)
 
 static int factory_ready(const dipo_state *source, u32 status);
 
+#if IPLAYVIEW_DIAG
+void dipo_trace_menu(unsigned layout)
+{
+  static u32 last[4] = { NO_LOAN, NO_LOAN, NO_LOAN, NO_LOAN }, tried;
+  u32 now = GetTickCount();
+  if (!ipc_q && now - tried >= 2000) {
+    tried = now;
+    ipc_watched = connect_ipc();
+  }
+  u32 seen[4] = { noted_word, NO_LOAN, dipo_st.owner, layout };
+  if (ipc_q) seen[1] = ipc_q->data[0] ? 100 + ipc_q->data[0] : ipc_q->data[1];
+  for (unsigned i = 0; i < 4; i++) {
+    if (seen[i] == last[i]) continue;
+    diag_handoff(DIAG_MENU_NOTED + i, last[i], seen[i], i ? noted_word : dipo_st.owner);
+    last[i] = seen[i];
+  }
+}
+#endif
+
 static int always(void) { return 1; }
 
 static int is_taken(u32 word)
@@ -538,6 +564,9 @@ static int may_end_loan(void) { return !is_cover_last(); }
 static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged, const dipo_state *factory)
 {
   if (!ipc_q && !connect_ipc()) return 0;
+#if IPLAYVIEW_DIAG
+  ipc_watched = 0;
+#endif
   u32 started = GetTickCount();
   for (int i = 0; i < 100; i++) {
     if (GetTickCount() - started > 1000 || !allow() || dipo_u32(DIPO_STATUS) != expected) return 0;
@@ -650,6 +679,9 @@ static int read_status(u32 *out)
 {
   u32 status;
   if (!dipo_read(DIPO_STATUS, &status, 4)) return 0;
+#if IPLAYVIEW_DIAG
+  noted_word = status;
+#endif
   *out = loan_word != NO_LOAN && status == SAID_CARPLAY ? loan_word : status;
   return 1;
 }

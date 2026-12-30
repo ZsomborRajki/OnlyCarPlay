@@ -417,6 +417,9 @@ static DWORD carplay_worker(void *unused)
     resume_picture = 0;
     wait_for_poll = 0;
     u32 now = GetTickCount();
+#if IPLAYVIEW_DIAG
+    if (ready) dipo_trace_menu(app_layout);
+#endif
     if (reset_pending) {
       reset_pending = 0;
       if (carplay_can_reset() && dipo_poll(0, 0) && dipo_clear_connect_mark()) {

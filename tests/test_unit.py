@@ -95,7 +95,7 @@ STORIES = [
     "camera_grant_late", "camera_grant_cancel", "camera_grant_other", "camera_grant_reopen", "camera_hold_session",
     "camera_home_carplay", "camera_home_other", "camera_home_media", "camera_home_retry", "camera_home_twice",
     "camera_home_late", "camera_idle_tile", "camera_idle_launcher", "camera_idle_stock", "camera_idle_unknown",
-    "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread",
+    "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread", "camera_trace",
     "camera_other_app", "camera_in_place", "camera_call", "camera_loan_exit", "camera_loan_exit_idle",
     "camera_loan_exit_word", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
     "camera_loan_busy",
@@ -4655,6 +4655,36 @@ def camera_home_linger():
         check("Home just after the camera waits for the stream to end (%d ms)" % ms, props["live"] == 0 and props["car"] == 2, props)
         Car.menu(6)
         check("and CarPlay comes back after the camera (%d ms)" % ms, back_in_full(before), (props, requests))
+
+
+def camera_trace():
+    connected(first_size=False)
+    Car.size = (748, 856)
+    advance(200)
+    press(2, 0)
+    advance(1000)
+    start = now
+    writes = len(Car.written)
+    Car.menu(0)
+    advance(600)
+    place(3)
+    advance(300)
+    Car.menu(6)
+    advance(600)
+    place(2)
+    advance(600)
+    check("an idle camera is only watched", len(Car.written) == writes and not requests, Car.written[writes:])
+    host_quit()
+    advance(1500)
+    path = Path(real(HOME + r"data\handoff.txt"))
+    if not diag_enabled:
+        check("the normal build keeps no trace", not path.exists())
+        return
+    log = [m for m in re.findall(r"tick_ms=(\d+) event=(\d+) from=(\d+) to=(\d+) reason=(\d+)", path.read_text()) if int(m[0]) >= start]
+    seen = {event: [m[2:] for m in log if m[1] == event] for event in ("68", "69", "70", "71")}
+    check("the trace has the noted word, the word in the queue, the owner and the layout", seen == {
+        "68": [("6", "0", "2"), ("0", "6", "0")], "69": [("6", "0", "6"), ("0", "6", "0")],
+        "70": [("0", "2", "0"), ("2", "0", "6")], "71": [("4", "3", "0"), ("3", "2", "6")]}, seen)
 
 
 def camera_other_app():
