@@ -80,9 +80,6 @@ void dipo_close(void);
 void dipo_release_owner(void);
 void dipo_end_loan(void);
 int dipo_cover_last(void);
-#if IPLAYVIEW_DIAG
-void dipo_trace_menu(unsigned layout);
-#endif
 int dipo_read(u32 addr, void *dst, u32 n);
 u32 dipo_u32(u32 addr);
 HANDLE dipo_process(void);

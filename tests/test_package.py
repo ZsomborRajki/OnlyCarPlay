@@ -17,10 +17,7 @@ from ihu.toolchain import pe_info
 OUT = ROOT / "build" / "iplayview"
 PACKAGE = OUT / "pkg"
 APP = manifest.read_conf(ROOT / "app" / "app.conf")
-DIAG = (OUT / "diag").exists() and (OUT / "diag").read_text() == "1"
 VERSION = APP["VersionName"]
-if DIAG:
-    VERSION += "-perf"
 EXE = APP["ViewProcess"]
 ICONS = {"app_pane.png": 84, "icon.png": 84, "mini.png": 80, "tile_icon.png": 176}
 COPIES = {
@@ -53,9 +50,6 @@ class PackageTests(unittest.TestCase):
             if target == "qml/main.qml":
                 self.assertEqual(expected.count(b"@APP_VERSION@"), 1)
                 expected = expected.replace(b"@APP_VERSION@", VERSION.encode("ascii"))
-                report = (ROOT / "app/qml/report.inc").read_bytes() if DIAG else b""
-                expected = expected.replace(b"@REPORT_CONTROL@", report)
-                self.assertEqual(b"Export report to USB" in expected, DIAG)
             self.assertEqual((PACKAGE / target).read_bytes(), expected, target)
 
     def test_manifest_identity(self):
@@ -114,17 +108,6 @@ class PackageTests(unittest.TestCase):
             self.assertNotIn(removed, exe)
         for name in (b"#version 300 es", b"gl_VertexID", b"texelFetch", b"glBindSampler"):
             self.assertIn(name, exe)
-        self.assertEqual("performance".encode("utf-16le") in exe, DIAG)
-        self.assertEqual("\\UH*".encode("utf-16le") in exe, DIAG)
-        self.assertEqual(b"reportStatus" in exe, DIAG)
-        self.assertEqual(b"restore_failures:" in exe, DIAG)
-        self.assertEqual(b"iPlayView startup" in exe, DIAG)
-        if DIAG:
-            self.assertIn(b"iPlayView diag v" + VERSION.encode("ascii") + b" run=", exe)
-        if not DIAG:
-            for diag_str in ("diag.txt".encode("utf-16le"),
-                             "startup.txt".encode("utf-16le"), b"iPlayView diag"):
-                self.assertNotIn(diag_str, exe)
 
     def test_qml_ascii_only(self):
         qml = (PACKAGE / "qml" / "main.qml").read_text(encoding="utf-8")

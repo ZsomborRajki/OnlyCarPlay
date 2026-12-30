@@ -96,7 +96,7 @@ STORIES = [
     "camera_grant_late", "camera_grant_cancel", "camera_grant_other", "camera_grant_reopen", "camera_hold_session",
     "camera_home_carplay", "camera_home_other", "camera_home_media", "camera_home_retry", "camera_home_twice",
     "camera_home_late", "camera_idle_tile", "camera_idle_launcher", "camera_idle_stock", "camera_idle_unknown",
-    "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread", "camera_trace",
+    "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread", "camera_idle_watched",
     "camera_other_app", "camera_in_place", "camera_call", "camera_loan_exit", "camera_loan_exit_idle",
     "camera_loan_exit_word", "camera_loan_exit_unread", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
     "camera_loan_busy", "camera_loan_key", "camera_loan_start", "camera_loan_kept", "camera_loan_unplug_unread",
@@ -177,21 +177,6 @@ DIRECT_STORIES = [
 
 STORIES.extend(DIRECT_STORIES)
 
-DIAG_STORIES = [
-    "diag_usb_poll",
-    "diag_export",
-    "diag_export_error", "diag_export_retry", "diag_export_handoff_retry",
-    "diag_matched_runs",
-    "diag_cluster8",
-    "diag_superseded_vs_failures",
-    "diag_covered_and_redraw",
-    "diag_bounded_log",
-    "diag_tick_fallback",
-    "diag_qpc_non1mhz",
-]
-
-STORIES.extend(DIAG_STORIES)
-
 MISSING_RENDERER = {
     "direct_no_sampler": "glBindSampler", "direct_no_finish": "glFinish", "direct_no_destroy": "eglDestroyImageKHR",
     "direct_no_fence": "eglCreateSyncKHR",
@@ -204,11 +189,7 @@ MARKER_STORIES = {
 
 READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
 marker = OUT / "connect-marker"
-diag_flag = OUT / "diag"
-diag_enabled = diag_flag.exists() and diag_flag.read_text() == "1"
 excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
-if not diag_enabled:
-    excluded.update(DIAG_STORIES)
 
 MAP_BESIDE = [s for s in STORIES if s.startswith(("usb_gap", "camera_dismiss"))]
 STORIES.extend(s + "_mapped" for s in MAP_BESIDE)
@@ -229,8 +210,6 @@ from unicorn.arm_const import *
 STORY, VERBOSE = sys.argv[1].removesuffix("_mapped"), "-v" in sys.argv
 MAPPED = sys.argv[1] != STORY
 if STORY in excluded:
-    if STORY in DIAG_STORIES:
-        sys.exit(f"Rebuild with IPLAYVIEW_DIAG=1 to run {STORY}")
     sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
 PKG = str(OUT / "pkg")
 UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
@@ -259,7 +238,6 @@ uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
 uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
 u32 = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
 i32 = lambda a: struct.unpack("<i", uc.mem_read(a, 4))[0]
-s32 = lambda v: v - (1 << 32) if v >> 31 else v
 w32 = lambda a, *v: uc.mem_write(a, struct.pack("<%dI" % len(v), *[x & 0xFFFFFFFF for x in v]))
 wput = lambda a, t: uc.mem_write(a, t.encode("utf-16le") + b"\0\0")
 for at, n in ((HEAP, HEAP_SIZE), (STUBS, 0x100000), (STACKS, 32 * STACK), (SHARED, 0x100000)):
@@ -450,23 +428,14 @@ touch_import_available = STORY != "missingtouch"
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
-diag_writes = []
-usb_scans = []
-startup_faults = ["read", "create", "short", "append", "write"] if STORY == "diag_export_retry" else []
-qpc_freq = 24_000_000 if STORY == "diag_qpc_non1mhz" else 1_000_000
-qpc_fail_until = 0
-running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
+running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)|direct\.(?:try|try2|good|bad)"
-    + (r"|diag\.txt|handoff(?:\.next)?\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
-    + r"))?"
-    + (r"|\\UH[0-9]+\\iPlayView-performance\.txt" if diag_enabled and STORY.startswith("diag_export") else r""),
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
     re.I,
 )
 
 
 class Graphics:
-    calls = Counter()
     failed_query = None
     sampler = 0
     buffers = {0x88EB: 0, 0x88EC: 0}
@@ -616,7 +585,7 @@ class Direct:
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
-    kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8", "diag_cluster8") else 2
+    kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     try_writes = surface_opens = 0
     opened_dtd = False
@@ -682,14 +651,6 @@ def changes(path):
     return real(path)
 
 
-def find_data(a, d, name):
-    p = os.path.join(d, name)
-    uc.mem_write(a, b"\0" * 560)
-    w32(a, 0x10 if os.path.isdir(p) else 0x80)
-    w32(a + 28, 0, os.stat(p).st_size)
-    wput(a + 40, name)
-
-
 def omx_state(d, new):
     d.state = new
     change = (u32(d.cb), (d.comp, 0, 0, 0, new, 0))
@@ -722,8 +683,6 @@ gl_calls = [] if STORY.startswith("glwarmup") or STORY in (
 def on_call(_uc, at, _size, _):
     global updates, last_error
     n = names[(at - STUBS) // 4]
-    if STORY.startswith("diag_export") and n.startswith(("gl", "egl")):
-        Graphics.calls[n] += 1
     if gl_calls is not None and n.startswith("gl"):
         gl_calls.append(n)
     r = 0
@@ -758,13 +717,6 @@ def on_call(_uc, at, _size, _):
             Map.slowed = None
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
         r = int(now) & 0xFFFFFFFF
-    elif n == "QueryPerformanceFrequency":
-        uc.mem_write(arg(0), struct.pack("<Q", qpc_freq))
-        r = 1
-    elif n == "QueryPerformanceCounter":
-        if now >= qpc_fail_until:
-            uc.mem_write(arg(0), struct.pack("<Q", int(round(now * (qpc_freq / 1000.0)))))
-            r = 1
     elif n == "LocalAlloc":
         size = arg(1)
         if profile and profile.reject_local(size):
@@ -849,15 +801,10 @@ def on_call(_uc, at, _size, _):
             Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
         return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: events.get(e), end)
-    elif n in ("GetLocalTime", "GetSystemTime"):
-        uc.mem_write(arg(0), struct.pack("<8H", 2026, 12, 6, 26, 12, 30, 15, 0))
     elif n == "GetLastError":
         r = last_error
     elif n == "SetLastError":
         last_error = arg(0)
-    elif n == "GetDiskFreeSpaceExW":
-        uc.mem_write(arg(1), struct.pack("<Q", free_mb << 20))
-        r = 1
     elif n == "GetModuleFileNameW":
         wput(arg(1), HOME + "app\\" + EXE)
         r = len(HOME) + 4 + len(EXE)
@@ -888,15 +835,8 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if w and name.endswith("startup.txt") and startup_faults[:1] == ["create" if how == 2 else "append"]:
-                    startup_faults.pop(0)
-                    raise OSError()
                 if STORY == "nomarker" and name.endswith("full-try"):
                     raise OSError()
-                if w and name.startswith("\\UH") and STORY == "diag_export_error":
-                    raise OSError()
-                if w and name.lower().endswith("\\diag.txt"):
-                    diag_writes.append(now)
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
                 r, last_error = 0xFFFFFFFF, 2
@@ -948,24 +888,14 @@ def on_call(_uc, at, _size, _):
                 break
     elif n == "ReadFile":
         d = files[arg(0)].read(arg(2))
-        if files[arg(0)].name.endswith("startup.txt") and startup_faults[:1] == ["read"]:
-            startup_faults.pop(0)
-            d = d[:-1]
         uc.mem_write(arg(1), d)
         w32(arg(3), len(d))
         r = 1
     elif n == "WriteFile":
         data = bytes(uc.mem_read(arg(1), arg(2)))
-        if files[arg(0)].name.endswith("startup.txt") and startup_faults[:1] in (["short"], ["write"]):
-            data = data[:7] if startup_faults.pop(0) == "short" else b""
-        if STORY == "diag_export_handoff_retry" and files[arg(0)].name.endswith("handoff.txt"):
-            data = data[:7]
         files[arg(0)].write(data)
         w32(arg(3), len(data))
-        r = int(bool(data))
-    elif n == "SetFilePointer":
-        files[arg(0)].seek(s32(arg(1)), arg(3))
-        r = files[arg(0)].tell()
+        r = 1
     elif n == "GetFileSize":
         f = files[arg(0)]
         if f.writable():
@@ -974,7 +904,7 @@ def on_call(_uc, at, _size, _):
     elif n == "FlushFileBuffers":
         files[arg(0)].flush()
         r = 1
-    elif n in ("CloseHandle", "CloseToolhelp32Snapshot", "FindClose"):
+    elif n in ("CloseHandle", "CloseToolhelp32Snapshot"):
         f = files.pop(arg(0), None)
         r = 1
         if isinstance(f, str) and f.startswith("mutex ") and len(f) > 6:
@@ -985,34 +915,16 @@ def on_call(_uc, at, _size, _):
                     owner_handoffs.append((tuple(Cluster.regs[a] for a in (0x1B6, 0x1B7)), set(Cluster.reserved)))
         if hasattr(f, "close"):
             f.close()
-    elif n in ("DeleteFileW", "MoveFileW", "CreateDirectoryW"):
+    elif n in ("DeleteFileW", "CreateDirectoryW"):
         p = changes(wstr(arg(0)))
         try:
-            os.remove(p) if n[0] == "D" else os.mkdir(p) if n[0] == "C" else os.rename(p, changes(wstr(arg(1))))
+            os.remove(p) if n[0] == "D" else os.mkdir(p)
             r = 1
         except OSError:
             pass
     elif n == "GetFileAttributesW":
         p = real(wstr(arg(0)))
         r = 0xFFFFFFFF if not os.path.exists(p) else 0x10 if os.path.isdir(p) else 0x80
-    elif n == "FindFirstFileW":
-        if wstr(arg(0)) == "\\UH*":
-            assert current is not gui and not Direct.in_render
-            usb_scans.append(now)
-        d, _, pat = wstr(arg(0)).rpartition("\\")
-        d = real(d)
-        pat = pat.rstrip("*").lower()
-        got = sorted(f for f in os.listdir(d) if f.lower().startswith(pat)) if os.path.isdir(d) else []
-        if got:
-            find_data(arg(1), d, got[0])
-            r = handle([d, got[1:]])
-        else:
-            r = 0xFFFFFFFF
-    elif n == "FindNextFileW":
-        d, rest = files[arg(0)]
-        if rest:
-            find_data(arg(1), d, rest.pop(0))
-            r = 1
     elif n == "wsprintfW":
         f, k, out, i = wstr(arg(1)), 2, "", 0
         while i < len(f):
@@ -1065,8 +977,6 @@ def on_call(_uc, at, _size, _):
         elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
         if STORY == "rival_lookup" and symbol == "SetLastError":
-            r = 0
-        if STORY == "diag_tick_fallback" and symbol in ("QueryPerformanceCounter", "QueryPerformanceFrequency"):
             r = 0
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
         Cluster.surface_opens += 1
@@ -1917,10 +1827,8 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or c.key_next or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "diag_superseded_vs_failures") and n % 30 == 0)
+            key = (not n) or c.key_next or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short") and n % 30 == 0)
             c.key_next = False
-            if STORY == "diag_covered_and_redraw":
-                key = n == 1
             if STORY == "readresize" and n == 10:
                 c.size = (748, 480)
                 c.blocked_read, c.failed_reads = c.SCREEN + 0x1C, 1
@@ -2809,7 +2717,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
             Library.server()
     if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
         "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster",
-        "diag_matched_runs", "diag_cluster8", "frame_delay", "frame_delay8",
+        "frame_delay", "frame_delay8",
     ):
         Map.install()
     before()
@@ -2932,12 +2840,6 @@ def boot_phone():
 
     start(before=Car.connect if STORY not in ("boot_empty", "boot_during") else lambda: None,
           initial_state=4, during_qt=during_qt)
-    if diag_enabled:
-        log = Path(real(HOME + r"data\startup.txt")).read_bytes()
-        check("startup diagnostics distinguish early phone detection from playback readiness",
-              log.index(b"stage=discovery") < log.index(b"stage=qt") < log.index(b"stage=worker") and
-              log.count(b"stage=early_phone") == int(STORY != "boot_empty") and
-              (STORY == "boot_empty" or log.index(b"stage=early_phone") < log.index(b"stage=shell")), log)
     if STORY in ("boot_rival", "boot_replaced", "boot_touch_failed"):
         expected = {"boot_rival": -3, "boot_replaced": -2, "boot_touch_failed": -1}[STORY]
         check("a changed process, competing owner or failed touch startup drops the early handle",
@@ -3093,13 +2995,6 @@ def usb_native_first():
               not Car.stream and not Car.says and not Car.asked_phone and
               not Car.on_read and Car.get(Car.STATUS) == {"camera": 0, "staged": 0, "call": 1}.get(kind, 3),
               (Car.stream, Car.says, Car.asked_phone, Car.get(Car.STATUS)))
-    if diag_enabled and kind in ("first", "transition", "slow", "silent", "stream"):
-        host_quit()
-        advance(1500)
-        log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        expected = [] if kind == "stream" else ["0" if kind == "silent" else "1"]
-        check("the trace records the factory notification result only when attempted",
-              re.findall(r"event=64 from=4 to=7 reason=(\d+)", log) == expected, log)
 
 
 usb_native_transition = usb_native_will = usb_native_after = usb_native_stream = usb_native_first
@@ -3266,10 +3161,6 @@ def usb_early():
     advance(1200)
     check("Home releases an adopted stream exactly once", not Car.stream and not Car.get(owner) and
           not props["requested"] and Car.says == [3, 6] and picture_size() == Car.UNIT and not requests, props)
-    if diag_enabled:
-        log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        check("diagnostics distinguish adoption from a request",
-              "event=61 " in log and "event=63 from=4 to=6 reason=1" in log and "event=39 " not in log, log)
 
 
 usb_early_stage = usb_early_manual = usb_early_stock = usb_early_second_word = usb_early
@@ -3854,10 +3745,8 @@ def show():
     check("re-entering full view resumes automatically", until(lambda: props["live"] == 2, 5000) and Car.says == [3, 6, 3], Car.says)
     check("full size restored after resuming from Home", picture_size() == Car.OURS and told() == Car.OURS[:4])
     edge(748, 856)
-    os.makedirs(real("\\UH1"))
     place(3)
     advance(7000)
-    check("no USB scan or write on session end", not os.listdir(real("\\UH1")) and not usb_scans)
     check("the call queue is free and the unit is not waiting for a signal", not Car.waits and not Car.locked and u32(Car.QUEUE + 16) == 0)
     Car.unplug()
     advance(600)
@@ -4148,12 +4037,6 @@ def camera_dismiss_usb():
           len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
           Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and picture_size() == Car.UNIT and
           told() == Car.UNIT[:4] and centre_only(), (props, Car.says))
-    if diag_enabled:
-        log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        check("the trace shows the camera, its end and the request in order",
-              re.findall(r"event=(6[567] .*?)\n", log) == [
-                  "65 from=1 to=0 reason=2", "65 from=2 to=6 reason=0",
-                  "65 from=3 to=6 reason=0", "67 from=3 to=4 reason=1"], log)
 
 
 camera_dismiss_fast = camera_dismiss_mid = camera_dismiss_usb
@@ -4467,13 +4350,12 @@ def camera_home_linger():
         check("and CarPlay comes back after the camera (%d ms)" % ms, back_in_full(before), (props, requests))
 
 
-def camera_trace():
+def camera_idle_watched():
     connected(first_size=False)
     Car.size = (748, 856)
     advance(200)
     press(2, 0)
     advance(1000)
-    start = now
     writes = len(Car.written)
     Car.menu(0)
     advance(600)
@@ -4484,17 +4366,6 @@ def camera_trace():
     place(2)
     advance(600)
     check("an idle camera is only watched", len(Car.written) == writes and not requests, Car.written[writes:])
-    host_quit()
-    advance(1500)
-    path = Path(real(HOME + r"data\handoff.txt"))
-    if not diag_enabled:
-        check("the normal build keeps no trace", not path.exists())
-        return
-    log = [m for m in re.findall(r"tick_ms=(\d+) event=(\d+) from=(\d+) to=(\d+) reason=(\d+)", path.read_text()) if int(m[0]) >= start]
-    seen = {event: [m[2:] for m in log if m[1] == event] for event in ("68", "69", "70", "71")}
-    check("the trace has the noted word, the word in the queue, the owner and the layout", seen == {
-        "68": [("6", "0", "2"), ("0", "6", "0")], "69": [("6", "0", "6"), ("0", "6", "0")],
-        "70": [("0", "2", "0"), ("2", "0", "6")], "71": [("4", "3", "0"), ("3", "2", "6")]}, seen)
 
 
 def camera_other_app():
@@ -5245,10 +5116,7 @@ def remove():
     check("Host shutdown exits without another CarPlay request", gui not in threads and changes_before == Car.written)
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
-    expected_data = (["diag.txt"] if diag_enabled else []) + ["out"]
-    if diag_enabled:
-        expected_data.extend(["handoff.txt", "startup.txt"])
-    check("no recovery markers remain", sorted(os.listdir(real(HOME + "data"))) == sorted(expected_data), os.listdir(real(HOME + "data")))
+    check("no recovery markers remain", os.listdir(real(HOME + "data")) == ["out"], os.listdir(real(HOME + "data")))
 
 
 def restorefail():
@@ -5708,8 +5576,6 @@ def unplugmidstop():
           not Car.on_read and Car.says == [3] and not any(a in (Car.ASK, Car.STATUS) for a, _ in Car.written[before:]),
           (Car.says, Car.written[before:]))
     check("completed teardown during release returns to idle", now_is("live", "stopping") == (0, 0), props)
-    if diag_enabled:
-        check("mid-stop unplug is diagnosed", parse_diag_runs()[1][-1]["session"]["reason"] == "disconnected")
 
 
 unplugmidgrant = unplugmidstop
@@ -5735,9 +5601,6 @@ def swapinputrect():
     advance(2000)
     check("identity change during rectangle read prevents stale write",
           not Car.on_read and not any(a == address for a, _ in Car.written[before:]) and props["live"] == -6, props)
-    if diag_enabled:
-        check("replacement identity recorded",
-              parse_diag_runs()[1][-1]["restore_failures"].get("thread_changed" if thread else "input_changed") == 1)
 
 
 swapthreadrect = swapinputrect
@@ -5752,10 +5615,6 @@ def unplugcluster():
     advance(9500)
     check("failed cluster release blocks new playback", Cluster.reserved and
           now_is("live", "requested", "stopping") == (-6, 0, 0), props)
-    if diag_enabled:
-        run = parse_diag_runs()[1][-1]
-        check("cluster timeout overrides unplug", run["session"]["reason"] == "restore_failed" and
-              run["restore_failures"].get("cluster_timeout") == 1, run)
 
 
 def unpluginput():
@@ -5789,11 +5648,6 @@ def unpluginput():
     elif STORY == "unplugconnected":
         press(2, 0)
     advance(2200)
-    failures = {
-        "unplugowner": "display_owner", "unplugstream": "display_stream", "unplugread": "input_read",
-        "unplugreplace": "input_changed", "unplugnewscreen": "display_identity",
-        "unplugconnected": "disconnect_uncertain",
-    }
     if STORY != "unplugconnected":
         forbidden = {Car.SCREEN + 0x1C, Car.SCREEN + 0x41C, Car.ASK, Car.STATUS}
         if STORY not in ("unplugscreen", "unplugprevious"):
@@ -5801,21 +5655,14 @@ def unpluginput():
         check("disconnect sends no stale stop or writes through vanished objects",
               Car.says == [3] and not any(a in forbidden for a, _ in Car.written[before:]),
               (Car.says, Car.written[before:]))
-    if STORY in failures:
+    if STORY in ("unplugowner", "unplugstream", "unplugread", "unplugreplace", "unplugnewscreen", "unplugconnected"):
         check("unconfirmed recovery stays blocked",
               now_is("car", "live", "requested", "stopping") == (-1, -6, 0, 0) and
               owned_mutexes["CarPlayCoreOwner"] == 1, props)
-        if diag_enabled:
-            run = parse_diag_runs()[1][-1]
-            check("report identifies the failed restoration",
-                  run["session"]["reason"] == "restore_failed" and
-                  run["restore_failures"].get(failures[STORY]) == 1, run)
         return
     check("confirmed teardown returns to USB wait without Home",
           now_is("car", "live", "requested", "stopping") == (1, 0, 1, 0) and
           not Direct.images and not Direct.syncs and not Cluster.reserved, props)
-    if diag_enabled:
-        check("report identifies a clean unplug", parse_diag_runs()[1][-1]["session"]["reason"] == "disconnected")
     Car.put(Car.SCREEN_PTR, Car.SCREEN, Car.INPUT)
     Car.put(Car.INPUT + 8, 0, 10, 424, 748, 480)
     Car.connect()
@@ -6412,10 +6259,6 @@ def lingeringowner():
     check("Home requires both a released owner and a confirmed stopped stream",
           now_is("live", "car", "requested") == (-6, -1, 0) and Car.says == [3], props)
     check("the camera state was preserved", Car.get(0xC2ADC) == 0 and props["covered"] == 1)
-    if diag_enabled:
-        issue = {"lingeringowner": "display_owner", "lingeringstream": "display_stream", "streamread": "display_read"}
-        check("connected handoff identifies the outstanding check",
-              parse_diag_runs()[1][-1]["restore_failures"].get(issue[STORY]) == 1)
 
 
 lingeringstream = streamread = lingeringowner
@@ -6454,14 +6297,6 @@ def ownerstop():
           Car.says == [3] and (Car.word() if overlay in (0, 1) else Car.get(Car.STATUS)) == (6 if overlay is None else overlay) and
           not any(a in (Car.ASK, Car.STATUS, Car.SCREEN + 0x1C, Car.STREAM) for a, _ in Car.wrote(before)),
           (Car.says, Car.written[before:]))
-    if diag_enabled:
-        log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        outcome = {"ownerstopread": 9, "ownerstoprenew": 10, "ownerstoppopup": 11}.get(STORY, 0 if ok else 8)
-        owner = Car.get(Car.SCREEN + 0x1C)
-        check("diagnostics identify the menu, bounded wait and outcome",
-              "event=10 from=6 to=6 reason=0\n" in log and
-              re.search(rf"event=11 from=1\d\d to={owner} reason={outcome}\n", log) and
-              re.search(rf"event=12 from=0 to=1\d\d reason={outcome}\n", log), log)
 
 
 ownerstopinput = ownerstopscreen = ownerstopsession = ownerstopread = ownerstoprenew = ownerstop
@@ -7521,7 +7356,7 @@ def map_leftover():
     live()
     check("map starts", map_shown())
     version = re.search(r"VersionName *= *(\S+)", (OUT.parents[1] / "app" / "app.conf").read_text())[1]
-    put(HOME + "data\\map.off", (version + "-perf" * diag_enabled).encode())
+    put(HOME + "data\\map.off", version.encode())
     place(3)
     advance(1500)
     relaunch(killed=True)
@@ -7626,7 +7461,7 @@ map_crash_twice = map_crash
 
 def map_key_mark():
     version = re.search(r"VersionName *= *(\S+)", (OUT.parents[1] / "app" / "app.conf").read_text())[1]
-    put(HOME + "data\\map.key", (version + "-perf" * diag_enabled).encode())
+    put(HOME + "data\\map.key", version.encode())
     connected()
     live()
     check("the map itself needs no asking", map_shown())
@@ -7647,13 +7482,6 @@ def map_absent():
     check("a map that is asked for later is shown", map_shown())
     advance(300)
     Map.check_image()
-    if diag_enabled:
-        place(3)
-        advance(600)
-        _, runs = parse_diag_runs()
-        m = runs[-1]["driver_map"]
-        check("the report says how far it got", (m["infos"], m["asked"], m["came"], m["ended"], m["bad"]) == (1, 1, 1, 0, 0)
-              and m["pictures"] == m["decoded"] >= m["drawn"] > 0 and m["map"] == "on", m)
 
 
 def map_early():
@@ -7745,11 +7573,6 @@ def map_order():
     check("with Volvo's map switched off nothing is drawn, and nothing of the display is taken",
           Cluster.dtd_opens == 1 and not Cluster.writes and Cluster.restored() and
           not Cluster.surface_opens and Cluster.try_writes <= 1 and not os.path.exists(real(HOME + "data\\plane.try")))
-    if diag_enabled:
-        place(3)
-        advance(600)
-        _, runs = parse_diag_runs()
-        check("the report says why", runs[-1]["session"]["map"] == "off (hidden)" and not runs[-1]["cluster_frames"]["open_failures"])
     Library.sends = False
     Cluster.regs[0x27D] = 0x20
     check("switched on, the newest picture appears", map_shown(1500))
@@ -11670,513 +11493,6 @@ def callreturn():
 
 
 glreclaim = callreturn
-
-
-EXPECTED_CENTER_LABELS = [
-    "arrive_interval [ring_read_prev -> ring_read]",
-    "arrive_to_feed [ring_read -> omx_empty_buf]",
-    "feed_to_decode [omx_empty_buf -> omx_fill_done]",
-    "arrive_to_decode [ring_read -> omx_fill_done]",
-    "decode_interval [omx_fill_done_prev -> omx_fill_done]",
-    "decode_to_draw [omx_fill_done -> gl_draw_submit]",
-    "arrive_to_draw [ring_read -> gl_draw_submit]",
-    "draw_call [gl_draw_enter -> gl_draw_exit]",
-    "draw_interval [gl_draw_submit_prev -> gl_draw_submit]",
-    "callback_wait [frame_ready_post -> on_frame]",
-    "render_wait [window_update -> after_rendering]",
-    "decode_to_enter [omx_fill_done -> gl_draw_enter]",
-    "first_draw_call [gl_draw_enter -> gl_draw_exit]",
-    "steady_draw_call [gl_draw_enter -> gl_draw_exit]",
-]
-
-EXPECTED_CLUSTER_LABELS = [
-    "map_decode [map_decode_start -> map_decoded]",
-    "map_convert [map_rows_start -> map_rows_end]",
-    "map_flip_work [map_rows_start -> dtd_flip_done]",
-    "map_decode_to_flip [map_decoded -> dtd_flip_done]",
-    "map_arrive_to_flip [map_read -> dtd_flip_done]",
-    "map_flip_interval [dtd_flip_done_prev -> dtd_flip_done]",
-]
-
-
-def parse_diag_runs():
-    path = real(HOME + "data\\diag.txt")
-    raw = open(path, "rb").read()
-    text = raw.decode("ascii")
-    runs = []
-    cur = None
-    section = None
-    for line in text.splitlines():
-        if line.startswith("=== iPlayView diag ") and line.endswith(" ==="):
-            cur = {"header": line, "center_timings_us": {}, "cluster_timings_us": {}}
-            runs.append(cur)
-            section = None
-            continue
-        assert cur is not None, "unexpected line before header: " + line
-        if line == "center_timings_us:":
-            section = "center_timings_us"
-        elif line == "cluster_timings_us:":
-            section = "cluster_timings_us"
-        elif line.startswith("  ") and section:
-            label, _, rest = line[2:].partition(": ")
-            fields = {}
-            for tok in rest.split():
-                k, _, v = tok.partition("=")
-                fields[k] = None if v == "-" else int(v)
-            cur[section][label] = fields
-        elif line.startswith("session: "):
-            section = None
-            m = re.match(
-                r"^session: reason=(\S+) duration_ms=(\d+) size=(\d+x\d+) map=(.+?) clock=(\S+) freq_hz=(\d+)$",
-                line,
-            )
-            assert m, "bad session line: " + line
-            cur["session"] = {
-                "reason": m.group(1),
-                "duration_ms": int(m.group(2)),
-                "size": m.group(3),
-                "map": m.group(4),
-                "clock": m.group(5),
-                "freq_hz": int(m.group(6)),
-            }
-        else:
-            section = None
-            key, _, rest = line.partition(": ")
-            fields = dict(re.findall(r"(\w+)=(off \([^)]*\)|\S+)", rest))
-            cur[key] = {k: v if k == "map" else int(v) for k, v in fields.items()}
-    return raw, runs
-
-
-def check_diag_run_schema(run, label):
-    check(label + ": all center timing boundaries are clearly labeled",
-          list(run["center_timings_us"]) == EXPECTED_CENTER_LABELS, list(run["center_timings_us"]))
-    check(label + ": all cluster timing boundaries are clearly labeled",
-          list(run["cluster_timings_us"]) == EXPECTED_CLUSTER_LABELS, list(run["cluster_timings_us"]))
-    gl = run["gl_superseded"]
-    check(label + ": GL supersessions are attributed to one wait stage",
-          gl["callback_pending"] + gl["render_pending"] + gl["other"] == run["center_superseded"]["gl"]
-          and gl["before_first_draw"] <= run["center_superseded"]["gl"], gl)
-    for group in ("center_timings_us", "cluster_timings_us"):
-        for metric, st in run[group].items():
-            if st["n"] == 0:
-                ok = st["p50"] is None and st["p95"] is None and st["min"] is None and st["max"] is None
-            else:
-                ok = (st["min"] is not None and st["p50"] is not None and st["p95"] is not None and st["max"] is not None
-                      and st["min"] <= st["p50"] <= st["p95"] <= st["max"])
-            check(f"{label}: valid quantiles for {metric}", ok, st)
-
-
-def diag_usb_poll():
-    connected()
-    Car.first_burst = 4
-    live()
-    advance(1800)
-    Car.car_takes(0)
-    check("the short opening switches to reconnecting", until(lambda: props["reconnecting"], 800))
-    Car.put(Car.SCREEN_PTR, 0, 0)
-    advance(200)
-    host_quit()
-    advance(1500)
-    log = Path(real(HOME + r"data\handoff.txt")).read_text()
-    sources = re.findall(r"event=50 from=(\d+) to=(\d+) reason=(\d+)", log)
-    owners = re.findall(r"event=51 from=(\d+) to=(\d+) reason=(\d+)", log)
-    waits = re.findall(r"tick_ms=(\d+) event=53 from=4 to=1000 reason=0", log)
-    claims = re.findall(r"tick_ms=(\d+) event=39 ", log)
-    check("the trace shows one initial display claim after the settling period",
-          len(waits) == len(claims) == 1 and 1000 <= int(claims[0]) - int(waits[0]) < 1200, log)
-    check("the USB trace records stream start and stop without per-poll repeats",
-          ("4", "6", "1") in sources and ("4", "6", "0") in sources[sources.index(("4", "6", "1")) + 1:] and
-          len(sources) < 10 and all(a != b for a, b in zip(sources, sources[1:])), sources)
-    check("the trace distinguishes absent screens and changing identities from car ownership",
-          ("3", "1", "1") in owners and ("4294967295", "0", "1") in owners and
-          log.count("event=52 from=0 to=1 reason=1") == 1, log)
-    check("diagnostics distinguish the opening, the gap and the yield on lost identity",
-          re.findall(r"event=(6[123]) from=4 to=6 reason=(\d+)", log) == [("61", "1"), ("61", "3"), ("62", "3")], log)
-
-
-def diag_export_handoff_retry():
-    history = b"handoff vprevious launch=10 tick_ms=20 event=1 from=4 to=2 reason=0\n"
-    primary = HOME + r"data\handoff.txt"
-    pending = HOME + r"data\handoff.next.txt"
-    put(primary, b"handoff")
-    put(pending, history + b"handoff_complete=1\n")
-    put(r"\UH12\keep", b"test")
-    start()
-    place(4)
-    advance(600)
-    press(9, 1)
-    advance(400)
-    report = Path(real(r"\UH12\iPlayView-performance.txt")).read_bytes()
-    check("an interrupted replacement restores the last complete handoff trace",
-          history in report and b"handoff_complete" not in report)
-    check("repeated short writes preserve the complete recovery copy",
-          Path(real(primary)).read_bytes() == b"handoff" and
-          Path(real(pending)).read_bytes() == history + b"handoff_complete=1\n")
-
-
-def diag_export():
-    startup = HOME + r"data\startup.txt"
-    prior = b"=== iPlayView startup vprevious ===\ntick_ms=300 stage=show\n"
-    history = b"handoff vprevious launch=10 tick_ms=20 event=1 from=4 to=2 reason=0\n"
-    put(HOME + r"data\handoff.txt", history * ((8192 - 16) // len(history)) + b"handoff vpartial")
-    put(HOME + r"data\handoff.next.txt", b"handoff vincomplete\nhandoff_comp")
-    put(startup, prior + b"tick_ms=303 stage=inter")
-    for mount in ("UH", "UH0other", "UH12", "UH13"):
-        put("\\" + mount + "\\keep", b"test")
-    put(r"\UH1", b"regular file")
-    out = Path(real(r"\UH12\iPlayView-performance.txt"))
-    start()
-    press(9, 1)
-    advance(400)
-    check("no USB scan on launch or tile command", not usb_scans and not out.exists())
-    check("no synthetic GPU tests before playback",
-          not any(Graphics.calls[n] for n in ("glReadPixels", "glCreateShader", "glGenVertexArrays", "glGetStringi",
-                                            "eglQueryString", "glFenceSync", "eglCreateSyncKHR")), Graphics.calls)
-    check("preceding startup milestones survive an incomplete last write",
-          Path(real(HOME + r"data\startup.prev.txt")).read_bytes() == prior)
-    place(4)
-    advance(600)
-    check("fullscreen links playback programs without a synthetic draw",
-          Graphics.calls["glLinkProgram"] == 2 and not Graphics.calls["glDrawArrays"]
-          and not Graphics.calls["glReadPixels"] and not Graphics.calls["eglCreateSyncKHR"])
-    log = Path(real(startup)).read_bytes()
-    check("startup I/O failures exercised", not startup_faults, startup_faults)
-    check("durable launch milestones before first phone",
-          all(log.count(b"stage=" + stage + b"\n") == 1 for stage in
-              (b"launch", b"discovery", b"qt", b"shell", b"cluster", b"qml", b"show", b"worker", b"event_loop",
-               b"first_swap", b"fullscreen_request", b"fullscreen")), log)
-    press(9, 1)
-    press(9, 1)
-    check("export starts asynchronously", props["reportStatus"] == 1 and not out.exists())
-    advance(400)
-    if STORY == "diag_export_error":
-        check("write failure is visible", props["reportStatus"] == 5 and not out.exists())
-        return
-    check("one tap exports startup evidence before any playback",
-          props["reportStatus"] == 2 and len(usb_scans) == 1 and prior in out.read_bytes() and
-          log in out.read_bytes() and out.read_bytes().endswith(b"report_complete=1\n") and
-          not Path(real(r"\UH13\iPlayView-performance.txt")).exists())
-    original = out.read_bytes()
-    check("the report records one successful fullscreen shader preparation",
-          len(re.findall(rb" event=20 from=0 to=\d+ reason=1\n", original)) == 1)
-    check("earlier handoffs survive launch and incomplete trailing writes",
-          history in original and b"handoff vpartial" not in original and b"handoff vincomplete" not in original)
-    Car.connect()
-    live()
-    press(9, 1)
-    advance(400)
-    Car.unplug()
-    advance(1000)
-    check("active command and session end leave the stick alone",
-          len(usb_scans) == 1 and out.read_bytes() == original and Path(real(startup)).read_bytes() == log)
-    press(9, 1)
-    advance(400)
-    check("fresh manual export includes completed session and startup milestones",
-          props["reportStatus"] == 2 and len(usb_scans) == 2 and b"reason=disconnected" in out.read_bytes()
-          and log in out.read_bytes() and prior in out.read_bytes() and len(out.read_bytes()) < 27 * 1024)
-    report = out.read_bytes()
-    check("session state precedes the first display claim in the manual export",
-          0 <= report.find(b" event=38 ") < report.find(b" event=39 "))
-    for mount in ("UH12", "UH13"):
-        os.rename(real("\\" + mount), real("\\removed" + mount))
-    press(9, 1)
-    advance(400)
-    check("missing drive is visible", props["reportStatus"] == 3 and len(usb_scans) == 3)
-    host_quit()
-    advance(2000)
-    check("shutdown recorded once without scanning for USB", len(usb_scans) == 3 and
-          Path(real(startup)).read_bytes().endswith(b"stage=exit\n"))
-
-
-diag_export_retry = diag_export_error = diag_export
-
-
-def diag_matched_runs():
-    Library.offers = False
-    connected()
-    live()
-    advance(2000)
-    check("no diag.txt file writes occur during active playback (map off)", not diag_writes, diag_writes)
-    check("no map stream leaves the factory display alone", not Cluster.opened_dtd and not Cluster.writes)
-    place(3)
-    advance(600)
-    check("exactly one diag.txt write occurs when map-off run ends", len(diag_writes) == 1, diag_writes)
-
-    Car.unplug()
-    advance(1500)
-    Library.offers = True
-    place(4)
-    advance(600)
-    Car.connect()
-    live()
-    Cluster.delays = [3] * 100
-    advance(3000)
-    check("no diag.txt file writes occur during active playback (map on)", len(diag_writes) == 1, diag_writes)
-    place(3)
-    advance(600)
-    check("second diag.txt write occurs when map-on run ends", len(diag_writes) == 2, diag_writes)
-
-    raw, runs = parse_diag_runs()
-    check("diag.txt stays strictly bounded and contains no H.264 start codes",
-          len(raw) <= 16384 and b"\x00\x00\x00\x01" not in raw and len(runs) == 2, (len(raw), len(runs)))
-    off_run, on_run = runs
-    check_diag_run_schema(on_run, "map=on")
-    check_diag_run_schema(off_run, "map=off")
-    check("map=on run reports 748x856 QPC timings, flips, and zero failures",
-          on_run["session"]["map"] == "on" and on_run["session"]["clock"] == "qpc"
-          and on_run["session"]["freq_hz"] == 1_000_000 and on_run["session"]["size"] == "748x856"
-          and on_run["center_frames"]["arrived"] >= 120
-          and on_run["center_frames"]["arrived"] == on_run["center_frames"]["decoded"]
-          and on_run["center_frames"]["decoded"] - on_run["center_frames"]["drawn"] in (0, 1)
-          and on_run["center_frames"]["redraws"] == 0
-          and on_run["center_superseded"]["total"] == 0
-          and on_run["center_failures"]["total"] == 0
-          and on_run["cluster_frames"]["flips"] >= 25
-          and on_run["cluster_frames"]["failures"] == 0
-          and on_run["cluster_frames"]["open_failures"] == 0,
-          on_run)
-    arrive_int = on_run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
-    flip_work = on_run["cluster_timings_us"]["map_flip_work [map_rows_start -> dtd_flip_done]"]
-    conv_only = on_run["cluster_timings_us"]["map_convert [map_rows_start -> map_rows_end]"]
-    flip_int = on_run["cluster_timings_us"]["map_flip_interval [dtd_flip_done_prev -> dtd_flip_done]"]
-    check("map=on timing quantiles reflect 60 fps arrival, 3 ms flip work, and 66 ms cluster cadence",
-          all(st["n"] for st in (arrive_int, flip_work, conv_only, flip_int))
-          and 15000 <= arrive_int["p50"] <= 18000 and flip_work["p50"] >= 2800
-          and conv_only["p95"] < flip_work["p50"] and flip_int["p50"] >= 45000,
-          (arrive_int, flip_work, conv_only, flip_int))
-    check("map=off run reports matching center counts with zero cluster activity",
-          off_run["session"]["map"] == "off (idle)" and off_run["session"]["size"] == "748x856"
-          and off_run["center_frames"]["arrived"] >= 120
-          and off_run["center_frames"]["arrived"] == off_run["center_frames"]["decoded"] == off_run["center_frames"]["drawn"]
-          and off_run["center_superseded"]["total"] == 0
-          and off_run["center_failures"]["total"] == 0
-          and off_run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0}
-          and all(st["n"] == 0 for st in off_run["cluster_timings_us"].values()),
-          off_run)
-    before, after = off_run["driver_map"], on_run["driver_map"]
-    check("the first iPhone was told and never asked for the map; the second had it opened",
-          (before["infos"], before["asked"], before["came"], before["pictures"]) == (1, 0, 0, 0)
-          and (after["infos"], after["asked"], after["came"], after["ended"], after["bad"], after["lost"]) == (2, 1, 1, 0, 0, 0)
-          and after["pictures"] == after["decoded"] >= after["drawn"] >= 25 and after["map"] == "on", (before, after))
-    print("diag_summary " + json.dumps({"on": on_run, "off": off_run}))
-
-
-def diag_cluster8():
-    connected()
-    live()
-    advance(2000)
-    check("no diag.txt writes during 8-inch playback", not diag_writes, diag_writes)
-    place(3)
-    advance(600)
-    raw, runs = parse_diag_runs()
-    check("8-inch run writes one report without touching DTD1:",
-          not Cluster.opened_dtd and len(diag_writes) == 1 and len(runs) == 1 and len(raw) <= 16384,
-          (Cluster.opened_dtd, diag_writes, len(runs)))
-    run = runs[0]
-    check_diag_run_schema(run, "8-inch")
-    check("8-inch run reports map=off (cluster) with full center timings and zero cluster failures",
-          run["session"]["map"] == "off (cluster)"
-          and run["center_frames"]["drawn"] >= 120
-          and run["center_failures"]["total"] == 0
-          and run["cluster_frames"] == {"flips": 0, "superseded": 0, "cancelled": 0, "failures": 0, "open_failures": 0},
-          run)
-
-
-def diag_superseded_vs_failures():
-    connected()
-    live()
-    Direct.callback_delay = 75
-    advance(300)
-    Direct.callback_delay = .03
-    advance(100)
-    Direct.delay_render_until = now + 220
-    advance(220)
-    Direct.delay_render_until = 0
-    advance(120)
-
-    Direct.delay_render_until = now + 450
-    advance(200)
-    Direct.callback_delay = 75
-    advance(250)
-    Direct.callback_delay = .03
-    Direct.delay_render_until = 0
-    advance(120)
-
-    full = 768 * 864 * 3 // 2
-    Decoder.burst = [(0, full, 0), (0, full, 0), (0, full, 0)]
-    advance(200)
-    Decoder.deaf = False
-    advance(120)
-
-    Decoder.delay = 80
-    advance(2600)
-    Decoder.delay = 0
-    advance(300)
-    place(3)
-    advance(600)
-
-    _, runs1 = parse_diag_runs()
-    sup = runs1[0]["center_superseded"]
-    fails1 = runs1[0]["center_failures"]
-    waits = runs1[0]["gl_superseded"]
-    stats = runs1[0]["center_timings_us"]
-    check("delayed callbacks and delayed rendering attribute supersessions separately",
-          waits["callback_pending"] > 0 and waits["render_pending"] > 0 and
-          stats["callback_wait [frame_ready_post -> on_frame]"]["max"] >= 75000 and
-          stats["render_wait [window_update -> after_rendering]"]["max"] >= 200000, waits)
-    check("the watchdog drops abandoned waits before timing the next update",
-          stats["render_wait [window_update -> after_rendering]"]["max"] < 300000, stats["render_wait [window_update -> after_rendering]"])
-    check("first draw is separated from steady fresh draws and decoder callback wait",
-          stats["first_draw_call [gl_draw_enter -> gl_draw_exit]"]["n"] == 1 and
-          stats["steady_draw_call [gl_draw_enter -> gl_draw_exit]"]["n"] == runs1[0]["center_frames"]["drawn"] - 1 and
-          stats["decode_to_enter [omx_fill_done -> gl_draw_enter]"]["n"] == runs1[0]["center_frames"]["drawn"])
-    check("superseded frames are counted across ring, decoder queue, batch, and GL with zero failures",
-          sup["ring"] > 0 and sup["dec_queue"] > 0 and sup["dec_batch"] > 0 and sup["gl"] > 0
-          and sup["total"] == sup["ring"] + sup["dec_queue"] + sup["dec_batch"] + sup["gl"]
-          and fails1["total"] == 0,
-          (sup, fails1))
-
-    place(4)
-    live()
-    advance(100)
-    Car.write(struct.pack("<Q", 0), b"\x00\x00\x00\x03\x80\x00\x00")
-    advance(60)
-    pending.append((u32(Decoder.cb), (Decoder.comp, 0, 1, 0x80001001, 0, 0)))
-    advance(60)
-    refill_hits = [0]
-
-    def fail_refill_once(_buf):
-        if refill_hits[0] == 0:
-            refill_hits[0] = 1
-            return 1
-        return 0
-
-    Decoder.refill = fail_refill_once
-    advance(120)
-    Decoder.refill = None
-    Decoder.burst = [(0, 1, 0), (0, full, 0)]
-    advance(120)
-    Decoder.deaf = False
-    advance(60)
-    Car.write(struct.pack("<Q", 0), b"")
-    advance(120)
-    until(lambda: props.get("live") == 2 and props.get("pictureHeight") == 856, 5000)
-    Direct.draw_failure = True
-    until(lambda: len(diag_writes) >= 2, 3000)
-
-    _, runs2 = parse_diag_runs()
-    check("failure run appended cleanly as run 2", len(runs2) == 2, len(runs2))
-    f2 = runs2[1]["center_failures"]
-    expected_total = sum(v for k, v in f2.items() if k != "total")
-    check("failures are counted separately by category and summed in total",
-          f2["ring_invalid"] >= 1 and f2["ring_lost"] >= 1 and f2["dec_omx_err"] >= 1
-          and f2["dec_refill"] >= 1 and f2["dec_incomplete"] >= 1 and f2["gl_draw"] >= 1
-          and f2["total"] == expected_total,
-          f2)
-
-
-def diag_covered_and_redraw():
-    connected()
-    live()
-    Decoder.delay = 45
-    advance(100)
-    Car.menu(0)
-    advance(1500)
-    Decoder.delay = 0
-    Car.menu(6)
-    check("playback resumes after camera cover", until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
-    advance(300)
-    Car.phone_sends = False
-    advance(120)
-    emit("afterRendering()")
-    emit("afterRendering()")
-    place(3)
-    advance(600)
-
-    _, runs = parse_diag_runs()
-    run = runs[0]
-    check_diag_run_schema(run, "covered-redraw")
-    frames, skipped = run["center_frames"], run["center_skipped"]
-    superseded = run["center_superseded"]
-    check("VCL before SPS counts as arrived and output completed under camera cover counts as decoded",
-          skipped["wait_sps"] > 0 and skipped["covered"] > 0
-          and frames["arrived"] == frames["decoded"] + skipped["wait_sps"]
-          and superseded["total"] == superseded["gl"] <= 1
-          and frames["decoded"] == Decoder.made == frames["drawn"] + skipped["covered"] + superseded["gl"],
-          (frames, skipped, superseded, Decoder.made))
-    draw_int = run["center_timings_us"]["draw_interval [gl_draw_submit_prev -> gl_draw_submit]"]
-    arrive_draw = run["center_timings_us"]["arrive_to_draw [ring_read -> gl_draw_submit]"]
-    check("repeat redraws are separated from fresh draws and camera pause does not distort intervals",
-          run["center_frames"]["redraws"] >= 2 and run["center_failures"]["total"] == 0
-          and draw_int["max"] < 500_000 and arrive_draw["max"] < 100_000,
-          (run["center_frames"], run["center_skipped"], draw_int, arrive_draw))
-
-
-def diag_bounded_log():
-    seed = ""
-    for i in range(1, 13):
-        seed += f"=== iPlayView diag v0.0.0 run={i} ===\nsession: reason=idle duration_ms=100 size=748x856 map=on clock=qpc freq_hz=1000000\n"
-        seed += "x" * 1180 + "\n"
-    put(HOME + "data\\diag.txt", seed.encode("ascii"))
-    connected()
-    for _ in range(3):
-        if layout[-1] != 4:
-            place(4)
-        live()
-        advance(250)
-        place(3)
-        advance(600)
-    raw = open(real(HOME + "data\\diag.txt"), "rb").read()
-    text = raw.decode("ascii")
-    headers = [ln for ln in text.splitlines() if ln.startswith("=== iPlayView diag ")]
-    check("diag.txt stays within 16 KiB, prunes oldest runs cleanly, and retains latest runs",
-          len(raw) <= 16384 and text.startswith("=== iPlayView diag ")
-          and len(headers) >= 3
-          and [h.split()[-2] for h in headers[-3:]] == ["run=1", "run=2", "run=3"]
-          and all("v0.0.0" not in h for h in headers[-3:])
-          and "v0.0.0 run=1 ===" not in text,
-          (len(raw), headers))
-
-
-def diag_tick_fallback():
-    connected()
-    live()
-    advance(600)
-    place(3)
-    advance(600)
-    _, runs = parse_diag_runs()
-    run = runs[0]
-    check_diag_run_schema(run, "tick-fallback")
-    arrive_int = run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
-    check("GetTickCount fallback reports clock=tick freq_hz=1000 and accurate ms timings",
-          run["session"]["clock"] == "tick" and run["session"]["freq_hz"] == 1000
-          and run["center_frames"]["drawn"] >= 30 and run["center_failures"]["total"] == 0
-          and 15000 <= arrive_int["p50"] <= 18000,
-          (run["session"], run["center_frames"], arrive_int))
-
-
-def diag_qpc_non1mhz():
-    global qpc_fail_until
-    connected()
-    live()
-    advance(200)
-    qpc_fail_until = now + 90
-    advance(400)
-    place(3)
-    advance(600)
-    _, runs = parse_diag_runs()
-    run = runs[0]
-    check_diag_run_schema(run, "qpc-24mhz")
-    arrive_int = run["center_timings_us"]["arrive_interval [ring_read_prev -> ring_read]"]
-    check("24 MHz QPC converts ticks to exact us and ms without 64-bit helper calls",
-          run["session"]["clock"] == "qpc" and run["session"]["freq_hz"] == 24_000_000
-          and 400 <= run["session"]["duration_ms"] <= 3000
-          and run["center_frames"]["drawn"] >= 30 and run["center_failures"]["total"] == 0
-          and 15000 <= arrive_int["p50"] <= 18000,
-          (run["session"], run["center_frames"], arrive_int))
-    check("failed QPC samples do not mix milliseconds into QPC timings",
-          arrive_int["max"] < 30000 and arrive_int["n"] < run["center_frames"]["arrived"] - 1,
-          (arrive_int, run["center_frames"]["arrived"]))
 
 
 def allocations():

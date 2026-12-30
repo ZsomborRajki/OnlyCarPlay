@@ -373,13 +373,7 @@ static void warmup_programs(void)
 {
   if (program_state != PROGRAMS_COLD || !__atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) ||
       !carplay_is_connecting() || !egl_api.get_context() || drain_errors()) return;
-#if IPLAYVIEW_DIAG
-  u32 start = GetTickCount();
-#endif
   prepare_programs();
-#if IPLAYVIEW_DIAG
-  diag_handoff(DIAG_GL_WARMUP, 0, GetTickCount() - start, program_state == PROGRAMS_READY);
-#endif
 }
 
 static void *make_egl_image(void *dpy, u32 addr, int stride, int total_rows)
@@ -429,7 +423,6 @@ static void poll_direct_fences_locked(void)
   if (done) decoder_direct_gpu_done(direct_cache_gen, done);
   if (failed) {
     direct_release_failed = 1;
-    diag_fail_gl_draw();
     decoder_release_gl(0, -1);
   }
 }
@@ -774,14 +767,9 @@ static void draw_locked(void)
   if (!carplay_is_showing()) return;
   if (!decoder_take_gl(&fw, &fh, &image)) return;
   if (fw != w || fh != h) {
-    diag_skip_gl_size();
     decoder_release_gl(1, -1);
     return;
   }
-#if IPLAYVIEW_DIAG
-  u64 draw_enter_t = diag_now(), draw_submit_t = 0;
-  int drew = 0;
-#endif
 
   int gpu_slot = -1, fatal = 0;
   qt_state qt = {0};
@@ -805,7 +793,6 @@ static void draw_locked(void)
     if (gl_ready < 0) goto release;
     if (res == -1) {
       if (++direct_looks >= PROBE_MAX_LOOKS) fatal = 1;
-      else diag_skip_gl_probe();
       goto restore;
     }
     if (res < 0) {
@@ -821,10 +808,6 @@ static void draw_locked(void)
   int top = qt.viewport[3] - y;
   glViewport(x, top - h, w, h);
   draw_nv12(&direct_progs[direct_order], slot->tex, x, top, w, h);
-#if IPLAYVIEW_DIAG
-  draw_submit_t = diag_now();
-  drew = 1;
-#endif
 
   if (slot->sync) {
     if (slot->sync_display && egl_api.destroy_sync(slot->sync_display, slot->sync)) {
@@ -854,7 +837,6 @@ restore:
   if (gl_ready > 0) restore_qt(&qt);
 release:
   if (gl_ready < 0) {
-    diag_fail_gl_draw();
     if (direct_cache_count || __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) direct_release_failed = 1;
     decoder_release_gl(!direct_release_failed, -1);
     return;
@@ -863,15 +845,9 @@ release:
     if (release_direct_cache_gl()) gpu_slot = -2;
   }
   if (fatal || direct_release_failed) {
-    diag_fail_gl_draw();
     gl_ready = gl_view_state = -1;
   }
   decoder_release_gl(!direct_release_failed, direct_release_failed ? -1 : gpu_slot);
-#if IPLAYVIEW_DIAG
-  if (drew && !fatal && !direct_release_failed && gl_ready > 0) {
-    diag_on_gl_draw(image.arrive_t, image.dec_out_t, draw_enter_t, draw_submit_t, diag_now(), image.is_fresh);
-  }
-#endif
 }
 
 void gl_view_draw(void)

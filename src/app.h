@@ -1,7 +1,6 @@
 #pragma once
 #include <ihu/ihu.h>
 #include "types.h"
-#include "diag.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,12 +22,6 @@ void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
 void *sys_sym(HANDLE dll, const char *name);
-#if IPLAYVIEW_DIAG
-enum { REPORT_IDLE, REPORT_BUSY, REPORT_SAVED, REPORT_NO_DRIVE, REPORT_NOT_READY, REPORT_FAILED };
-u32 report_snapshot(const char **data);
-int report_status(void);
-void report_export(void);
-#endif
 int sys_write_file(const wchar_t *path, const void *data, DWORD n);
 
 enum {
@@ -107,11 +100,6 @@ typedef struct {
   const u8 *data;
   int idx, count, stride, rows;
   u32 gen;
-#if IPLAYVIEW_DIAG
-  u64 arrive_t;
-  u64 dec_out_t;
-  int is_fresh;
-#endif
 } decoder_image;
 void decoder_release_gl(int ok, int gpu_slot);
 void decoder_direct_gpu_done(u32 gen, u32 mask);
@@ -119,11 +107,7 @@ void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_watch_output(void);
 void decoder_fallback_if_stalled(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);
-#if IPLAYVIEW_DIAG
-void decoder_push_at(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len, u64 arrive_t);
-#else
 void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len);
-#endif
 int decoder_room(void);
 int decoder_backlog(void);
 void decoder_set_cover_ts(u32 ts);
