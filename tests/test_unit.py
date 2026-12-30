@@ -114,7 +114,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
     "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
-    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
+    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -7189,7 +7189,7 @@ def map_tries():
         Library.unplug()
         advance(6000)
     check("an iPhone that never stays with a second screen is not told of it any more",
-          attempt == 5 and Map.mark("off") and Map.mark("try") is None, (attempt, Map.mark("off")))
+          attempt == 5 and Map.mark("off") is Map.mark("try") is None, (attempt, Map.mark("off")))
     Library.unplug()
     advance(1500)
     Car.connect()
@@ -7203,7 +7203,7 @@ def map_tries():
     Car.unplug()
     advance(1500)
     Car.connect()
-    check("the next start remembers it", not Map.offered() and Library.maps == 1)
+    check("the next start offers it again", Map.offered() and Library.maps == 1)
     advance(1500)
     put(HOME + "data\\map.off", b"0.0.1")
     relaunch()
@@ -7441,6 +7441,32 @@ def map_adapter():
 
 
 map_adapter_early = map_adapter
+
+
+def map_adapter_short():
+    start(before=lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+    place(4)
+    advance(1500)
+    Library.offers = False
+    for attempt in range(1, 9):
+        Library.told = {}
+        Car.connect()
+        advance(5000)
+        check("connection %d shows CarPlay" % attempt, props["live"] == 2 and Car.stream, props)
+        if not Map.offered():
+            break
+        Car.unplug(2)
+        advance(4000)
+    check("an adapter without a map that loses its iPhone early three times is not told any more, for this start only",
+          attempt == 4 and Map.mark("off") is Map.mark("try") is None, (attempt, Map.mark("off")))
+    Car.unplug()
+    advance(1500)
+    Library.offers = True
+    relaunch()
+    place(4)
+    advance(1500)
+    Car.connect()
+    check("the next start has the map by cable", Map.offered() and map_shown(6000))
 
 
 def map_adapter_shortmap():
