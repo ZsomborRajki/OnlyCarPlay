@@ -396,7 +396,7 @@ private:
       if (bad_starts >= BAD_STARTS) DeleteFileW(start_marker);
       else if (count_start() && sys_spawn_thread(reopen_app, 0, 251)) reopen_refused = 0;
     }
-    bool opening = fault && reopened_at && !reopen_refused && GetTickCount() - reopened_at < REOPEN_MS;
+    bool opening = fault && reopened_at && !reopen_refused && (int)(GetTickCount() - reopened_at) < REOPEN_MS;
     setProp(P_FAULT, "fault", opening ? -1 : fault);
   }
 
@@ -533,7 +533,7 @@ private:
     paceBeat();
     carplay_enable();
     watchFault();
-    if (start_marked_at && !fault_at && GetTickCount() - start_marked_at >= START_WELL_MS) shell_confirm_start();
+    if (start_marked_at && !fault_at && (int)(GetTickCount() - start_marked_at) >= START_WELL_MS) shell_confirm_start();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();
@@ -645,7 +645,7 @@ Shell *shell_create(QQuickView *view, bool by_unit)
   wsprintfW(start_marker, L"%sstart-try", g_data_dir);
   DWORD n = 0;
   char *bad = ihu_file_exists(start_marker) ? (char *)ihu_read_file(start_marker, &n) : 0;
-  if (n) bad_starts = *bad;
+  if (n && *bad > '0') bad_starts = *bad;
   if (bad) ihu_free(bad);
   bool quiet = by_unit && bad_starts >= BAD_STARTS;
   if (quiet) DeleteFileW(start_marker);

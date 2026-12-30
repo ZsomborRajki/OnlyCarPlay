@@ -19,7 +19,7 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 STORIES = [
     "boot_wait", "full_rate",
     "reopen_decoder", "reopen_picture", "reopen_context", "reopen_cluster", "reopen_bar", "reopen_camera", "reopen_home",
-    "reopen_limit", "reopen_hangs", "reopen_refused", "reopen_missing", "reopen_full_disk",
+    "reopen_limit", "reopen_even_tick", "reopen_garbled", "reopen_hangs", "reopen_refused", "reopen_missing", "reopen_full_disk",
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
     "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing",
     "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
@@ -710,7 +710,7 @@ def on_call(_uc, at, _size, _):
         if Map.slowed is not None and Map.slowed is current:
             Map.slowed = None
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
-        r = int(now) & 0xFFFFFFFF
+        r = int(now) & (0xFFFFFFFE if STORY.endswith("_even_tick") else 0xFFFFFFFF)
     elif n == "LocalAlloc":
         r = 0 if profile and profile.reject_local(arg(1)) else alloc(arg(1))
     elif n == "LocalFree":
@@ -5327,6 +5327,8 @@ def reopen_cluster():
 
 
 def reopen_limit():
+    if STORY == "reopen_garbled":
+        put(HOME + "data\\start-try", b"\0")
     connected()
     live()
     for n in range(4):
@@ -5342,6 +5344,9 @@ def reopen_limit():
     check("after three the app stays open, quiet, and says what is wrong", len(Arbiter.closed) == 3 and gui.wake == NEVER and
           not exiting and props["fault"] == 2 and not requests, (props, Arbiter.closed))
     check("the next start is a normal one", not start_mark())
+
+
+reopen_even_tick = reopen_garbled = reopen_limit
 
 
 def reopen_hangs():
