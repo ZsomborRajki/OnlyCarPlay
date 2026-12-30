@@ -1,12 +1,14 @@
 # Collect a diagnostic report on IHU 3.2
 
-The [beta.9 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.9) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
+The [beta.10 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.10) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
 
-## Compare the beta builds
+## Check the return from the reversing camera
 
-Start with `-perf` while parked. Wait for the full-screen USB prompt, then connect the wireless adapter. Keep it powered as its loading image disappears. Check whether the phone picture appears in iPlayView and whether touches work. Note any switch to the factory page, including a black or discolored picture. Beta 9 leaves that page in control if it opens.
+Use `iPlayView_v1.2.6-beta.10-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
 
-Save a separate report for a direct USB connection. A phone already connected before launch is a different test. Record the negotiated resolution for that run.
+If the camera picture is still visible after leaving Reverse, press Home once to dismiss it. Note whether iPlayView returns with fresh video and working touch, the factory page appears, or the picture stays black. If iPlayView returns, check that a separate Home press during playback exits normally. If the factory page appears, note whether audio continues and whether reopening iPlayView restores video.
+
+Save the `session`, `handoff` and startup lines for the affected launch. Keep a separate report for each connection type. Record whether the phone was already connected when iPlayView opened and whether the stream was 748 × 856 or 748 × 480.
 
 The optional `-perf-uncached` build permits direct conversion for otherwise eligible buffers with protection 0x204. Compare `cluster_bgra`, `mirror_convert`, flip intervals and center latency with `-perf` using the same phone, changing content and resolution for about 90 seconds per build. A higher direct count alone does not demonstrate a speedup.
 
@@ -56,6 +58,9 @@ The rolling `handoff` lines survive normal app restarts independently of the two
 | 62 | Phone session | Menu status | Phase that ended |
 | 63 | Phone session | Menu status | Phase when video was adopted |
 | 64 | Phone session | Observed layout | 1 if the factory notification was delivered, 0 otherwise |
+| 65 | Camera return state | Menu status | Display owner |
+| 66 | Phone session | Picture height | 1 if iPlayView reserved the display for the returning phone video, 0 otherwise |
+| 67 | Layout before the request | Requested fullscreen layout (4) | App visibility flag |
 
 Event 61 marks the display as belonging to the phone. For events 61–63, phase 1 covers initial connection before iPlayView asks for video, phase 2 covers the wait for video after a request, and phase 3 covers the gap after the adapter loading picture. Event 62 ends protection without adopting a spontaneous stream. Event 63 means the worker adopted an incoming stream. Check the decoded and drawn frame counts and what appeared on the display to confirm playback.
 
@@ -63,7 +68,17 @@ For an adapter, look for event 61 with `reason=3` after the splash, followed by 
 
 Events 50–52 record changes observed by the worker during USB startup. Compare their tick values with the first layout notification (event 30). Short transitions between polls may be missed. Session 4 means connected. Menu 6 is the other page and 3 is CarPlay. Owner 0 means the car, 1 means lent, 2 means call and 3 means the phone. The value 4294967295 marks an unavailable owner or status. Event 51 adds 1 for fullscreen, 2 for a pending layout or cover and 4 for busy. Event 52 uses 1 for each identity that changed and omits the addresses.
 
-On the test unit, `event=31 from=4 to=7` appeared as Sensus left fullscreen. A layout change observed by polling can appear as event 37. The exact platform meaning of layout 7 is unconfirmed. Compare those events with 61–63 for the same launch. Event 36 marks an orderly return from the Qt event loop. Earlier betas used events 1–4, 40–45 and 54–60 for automatic recovery. Ignore those when reading a beta 9 report.
+On the test unit, `event=31 from=4 to=7` appeared as Sensus left fullscreen. A layout change observed by polling can appear as event 37. The exact platform meaning of layout 7 is unconfirmed. Compare those events with 61–63 for the same launch. Event 36 marks an orderly return from the Qt event loop. Earlier betas used events 1–4, 40–45 and 54–60 for automatic recovery. Ignore those when reading a beta 10 report.
+
+### Read a camera return
+
+Event 65 records camera state changes observed by the playback worker. State 1 means the camera interrupted playback. State 2 means Sensus has cleared the camera and selected CarPlay again. State 3 means the wait before a fullscreen request has elapsed. State 0 means no camera return is pending. Menu 0 is the camera, and owner 2 can also appear during a camera interruption.
+
+For a 748 × 856 session, look for event 66 with `reason=1` after the camera clears. This can happen between events 30 and 31 while Home is still changing the layout. iPlayView waits until the layout settles and the camera has been clear for at least 500 ms before it requests fullscreen. Event 67 records that request. Check the subsequent layout, video and touch to confirm the return succeeded. If playback stayed fullscreen or used a 748 × 480 stream, a reservation may be unnecessary.
+
+If a call or another camera view starts during the return, note its timing. A popup that keeps the phone stream open can cause a restore warning in the emulator. Preserve any `restore_failures` line along with the events from that launch.
+
+### Read startup timing
 
 The startup section records the first occurrence of each stage per process. `discovery` marks the early read-only startup step before Qt. `early_phone` indicates a connected phone was observed during that step. Its absence is normal when the phone connects later. `worker` marks the point when normal processing can begin after QML setup.
 
@@ -94,7 +109,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-For a separate graphics investigation, build `iPlayView_v1.2.6-beta.9-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.9-graphics` and the last reads `report_complete=1`.
+For a separate graphics investigation, build `iPlayView_v1.2.6-beta.10-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.10-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -109,7 +124,7 @@ For a separate graphics investigation, build `iPlayView_v1.2.6-beta.9-graphics.v
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CA
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CD
 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 

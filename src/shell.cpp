@@ -150,7 +150,7 @@ public:
     if (last.layoutState == 4 || last.layoutState == 7)
       diag_handoff(DIAG_LAYOUT_WILL, last.layoutState, window_visible, 0);
     changing = true;
-    carplay_set_layout_pending(1);
+    carplay_set_layout_pending(covered, changing);
     described = 0;
     armWatch();
     sysui->reportWillSetWidgetStateCompleted(QIVIBuiltInSystemUI::PausingResultNoCapture);
@@ -164,7 +164,7 @@ public:
     bool had_will = changing;
     changing = false;
     syncLayout(had_will, true);
-    carplay_set_layout_pending(covered);
+    carplay_set_layout_pending(covered, changing);
     if (last.layoutState != 7 && window_visible && !carplay_busy) {
       if (!awaiting_frame) {
         blank_ticks = 0;
@@ -516,7 +516,7 @@ private:
       expireFullScreenRequest();
       manual_full = false;
       auto_full_tries = 0;
-      if ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired)) {
+      if (!asked_back && ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired))) {
         rearm_on_open = false;
         if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) auto_launch = true;
       }
@@ -602,11 +602,11 @@ private:
     }
     if (covered != carplay_busy) {
       covered = carplay_busy;
-      if (covered) carplay_set_layout_pending(1);
+      if (covered) carplay_set_layout_pending(covered, changing);
       setProp(P_COVERED, "covered", covered);
       if (!covered && !changing) {
         syncLayout();
-        carplay_set_layout_pending(0);
+        carplay_set_layout_pending(covered, changing);
         if (carplay_requested() || (window_visible && awaiting_frame && blank_ticks < 24 && !watch_timer)) armWatch();
       }
     }
@@ -616,6 +616,7 @@ private:
       if (!changing && carplay_camera_return_ready()) {
         asked_back = true;
         armWatch();
+        diag_handoff(DIAG_CAMERA_REQUEST, last.layoutState, 4, window_visible);
         sysui->requestFullScreenView();
       }
     }
