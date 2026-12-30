@@ -23,6 +23,6 @@ The table compares beta 10 at `38d671d` with the independent 15 fps map fixture 
 
 With allocation profiling enabled in both runs, tracked peak storage rose from 14,562,568 to 17,348,615 bytes. The 8-inch run peaked at 12,104,968 bytes. The profiler counts local allocations, OMX payloads, GL texture storage and driver display surfaces. It excludes static data, stacks, allocator overhead, shared mappings and private driver memory.
 
-The separate speed benchmark presents 30 map frames and 120 center frames in two seconds. Executed ARM code rose from about 70 million to 339 million bytes. The new `copied` counter measures explicit `memcpy` bytes only. The previous heap write hook crashes Unicorn during software decoding, so total memory writes cannot be compared.
+The separate speed benchmark presents 30 map frames and 120 center frames in two seconds. Executed ARM code rose from about 70.4 million to 338.8 million bytes. The `map_cadence` scenario adds 20 ms of display work per update and checks that the player sustains the requested rate. The new `copied` counter measures explicit `memcpy` bytes only. The previous heap write hook crashes Unicorn during software decoding, so total memory writes cannot be compared.
 
 The simulated clock excludes actual CPU and GPU execution time, OS scheduling and panel scanout. [Matched reports from the parked unit](graphics-diagnostic.md) are needed to measure the cost of the new player on hardware.

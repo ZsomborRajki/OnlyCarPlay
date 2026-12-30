@@ -100,12 +100,12 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "factory_display", "map_stale", "map_loss", "map_allocation", "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order",
+    "factory_display", "map_stale", "map_loss", "map_allocation", "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order", "map_color", "map_cadence",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clusterstaged", "clustermixed", "clusteruncached", "clusterquery", "clustershortmap", "clusterbadquery",
-    "cluster", "cluster8", "clusterrepair", "clusterheld",
+    "cluster", "cluster8", "clusterrepair", "factory_repair", "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_held", "clusterhandoff", "clusterheld",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
@@ -685,6 +685,7 @@ class Cluster:
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
     kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8", "diag_cluster8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
+    try_writes = surface_opens = 0
     opened_dtd = False
     dtd_opens, dtd_open_failures = 0, 0
     fail_second_pixmap = False
@@ -968,6 +969,8 @@ def on_call(_uc, at, _size, _):
         else:
             p = changes(name) if w else real(name)
             try:
+                if w and name.endswith("plane.try"):
+                    Cluster.try_writes += 1
                 if w and name.endswith("startup.txt") and startup_faults[:1] == ["create" if how == 2 else "append"]:
                     startup_faults.pop(0)
                     raise OSError()
@@ -1163,6 +1166,7 @@ def on_call(_uc, at, _size, _):
         if STORY == "diag_tick_fallback" and symbol in ("QueryPerformanceCounter", "QueryPerformanceFrequency"):
             r = 0
     elif n == "?Open@NPrimarySurface@@QAAHHH@Z":
+        Cluster.surface_opens += 1
         w32(arg(0) + 8, 2)
         w32(arg(0) + 32, Cluster.CARS[0], Cluster.CARS[1])
         r = 1
@@ -6296,6 +6300,34 @@ def map_invalid():
           not Cluster.opened_dtd and Feed.reads and drawn["n"] > 20)
 
 
+def map_color():
+    connected()
+    original = Feed.frames[0]
+    start_code = b"\0\0\0\1"
+    _, sps, rest = original.split(start_code, 2)
+    assert sps[0] & 31 == 7
+
+    def tagged(full_range, matrix):
+        signal = bytes((0xB7 if full_range else 0xB5, 2, 2, matrix))
+        header = bytes.fromhex("6764001eacb405018d80") + signal + bytes.fromhex("40000003004000000f03c58ba8")
+        return start_code + header + start_code + rest
+
+    Feed.frames = [tagged(True, 6)]
+    live()
+    advance(500)
+    check("full-range map video leaves Volvo in control", Feed.reads and not Cluster.dtd_opens and drawn["n"] > 20)
+    Feed.frames = [tagged(False, 6)]
+    check("limited BT.601 map video is accepted", until(Cluster.active, 500))
+    Feed.frames = [tagged(False, 1)]
+    check("a change to BT.709 restores the factory display", until(Cluster.restored, 500))
+    Feed.frames = [tagged(False, 5)]
+    check("a compatible keyframe resumes the map", until(Cluster.active, 500))
+    Feed.frames = [start_code + sps + tagged(True, 6)]
+    check("a second SPS cannot introduce full range", until(Cluster.restored, 500))
+    Feed.frames = [original]
+    check("unspecified video metadata uses limited BT.601", until(Cluster.active, 500))
+
+
 def map_call():
     connected()
     live()
@@ -6323,12 +6355,44 @@ def map_race():
     check("no further map flips under camera", len(Cluster.flips) == count)
 
 
+def map_cadence():
+    connected()
+    live()
+    check("map playback starts before timing", until(Cluster.active, 500))
+    Cluster.delays = [20] * 40
+    initial = len(Cluster.flips)
+    center = drawn["n"]
+    advance(2000)
+    count = len(Cluster.flips) - initial
+    check("20 ms of flip work fits within the 15 fps map period",
+          29 <= count <= 31 and drawn["n"] - center >= 119, (count, drawn["n"] - center))
+
+
 def map_order():
     Cluster.regs[0x27D] = 0
     connected()
     live()
     advance(800)
-    check("an inactive factory map layer is never forced on", not Cluster.writes and Cluster.restored())
+    check("a hidden factory map needs no surfaces or repeated markers",
+          Cluster.dtd_opens == 1 and not Cluster.writes and Cluster.restored() and
+          not Cluster.surface_opens and Cluster.try_writes <= 1 and not os.path.exists(real(HOME + "data\\plane.try")))
+    Feed.running = False
+    Cluster.regs[0x27D] = 0x20
+    check("the latest fresh map appears when the layer becomes visible", until(Cluster.active, 500))
+    Feed.running = True
+    Cluster.regs[0x27D] = 0
+    check("losing the layer restores factory surfaces", until(Cluster.restored, 500))
+    previous = Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)
+    advance(800)
+    check("hidden playback leaves the factory display alone",
+          previous == (Cluster.try_writes, Cluster.surface_opens, len(Cluster.writes)))
+    Cluster.regs[0x27D] = 0x20
+    check("the map resumes again in the same session", until(Cluster.active, 500))
+    if diag_enabled:
+        place(3)
+        advance(600)
+        _, runs = parse_diag_runs()
+        check("hidden layers are not open failures", runs[-1]["cluster_frames"]["open_failures"] == 0)
 
 
 def map_load():
@@ -6380,9 +6444,11 @@ def cluster():
 
 
 def cluster8():
+    leftover_plane()
     connected()
     live()
     advance(1000)
+    check_unrepaired()
     check("8-inch driver display is skipped automatically without touching DTD1: registers",
           not Cluster.writes and not Cluster.opened_dtd and not Cluster.reserved and props.get("live") == 2, props)
     reads = len(cluster_kind_reads)
@@ -6490,16 +6556,77 @@ def clusterdtdretry():
 clusterdtdlimit = clusterdtdretry
 
 
-def clusterrepair():
+def leftover_plane():
     stale = (0x82000000, 0x82200000)
     Cluster.regs[0x1B6], Cluster.regs[0x1B7] = stale[0], stale[0]
     put(HOME + "data\\plane.own", struct.pack("<2I", *stale))
+
+
+def check_unrepaired():
+    check("unverified or unsupported targets retain the marker without driver access",
+          not Cluster.dtd_opens and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")) and
+          not os.path.exists(real(HOME + "data\\plane.fix")))
+
+
+def clusterrepair():
+    leftover_plane()
+    if STORY == "factory_repair":
+        Cluster.kind = 0
     start(initial_state=2)
+    if STORY == "factory_repair":
+        check("startup waits for cluster identification without a provider", cluster_kind_reads and not Feed.opens)
+        check_unrepaired()
+        Cluster.kind = 2
+        advance(200)
     check("startup repair restores Sensus addresses from leftover plane.own",
           (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
           not os.path.exists(real(HOME + "data\\plane.own")) and
           not os.path.exists(real(HOME + "data\\plane.fix")),
           (hex(Cluster.regs[0x1B6]), hex(Cluster.regs[0x1B7])))
+
+
+factory_repair = clusterrepair
+
+
+def clusterhandoff():
+    connected()
+    live()
+    check("map takes the display before handoff", until(Cluster.active, 500))
+    other = 0x81400000
+    Cluster.regs[0x1B6] = other
+    place(3)
+    check("active release restores only the register still owned by the map",
+          until(lambda: not Cluster.reserved, 1000) and Cluster.writes[-1] == (other, Cluster.CARS[1]) and
+          not os.path.exists(real(HOME + "data\\plane.own")))
+
+
+def clusterrepair_mixed():
+    leftover_plane()
+    other = 0x81400000
+    Cluster.regs[0x1B7] = other
+    start(initial_state=2)
+    check("repair replaces only the stale address and preserves a handed-off slot",
+          Cluster.writes == [(Cluster.CARS[0], other)] and not os.path.exists(real(HOME + "data\\plane.own")))
+
+
+def clusterrepair_failed():
+    leftover_plane()
+    Cluster.regs[0x1B6] = Cluster.CARS[0]
+    Cluster.restore_failures = 1
+    start(initial_state=2)
+    check("a failed partial repair retains the recovery marker",
+          not Cluster.restore_failures and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")))
+
+
+def clusterrepair_held():
+    leftover_plane()
+    put(HOME + "data\\plane.fix", b"\x02")
+    connected()
+    live()
+    advance(500)
+    check("interrupted repairs stop without losing ownership records or starting map playback",
+          not Feed.opens and not Cluster.dtd_opens and not Cluster.writes and
+          os.path.exists(real(HOME + "data\\plane.own")) and os.path.exists(real(HOME + "data\\plane.fix")))
 
 
 def clusterheld():
@@ -8996,9 +9123,11 @@ def direct_small():
 
 
 def build_0f5d5c05():
+    leftover_plane()
     connected()
     live()
     advance(1500)
+    check_unrepaired()
     check("unsupported build cannot request or draw a map", not Feed.opens and not Cluster.opened_dtd)
     check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
           now_is("car", "size", "live") == (2, 2, 2) and drawn["n"] > 60 and tap(),
@@ -9016,9 +9145,11 @@ def build_0f5d5c05():
 
 
 def wrongplaces():
+    leftover_plane()
     start()
     place(4)
     advance(600)
+    check_unrepaired()
     check("build missing a referenced global address is rejected without writes",
           now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and
           owned_mutexes.get("CarPlayCoreOwner", 0) == 0,

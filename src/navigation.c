@@ -44,7 +44,8 @@ int map_next(map_picture *frame)
   if (!info.valid || !info.has_vcl) return MAP_LOST;
   if (info.sps) {
     h264_sps s;
-    if (!h264_parse_sps(&s, info.sps, info.sps_len) || s.width != MAP_W || s.height != MAP_H)
+    if (info.multiple_sps || !h264_parse_limited_bt601_sps(&s, info.sps, info.sps_len) ||
+        s.width != MAP_W || s.height != MAP_H)
       return MAP_LOST;
   }
   if (!decoding) {

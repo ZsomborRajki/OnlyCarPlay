@@ -10,11 +10,14 @@ With a provider, the app requests a 640 × 384 map at 15 fps automatically while
 
 The app waits for an independently decodable frame and a visible factory map layer before taking the display. Home, camera, calls, a discontinuity, disconnect or a 1.5 second stall return the layer to Volvo. After a stall the decoder needs a fresh keyframe with parameter sets. If more than ten center pictures queue for 100 ms, drawing stops. Another 300 ms of sustained pressure stops decoding. A new phone connection clears the suspension.
 
+If a previous run left a display ownership record, recovery waits for the supported firmware and cluster size even without a video provider. It restores only addresses that still match the app's saved buffers and checks both after the write. A pending recovery blocks map playback. The driver accepts both addresses in a single write, so concurrent changes by another display owner still need hardware testing.
+
 ## Input contract
 
 A trusted provider must supply all three callbacks in `map_source` before cluster initialization. The normal executable leaves them unset. The test harness supplies a recorded stream from the pinned [CarPlay Core revision](https://github.com/nis057489/Sensus-CarPlay-Core/tree/3af7ee71da7107512d27d4cacdf362418efec1b7/tests/data) and checks the rendered pixels against its luminance reference. The package excludes the recording.
 
 - `open` returns success when ready and receives the requested dimensions, rate and an event to signal when data arrives.
+- Supply 8-bit 4:2:0 video with limited range and a BT.601 matrix. The player assumes these values when metadata is missing or unspecified. Full range, a different matrix, or multiple SPS units in one access unit return the display to Volvo until a compatible keyframe arrives.
 - `read` must return immediately. Return zero for no data or a negative value on route end, lost data or discontinuity. Otherwise return the size in bytes of one complete Annex B access unit, up to 256 KiB. Supply its local capture timestamp in milliseconds on the same clock as `GetTickCount`. Start and restart with SPS, PPS and IDR together. Drop obsolete data at its source.
 - `close` stops notifications and discards queued video. Callbacks run on the map worker and must allow prompt shutdown.
 

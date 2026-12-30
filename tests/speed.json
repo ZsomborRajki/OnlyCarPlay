@@ -1,6 +1,6 @@
 {
   "waiting": {
-    "code": 339392,
+    "code": 339680,
     "copied": 0,
     "uploaded": 0,
     "gl": 0,
@@ -11,7 +11,7 @@
     "cluster_writes": 0
   },
   "full view": {
-    "code": 338788186,
+    "code": 338780142,
     "copied": 2030100,
     "uploaded": 0,
     "gl": 2760,
@@ -22,7 +22,7 @@
     "cluster_writes": 30
   },
   "hidden": {
-    "code": 96012,
+    "code": 96060,
     "copied": 0,
     "uploaded": 0,
     "gl": 0,
@@ -33,7 +33,7 @@
     "cluster_writes": 0
   },
   "full view (8-inch cluster)": {
-    "code": 2464092,
+    "code": 2463608,
     "copied": 2030100,
     "uploaded": 0,
     "gl": 2760,
