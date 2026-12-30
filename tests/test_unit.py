@@ -28,7 +28,7 @@ STORIES = [
     "usb_black", "usb_black_tile", "usb_black_cancel", "usb_black_stale", "usb_black_stopped",
     "usb_black_silent_stale", "usb_black_partial_stale",
     "usb7_wired", "usb7_wired_shutdown", "usb7_black", "usb7_stale", "usb7_dongle", "usb7_dongle_shutdown",
-    "usb7_native_will", "usb7_native_resume",
+    "usb7_native_will", "usb7_native_resume", "usb7_prepare_will", "usb7_prepare_resume",
     "usb7_grant_home", "usb7_grant_hidden", "usb7_grant_cancel", "usb7_split_grant",
     "usb7_drain_unplug", "usb7_drain_stop", "usb7_drain_repeat", "usb7_drain_owner", "usb7_split_owner",
     "usb7_dongle_late", "usb7_dongle_expired", "usb7_dongle_cancel", "usb7_dongle_established",
@@ -879,6 +879,9 @@ def on_call(_uc, at, _size, _):
         last_error = 183 if files[r] in Car.shared else 0
     elif n == "MapViewOfFile":
         r = Car.shared[files[arg(0)]]
+        if STORY.startswith("usb7_prepare_") and files[arg(0)] == "DIPOQUEUEMEM":
+            Car.opening_ring = True
+            return pause("ring preparation", now + 100, then=lambda: r)
     elif n == "UnmapViewOfFile":
         assert arg(0) in Car.shared.values()
         r = 1
@@ -2913,11 +2916,14 @@ def usb7_depart():
 def usb7_native_will():
     global layout
     connected()
+    if STORY.startswith("usb7_prepare_"):
+        Car.opening_ring = False
+        check("the worker is opening the USB ring", until(lambda: Car.opening_ring, 1500))
     emit("notifyWillSetWidgetState()")
     advance(500)
     check("a pending USB layout transition defers the first display claim",
           not Car.says and not Car.get(Car.SCREEN + 0x1C) and not requests, (Car.says, requests))
-    if STORY == "usb7_native_resume":
+    if STORY.endswith("_resume"):
         emit("notifyDidSetWidgetState()")
         check("a confirmed unchanged fullscreen layout permits playback",
               until(lambda: props["pictureHeight"] == 856, 4000) and not requests, props)
@@ -2932,7 +2938,7 @@ def usb7_native_will():
           Car.stream and picture_size() == Car.UNIT, (props, requests, Car.says))
 
 
-usb7_native_resume = usb7_native_will
+usb7_prepare_will = usb7_prepare_resume = usb7_native_resume = usb7_native_will
 
 
 def usb7_return(departed, dongle=False):

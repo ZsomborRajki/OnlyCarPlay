@@ -33,6 +33,13 @@ static u32 drain_started, cam_cleared_at, try_started_at;
 static wchar_t try_marker_path[300];
 
 static int is_requested(void) { return wanted && in_full && !ending; }
+static int defer_usb_claim(void)
+{
+  return layout_pending && usb_watch == USB_WATCH_PHONE && !dipo_taken && !dipo_release_pending;
+}
+
+static int allow_display_claim(void) { return is_requested() && !defer_usb_claim(); }
+
 int carplay_is_connecting(void)
 {
   return is_requested() && !layout_pending && !draining && !carplay_busy && carplay_link > 0 &&
@@ -619,7 +626,7 @@ observed:
       wait_for_poll = carplay_link == CARPLAY_LINK_READY;
       continue;
     }
-    if (layout_pending && usb_watch == USB_WATCH_PHONE && !dipo_taken && !dipo_release_pending) {
+    if (defer_usb_claim()) {
       wait_for_poll = 1;
       continue;
     }
@@ -673,11 +680,15 @@ observed:
       resuming = resume_after_pause(&lent, changed, &since, &decoded, &decoded_at, &given);
     }
     if (!dipo_taken && due) {
+      if (!allow_display_claim()) continue;
       if (dipo_st.status == SAID_CARPLAY && dipo_st.stream) {
         lent = 0;
         changed = now;
-        if (tries++ < 3 && dipo_notify_screen(SAID_OTHER, SAID_CARPLAY, is_requested) && dipo_wait_status(SAID_OTHER)) continue;
-        if (!is_requested()) continue;
+        if (tries++ < 3 && dipo_notify_screen(SAID_OTHER, SAID_CARPLAY, allow_display_claim) && dipo_wait_status(SAID_OTHER)) continue;
+        if (!allow_display_claim()) {
+          --tries;
+          continue;
+        }
         u32 cur_st = 0;
         if (dipo_read(DIPO_STATUS, &cur_st, 4) && !dipo_status_available(cur_st)) {
           lent = 1;
@@ -688,7 +699,8 @@ observed:
         }
       }
       if (tries < 3) diag_handoff(DIAG_DISPLAY_CLAIM, dipo_st.owner, dipo_st.status, dipo_st.stream);
-      int claim = tries++ >= 3 ? 0 : dipo_claim_display(is_requested);
+      if (!allow_display_claim()) continue;
+      int claim = tries++ >= 3 ? 0 : dipo_claim_display(allow_display_claim);
       if (claim == DIPO_UNAVAILABLE) {
         recheck = 1;
         goto unavailable;
@@ -704,7 +716,10 @@ observed:
         continue;
       }
       if (!claim) {
-        if (!is_requested()) continue;
+        if (!allow_display_claim()) {
+          --tries;
+          continue;
+        }
         u32 cur_st = 0;
         if (carplay_busy || (dipo_read(DIPO_STATUS, &cur_st, 4) && !dipo_status_available(cur_st))) {
           dipo_taken = dipo_own_status = 0;
