@@ -128,7 +128,7 @@ STORIES = [
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
     "slowrelease", "restart_tile",
-    "lateuiimport", "fastersteady", "es2",
+    "lateuiimport", "fastersteady", "es2", "renderloop", "renderloop_absent",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
     "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
@@ -405,6 +405,7 @@ camera_on_read = [False]
 exiting, exit_state = 0, {}
 activations = []
 shows = []
+qt_env, render_loops = {}, []
 did_reports = []
 layout_events = []
 touch_import_available = STORY != "missingtouch"
@@ -922,7 +923,7 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
-        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll")
+        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll", "qt5core.dll")
         assert dll.lower() in allowed_dlls, dll
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"
                 or STORY == "direct_no_egl" and dll.lower() == "libegl.dll"):
@@ -931,7 +932,7 @@ def on_call(_uc, at, _size, _):
         symbol = wstr(arg(1))
         if symbol == "glBindSampler":
             r = 0
-        elif symbol == MISSING_RENDERER.get(STORY):
+        elif symbol == MISSING_RENDERER.get(STORY) or STORY == "renderloop_absent" and symbol.startswith("?qputenv@"):
             r = 0
         elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
@@ -1330,7 +1331,13 @@ def on_call(_uc, at, _size, _):
         tiles.append(wstr(u32(arg(1))))
     elif n.startswith("??0QGuiApplication@") and Car.delay_qt:
         return pause("qt", NEVER)
+    elif n == "?qputenv@@YA_NPBDABVQByteArray@@@Z":
+        value = u32(arg(1))
+        qt_env[cstr(arg(0))] = bytes(uc.mem_read(value + i32(value + 12), u32(value + 4) + 1))
+        r = 1
     elif n.startswith("??0"):
+        if n.startswith("??0QQuickView@"):
+            render_loops.append(qt_env.get("QSG_RENDER_LOOP"))
         r = arg(0)
     elif n == "eglGetCurrentContext":
         assert Direct.in_render
@@ -9383,6 +9390,16 @@ def lateuiimport():
           now_is("car", "size", "requested") == (1, 2, 1) and
           picture_size() == Car.OURS and told() == Car.OURS[:4],
           (props, picture_size(), told()))
+
+
+def renderloop():
+    start(before=Car.connect, initial_state=4)
+    check("Qt gets its render loop before the view is made",
+          render_loops == [None if STORY == "renderloop_absent" else b"basic\0"], render_loops)
+    check("CarPlay starts either way", until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+
+
+renderloop_absent = renderloop
 
 
 def guardaud():
