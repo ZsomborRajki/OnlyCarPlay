@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,8 @@ APP = HERE / "app"
 ICON_SRC = HERE / "assets" / "icon.png"
 OUT = HERE / "build" / "iplayview"
 PKG = OUT / "pkg"
+METER = OUT / "meter"
+METER_EXE = "Meter.exe"
 CONF = manifest.read_conf(APP / "app.conf")
 
 SOURCES = (
@@ -133,11 +136,104 @@ def package():
     print(f"{CONF['ApplicationName']} package: {PKG} ({size:,} bytes)")
 
 
-def build_usb(letters):
-    out = OUT / "usb"
+def read_map(exe):
+    found = re.findall(r"^ 000(\d):[0-9a-f]{8} {7}(\S+) +([0-9a-f]{16}) +(\S+)$", Path(exe + ".map").read_text(), re.M)
+    return [(int(at, 16), name, section) for section, name, at, _ in found]
+
+
+def read_image(exe, at, size):
+    data = Path(exe).read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    base = struct.unpack_from("<I", data, pe + 24 + 28)[0]
+    table = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0]
+    for i in range(struct.unpack_from("<H", data, pe + 6)[0]):
+        name, bytes_, start, stored, offset = struct.unpack_from("<8s4I", data, table + 40 * i)
+        if base + start <= at < base + start + bytes_:
+            return data[offset + at - base - start:][:size or min(bytes_, stored) & ~3]
+    raise ValueError(hex(at))
+
+
+def shell_offsets(tc, flags):
+    source, listing = METER / "offsets.cpp", METER / "offsets.s"
+    names = {"FRAMES": "frames", "CHANGING": "changing", "VISIBLE": "window_visible"}
+    source.write_text('#include "shell.cpp"\n' + "".join(
+        f'extern "C" const unsigned {k} = __builtin_offsetof(Shell, {v});\n' for k, v in names.items()))
+    subprocess.run(tc.cxx + ["-nostdinc++", "-w", "-fno-access-control", "-I", SRC] + tc.cxxflags + flags
+                   + ["-S", "-o", listing, source], check=True)
+    return [f"#define SHELL_{k} " + re.search(rf"^{k}:\n\s+\.long\s+(\d+)", listing.read_text(), re.M)[1] + "u" for k in names]
+
+
+def meter_header(tc, flags, exe, letters):
+    symbols = read_map(exe)
+    places = {}
+    for at, name, _ in symbols:
+        places.setdefault(name, []).append(at)
+    source = (SRC / "meter.c").read_text()
+    lines = []
+    words = re.findall(r"\bX\((\w+), (?:1|SLOTS)\)", source) + re.findall(r"\bAT_(\w+)\b(?!#)", source)
+    for name in sorted(set(words) - {""}):
+        if len(places.get(name, ())) != 1:
+            sys.exit(f"The meter needs {name}, which {exe} has {len(places.get(name, ()))} times")
+        lines.append(f"#define AT_{name} {places[name][0]:#x}u")
+    text = read_image(exe, 0x11000, 0)
+    total = 0x811C9DC5
+    for word, in struct.iter_unpack("<I", text):
+        total = (total ^ word) * 0x01000193 & 0xFFFFFFFF
+    threads = {}
+    for path in sorted(SRC.glob("*.c*")):
+        for name, priority in re.findall(r"sys_spawn_thread\((\w+),[^;]*?, (\d+)\)", path.read_text()):
+            threads.setdefault(int(priority), []).append(name)
+    functions = {}
+    for at, name, section in symbols:
+        if section == "1" and not name.startswith((".L", "$")):
+            member = re.match(r"\?(\w+)@(\w+)@@", name)
+            functions.setdefault(at & ~1, f"{member[2]}::{member[1]}" if member else name)
+    joined = "\n".join(f'  "{functions[at]}\\0"' for at in sorted(functions))
+    lines += [
+        f'#define METER_LETTERS "{letters}"',
+        f"#define METER_ID {int.from_bytes(letters.encode(), 'little')}u",
+        f'#define METER_VERSION "{CONF["VersionName"]}"',
+        f'#define METER_EXE L"{METER_EXE}"',
+        f'#define APP_EXE L"{CONF["ViewProcess"]}"',
+        "#define APP_TEXT 0x11000u",
+        f"#define APP_TEXT_BYTES {len(text):#x}u",
+        f"#define APP_SUM {total:#x}u",
+        *shell_offsets(tc, flags),
+        "static const struct { int priority; const char *name; } THREAD_NAMES[] = { %s };"
+        % ", ".join('{ %d, "%s" }' % (k, "/".join(v)) for k, v in sorted(threads.items())),
+        "static const u32 FUNCTION_AT[] = { %s };" % ", ".join(map("{:#x}u".format, sorted(functions))),
+        "static const char FUNCTION_NAMES[] =",
+        joined + ";",
+    ]
+    (Path(tc.inc) / "meter_build.h").write_text("\n".join(lines) + "\n")
+
+
+def build_meter(letters):
+    shutil.rmtree(METER, ignore_errors=True)
+    tc = toolchain.Ihu(str(SDK), str(METER))
+    tc.cflags += ["-ffunction-sections", "-fdata-sections"]
+    tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
+    flags = tc.cflags + ["-I", CORE / "h264", "-I", CORE / "core", "-Wall", "-Wextra", "-Wframe-larger-than=3900",
+                         "-ffile-prefix-map=%s=." % HERE, '-DAPP_NAME=""', '-DAPP_VERSION=""']
+    meter_header(tc, flags, str(OUT / CONF["ViewProcess"]), letters)
+    subprocess.run(tc.cc + flags + ["-c", "-o", METER / "meter.o", SRC / "meter.c"], check=True)
+    exe = tc.link(METER_EXE, [str(METER / "meter.o")], ["coredll"])
+    pkg = METER / "pkg"
+    shutil.copytree(PKG, pkg)
+    shutil.copy(exe, pkg)
+    ini = pkg / "ManifestFile.ini"
+    text = ini.read_text("utf-16")
+    service = f'ServiceProcessName{text.count("ServiceProcessName") + 1}     = "{METER_EXE}"\n'
+    ini.write_text(text.replace("QtVersionRequirement", service + "QtVersionRequirement", 1), "utf-16", newline="\n")
+    build_usb(letters, pkg, METER / "usb")
+    vbf, = (METER / "usb").glob("*.vbf")
+    vbf.rename(vbf.with_stem(vbf.stem + "_meter"))
+
+
+def build_usb(letters, pkg=PKG, out=OUT / "usb"):
     shutil.rmtree(out, ignore_errors=True)
     subprocess.check_call([
-        sys.executable, HERE / "ihu" / "vbf.py", "pack", PKG, out,
+        sys.executable, HERE / "ihu" / "vbf.py", "pack", pkg, out,
         "--sw-version", letters, "--app-version", CONF["VersionName"],
     ])
 
@@ -146,8 +242,8 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if not args:
         package()
-    elif len(args) == 2 and args[0] == "usb" and re.fullmatch("[A-Z]{2}", args[1]):
+    elif len(args) == 2 and args[0] in ("usb", "meter") and re.fullmatch("[A-Z]{2}", args[1]):
         package()
-        build_usb(args[1])
+        (build_usb if args[0] == "usb" else build_meter)(args[1])
     else:
-        sys.exit("Usage: python build.py [usb <AA-ZZ>]")
+        sys.exit("Usage: python build.py [usb|meter <AA-ZZ>]")
