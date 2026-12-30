@@ -1,5 +1,6 @@
 #include "dipo.h"
 #include "pinch.h"
+#include "pinch_live.h"
 
 enum { PRESS_LEAD_MS = 32, PRESS_WAIT_MS = 400, PRESS_RETRY_MS = 4, PRESS_GRACE_MS = 12,
        PRESS_JITTER = 2, PRESS_RADIUS = 24 };
@@ -291,7 +292,7 @@ static DWORD touch_worker(void *unused)
     }
     u32 start = hdr[2], end = hdr[3], limit = hdr[4];
     int n = 0;
-    if (have_hdr && !hdr[0] && start && !(start & 3) && start < end && end <= limit &&
+    if (have_hdr && (token || !hdr[0]) && start && !(start & 3) && start < end && end <= limit &&
         (end - start) % sizeof(touch_sample) == 0 && (limit - start) % sizeof(touch_sample) == 0) {
       u32 bytes = end - start;
       if (bytes > sizeof hist) bytes = sizeof hist;
@@ -361,14 +362,17 @@ static DWORD touch_worker(void *unused)
     }
     if (n) before = hist[n - 1].time;
     last_sent = now;
-    if (dispatch != DISPATCH_READY || (token && hdr[0])) {
+    if (dispatch != DISPATCH_READY) {
       handled = seq;
       if (tracking) tracking = pinch_cancel();
       continue;
     }
+    if (token && hdr[0] && !tracking && !pressed) continue;
     if (start_at >= 0) handled = seq;
     if (token) {
       if (n) tail = hist[n - 1];
+      if (from >= 0 && from < n) pinch_live_sample(hist[from].finger, (u16)hist[from].time);
+      else if (n) pinch_live_sample(hist[n - 1].finger, (u16)hist[n - 1].time);
       tracking = pinch_update(token, hist, from, n, start_at, now);
       continue;
     }
@@ -387,6 +391,14 @@ int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_
   pinch_init();
   if (!ev_touch) ev_touch = CreateEventW(0, 0, 0, 0);
   return sys_spawn_thread(touch_worker, 0, 0, 249);
+}
+
+int touch_name_finger(u32 finger, u32 time)
+{
+  int (*notify)(BYTE, const u32 *, u32) = __atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE);
+  if (!notify || !finger) return 0;
+  notify(1, &finger, time);
+  return 1;
 }
 
 void touch_on_press(u32 point)

@@ -22,7 +22,8 @@ third_party/carplay-core submodule.
 
 The two-contact HID descriptor and report layout in src/pinch.c are adapted from
 CarPlay Core by nis057489 (GPL-2.0), including the removal of the two-finger Home
-gesture in a62ac742bca98ed83584305b17cd41362e021b88. The second-contact research
+gesture in a62ac742bca98ed83584305b17cd41362e021b88. The live provider uses that
+project's injection helper and library report hook. The second-contact research
 is credited to mazzarin's Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps,
 GPL-2.0). See CarPlay-Core.txt for the full upstream notices.
 

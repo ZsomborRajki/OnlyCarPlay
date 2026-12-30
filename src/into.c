@@ -124,7 +124,7 @@ static int install(void)
   HANDLE core = sys_load_dll("coredll.dll"), ws = sys_load_dll("ws2.dll");
   BOOL (*flush)(HANDLE, const void *, DWORD) = sys_sym(core, "FlushInstructionCache");
   static const struct { int net; const char *name; } DOES_NAME[DOES] = { { 0, "CreateThread" }, { 0, "WaitForSingleObject" }, { 0, "CloseHandle" }, { 1, "accept" }, { 1, "recv" }, { 1, "closesocket" }, { 1, "ioctlsocket" }, { 1, "select" }, { 0, "GetTickCount" }, { 0, "Sleep" }, { 0, "ReadProcessMemory" } };
-  void (*const HOOK[HOOKS])(void) = { inside_info, pinch_session_hook, inside_setup, inside_report, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
+  void (*const HOOK[HOOKS])(void) = { inside_info, inside_session, inside_setup, pinch_report_hook, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
   u32 from = (u32)inside_begin & ~1u;
   u32 code = ((u32)inside_end & ~1u) - from, data = (sizeof(inside) + 15) & ~15u, front = (data + code + 4095) & ~4095u;
   u32 total = front + PINCH_MAIL_BYTES;
@@ -147,13 +147,6 @@ static int install(void)
   memcpy(p->screen, SCREEN, sizeof SCREEN);
   memcpy(mine + data, (const void *)from, code);
   mail->magic = PINCH_MAIL_MAGIC;
-  mail->inside = at;
-  mail->session_next = at + data + ((u32)inside_session - from);
-  mail->sender = (at + data + ((u32)pinch_sender - from)) | 1u;
-  mail->thread_thunk[0] = 0xE59FC000;
-  mail->thread_thunk[1] = 0xE59FF000;
-  mail->thread_thunk[2] = at + front;
-  mail->thread_thunk[3] = mail->sender;
   if (!dipo_write(at, mine, total) || !dipo_read(at, back, total) || memcmp(mine, back, total)) goto end;
   flush(dipo_process(), (void *)at, total);
   into_at = at;

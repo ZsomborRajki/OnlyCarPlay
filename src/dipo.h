@@ -133,3 +133,4 @@ u32 ring_frames_in(void);
 int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr);
 int touch_prepare(void);
 void touch_on_press(u32 point);
+int touch_name_finger(u32 finger, u32 time);

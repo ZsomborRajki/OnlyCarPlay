@@ -20,7 +20,7 @@ This branch leaves the driver display under Volvo control when no separate map i
 
 ## Pinch-to-zoom development
 
-The ARM emulator exercises native two-contact reports for [#96](https://github.com/ZsomborRajki/iPlayView/issues/96). The packaged app offers two contacts through the injected CarPlay library code when the phone connects at the USB prompt. This happens automatically, with no switch or two-finger Home gesture. Parked IHU verification is still required. See [touch support and parked verification](docs/pinch.md).
+The ARM emulator exercises native two-contact reports for [#96](https://github.com/ZsomborRajki/iPlayView/issues/96). The packaged app offers two contacts through the injected CarPlay library code when the phone connects at the USB prompt, and the library's report hook delivers them on its own thread. This happens automatically, with no switch or two-finger Home gesture. Parked IHU verification is still required. See [touch support and parked verification](docs/pinch.md).
 
 ## Features
 
