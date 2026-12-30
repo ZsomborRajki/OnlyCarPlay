@@ -4,24 +4,24 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 
 > **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay and OpenGL ES 3.0. Not affiliated with Volvo Cars or Apple.
 
-## v1.2.6-beta.6 for IHU 3.2
+## v1.2.6-beta.7 for IHU 3.2
 
-Start with [the performance package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6-beta.6/iPlayView_v1.2.6-beta.6-perf.vbf) to test the transition from a wireless adapter’s loading screen to CarPlay. Keep the adapter powered. Watch whether fullscreen video appears without reopening the app. A newly connected phone may take an extra second to start. Test direct USB separately. The [collection guide](docs/graphics-diagnostic.md) explains how to export the handoff history and compare driver display buffer writes.
+Start with [the performance package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6-beta.7/iPlayView_v1.2.6-beta.7-perf.vbf) to test a shorter pause between the adapter’s loading screen and CarPlay. Open iPlayView first and wait for the full-screen USB prompt. Connect the adapter, keep it powered and give video up to 10 seconds to return on its own. Test direct USB separately. The [collection guide](docs/graphics-diagnostic.md) explains how to export the report and check whether iPlayView retried.
 
-| [USB package](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.6) | Driver display | Manual report |
+| [USB package](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.7) | Driver display | Manual report |
 | --- | --- | --- |
-| `iPlayView_v1.2.6-beta.6.vbf` | Standard converter | No |
-| `iPlayView_v1.2.6-beta.6-perf.vbf` | Standard converter | Yes |
-| `iPlayView_v1.2.6-beta.6-perf-uncached.vbf` | Experimental direct writes to uncached buffers | Yes |
+| `iPlayView_v1.2.6-beta.7.vbf` | Standard converter | No |
+| `iPlayView_v1.2.6-beta.7-perf.vbf` | Standard converter | Yes |
+| `iPlayView_v1.2.6-beta.7-perf-uncached.vbf` | Experimental direct writes to uncached buffers | Yes |
 
 While parked, install one file using the USB steps below. Choose **Reinstall** if prompted. Each package replaces the current copy and uses version code 13. The Homebrew catalog stays on [v1.2.5](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.5), which you can reinstall for rollback.
 
 Only the uncached experiment also accepts protection 0x204 for direct BGRA writes. All builds check alignment, writability and mapping bounds. Other buffers use the staged row copy. To reproduce a package, run the matching command after setting up the local build environment. Save the VBF before building another variant.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BQ
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BR
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 IPLAYVIEW_UNCACHED_BGRA=1 build/tools/bin/python build.py usb BS
+IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BT
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BU
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 IPLAYVIEW_UNCACHED_BGRA=1 build/tools/bin/python build.py usb BV
 ```
 
 ## Features
@@ -56,9 +56,9 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 
 1. Download `iPlayView_v1.2.5.vbf` from [stable releases](https://github.com/ZsomborRajki/iPlayView/releases/latest) or choose one of the beta files above. To build the regular beta locally:
    ```sh
-   IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BQ
+   IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BT
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.6-beta.6.vbf`.
+   This creates `build/iplayview/usb/iPlayView_v1.2.6-beta.7.vbf`.
 2. Copy the selected VBF to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
 4. Select the same file to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
@@ -165,7 +165,7 @@ The Unicorn speed test reports work per second while idle and per frame during p
 
 See [frame scheduling measurements](docs/frame-delay.md) for ring-to-draw latency, skipped pictures and draw cadence under bursts, delayed fences and decoder backlog.
 
-The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BR`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
+The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BU`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
 
 Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Center playback stages (frame arrival, decoder feed/output, draw submission), superseded frames, failures, and cluster mirror conversion/flips are reported separately with median (`p50`) and `p95` timings in microseconds. For matched runs with cluster mirroring disabled on a 12.3-inch unit, either create `\HDD3\Qt\0x000000E5\data\diag.nomirror` between runs or build with `IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1`. Disabled builds compile out all diagnostic code and retain the default speed baseline; run `build/tools/bin/python tests/test_diag.py` to verify both modes and restore the default build.
 

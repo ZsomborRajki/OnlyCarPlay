@@ -51,6 +51,7 @@ STORIES = [
     "usb_settle", "usb_settle_stage", "usb_settle_input", "usb_settle_preconnected",
     "usb_settle_home", "usb_settle_cancel", "usb_settle_camera", "usb_settle_call", "usb_settle_unplug", "usb_settle_lent",
     "usb_retry", "usb_retry_lag", "usb_retry_repeat", "usb_retry_native", "usb_retry_silent", "usb_retry_released",
+    "usb_retry_delayed", "usb_retry_early", "usb_retry_recent", "usb_retry_extra",
     "usb_retry_home", "usb_retry_cancel", "usb_retry_camera", "usb_retry_call", "usb_retry_unplug",
     "usb_retry_will", "usb_retry_hidden", "usb_retry_partial", "usb_retry_owner", "usb_retry_rival",
     "usb_retry_identity", "usb_retry_pending", "usb_retry_menu", "usb_retry_stock", "usb_retry_long",
@@ -3599,15 +3600,28 @@ def usb_retry():
     global layout
     kind = STORY.removeprefix("usb_retry_")
     start(initial_state=4, wait_ms=19213)
-    Car.first_burst = 12 if kind == "long" else 4
+    burst, claim_ms, quiet_ms = {
+        "delayed": (4, 3400, 1898),
+        "early": (4, 2700, 1898),
+        "recent": (4, 3400, 1400),
+        "extra": (5, 3400, 1898),
+    }.get(kind, (12 if kind == "long" else 4, 5237, None))
+    Car.first_burst = burst
+    picture_delay = Car.picture_delay
+    if quiet_ms:
+        Car.picture_delay = claim_ms - quiet_ms - Car.grant_delay - (burst - 1) * 61
     Car.connect()
     Car.put(Car.SESSION, 4)
     if kind == "stock":
         Car.size = (748, 480)
     live((10, 244, 748, 480) if kind == "stock" else (10, 56, 748, 856))
-    advance(Car.asked_phone[0] + 5237 - now)
+    advance(Car.asked_phone[0] + claim_ms - now)
+    quiet = now - Car.sent_at[-1]
     check("the initial adapter video has stalled before the car takes ownership",
-          len(Car.sent) == Decoder.made == (12 if kind == "long" else 4) and now - Car.sent_at[-1] > 3000)
+          len(Car.sent) == Decoder.made == burst and
+          (abs(quiet - quiet_ms) < 20 if quiet_ms else quiet > 3000),
+          (Car.sent_at, quiet))
+    Car.picture_delay = picture_delay
     loss = now
     owner = Car.SCREEN + 0x1C
     Car.put(owner, 0)
@@ -3664,6 +3678,11 @@ def usb_retry():
               (not kind.endswith("_owner") or Car.get(owner) == 2) and
               (ipc or not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:])),
               (checks, Car.says, Car.written[writes:]))
+        if diag_enabled:
+            log = Path(real(HOME + r"data\handoff.txt")).read_text()
+            check("the trace distinguishes a refused retry from a new claim",
+                  re.findall(r"event=(55|58|44) ", log) == ["55", "58"] and
+                  re.search(r"event=58 from=\d+ to=0 reason=1\n", log), log)
         return
     if kind in ("home", "cancel", "camera", "call", "unplug"):
         usb_interruption(kind)
@@ -3692,7 +3711,7 @@ def usb_retry():
                 Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
         Car.on_read = changed_before_resize
     grant = kind in ("replay", "silent_grant", "current", "wrapped", "loading", "no_key")
-    if not grant and kind not in ("usb_retry", "lag", "repeat", "silent", "native", "released", "empty"):
+    if not grant and kind not in ("usb_retry", "delayed", "lag", "repeat", "silent", "native", "released", "empty"):
         advance(1300)
         if kind == "will":
             emit("notifyDidSetWidgetState()")
@@ -3790,14 +3809,16 @@ def usb_retry():
           picture_size() == Car.UNIT and told() == Car.UNIT[:4], (Car.says, props))
     if diag_enabled:
         log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        check("the trace shows one stabilization interval, a confirmed release and a single retry",
-              re.findall(r"event=(53|54|55|56) ", log) == ["53", "54", "55"] and
-              "event=54 from=4 " in log and log.index("event=12 ") < log.index("event=55 ") and
+        check("the trace shows a confirmed release and a single accepted retry before fresh video",
+              re.findall(r"event=(53|54|55|56|58|44) ", log) == ["53", "54", "55", "58", "44"] and
+              re.search(r"event=54 from=4 to=\d+ reason=1\n", log) and
+              re.search(r"event=58 from=\d+ to=1 reason=0\n", log) and log.index("event=12 ") < log.index("event=55 ") and
               ("event=11 " in log) == (kind == "lag"), log)
 
 
 usb_retry_replay = usb_retry_silent_grant = usb_retry_current = usb_retry_wrapped = usb_retry_loading = usb_retry_no_key = usb_retry
 usb_retry_lag = usb_retry_repeat = usb_retry_native = usb_retry_silent = usb_retry_released = usb_retry
+usb_retry_delayed = usb_retry_early = usb_retry_recent = usb_retry_extra = usb_retry
 usb_retry_home = usb_retry_cancel = usb_retry_camera = usb_retry_call = usb_retry_unplug = usb_retry
 usb_retry_will = usb_retry_hidden = usb_retry_partial = usb_retry_owner = usb_retry_rival = usb_retry
 usb_retry_identity = usb_retry_pending = usb_retry_menu = usb_retry_stock = usb_retry_long = usb_retry
