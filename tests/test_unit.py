@@ -47,6 +47,7 @@ STORIES = [
     "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
     "touchhistory",
+    "library",
     "pinch", "pinch_history", "pinch_cancel", "pinch_fallback", "pinch_failure", "pinch_incomplete", "pinch_stock",
     "pinch_reconnect", "pinch_handoff", "pinch_press",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
@@ -225,7 +226,7 @@ if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTER
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB, UC_PROT_ALL, UC_PROT_NONE
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
@@ -336,7 +337,7 @@ threads, current, stacks, born, pending = [], None, list(range(32)), [], []
 class Thread:
     def __init__(self, fn, args, name):
         self.name, self.wake, self.on, self.then, self.waits_for = name, now, None, None, None
-        self.observe_reads = None
+        self.observe_reads, self.handle, self.foreign = None, 0, False
         self.place = stacks.pop(0)
         for r in R:
             uc.reg_write(r, 0)
@@ -351,6 +352,11 @@ class Thread:
         self.ctx, self.pc = uc.context_save(), fn
 
 
+def protect_app(allowed):
+    """DiPO.exe has nothing of the app: whatever runs there and reaches for the app's image crashes."""
+    uc.mem_protect(base, (struct.unpack_from("<I", exe, opt + 56)[0] + 0xFFF) & ~0xFFF, allowed)
+
+
 def run(t, result=None):
     global current, stop
     work["wakes"] += 1
@@ -362,12 +368,16 @@ def run(t, result=None):
         image_size = struct.unpack_from("<I", exe, opt + 56)[0]
         hook = uc.hook_add(UC_HOOK_MEM_READ, t.observe_reads, begin=base, end=base + image_size - 1)
         uc.ctl_flush_tb()
+    if t.foreign:
+        protect_app(UC_PROT_NONE)
     try:
         uc.emu_start(t.pc, BACK)
     except UcError as e:
         print("CRASH in", t.name, e, "pc %x lr %x sp %x" % tuple(uc.reg_read(r) for r in (UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP)))
         raise
     finally:
+        if t.foreign:
+            protect_app(UC_PROT_ALL)
         if t.observe_reads:
             uc.hook_del(hook)
             uc.ctl_flush_tb()
@@ -383,13 +393,19 @@ def run(t, result=None):
         t.wake = NEVER
         if t in threads:
             threads.remove(t)
-            stacks.append(t.place)
+        stacks.append(t.place)
+        events[t.handle] = True
         return "ended"
     t.pc = uc.reg_read(UC_ARM_REG_PC) | 1 if stop == "Retry" else uc.reg_read(UC_ARM_REG_LR)
     t.ctx = uc.context_save()
     if stop != "Wait":
         t.waits_for = None
     return stop
+
+
+def resume(t):
+    then, t.on, t.then = t.then, None, None
+    return run(t, then() if then else None)
 
 
 def pause(why, until_, on=None, then=None):
@@ -1193,13 +1209,14 @@ def on_call(_uc, at, _size, _):
             if worker:
                 Decoder.starts[worker] += 1
             r = handle("thread")
-            born.append((arg(2), arg(3)))
+            events[r] = False
+            born.append((arg(2), arg(3), r))
             arg(5) and w32(arg(5), 0x500)
     elif n in ("CeSetThreadPriority", "AddVectoredExceptionHandler"):
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
-        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll")
+        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll")
         assert dll.lower() in allowed_dlls, dll
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"
                 or STORY == "direct_no_egl" and dll.lower() == "libegl.dll"):
@@ -1299,6 +1316,30 @@ def on_call(_uc, at, _size, _):
         assert arg(2) == Car.ID
         r = 0 if STORY == "closed" else handle("DiPO.exe")
         last_error = 5
+    elif n == "ReadProcessMemory" and arg(0) == Library.SELF:
+        data = Library.look(arg(1), arg(3))
+        if data is not None:
+            uc.mem_write(arg(2), data)
+            r = 1
+    elif n in Library.CALLS:
+        r = Library.CALLS[n]()
+        if r is None:
+            return
+    elif n == "ReadProcessMemory" and Library.LIB <= arg(1):
+        work["looks"] += 1
+        assert files[arg(0)] == "DiPO.exe"
+        if Car.lives and Library.there and arg(1) + arg(3) <= Library.END:
+            uc.mem_write(arg(2), bytes(uc.mem_read(arg(1), arg(3))))
+            w32(arg(4), arg(3))
+            r = 1
+    elif n == "WriteProcessMemory" and Library.LIB <= arg(1):
+        a, size = arg(1), arg(3)
+        assert files[arg(0)] == "DiPO.exe"
+        assert Library.may_write(a, size), "it writes to %x, %d bytes" % (a, size)
+        if Car.lives and STORY != "refused" and not (Library.on_write and Library.on_write(a, size)):
+            uc.mem_write(a, bytes(uc.mem_read(arg(2), size)))
+            w32(arg(4), size)
+            r = 1
     elif n == "ReadProcessMemory":
         work["looks"] += 1
         a, size = arg(1), arg(3)
@@ -2244,6 +2285,8 @@ class Car:
         w, h = picture_size()[:2]
         Car.touches.append((down, x, y))
         Car.normalized.append((x / w, y / h))
+        if Library.listens:
+            soon_done.append((now + .2, lambda: Library.finger(down, x, y)))
 
     def touch(finger, *points):
         c, t = Car, Car.THREAD
@@ -2259,7 +2302,12 @@ class Car:
             else:
                 end = c.get(t + 0x10C)
                 c.put(end, finger, int(now) & 0xFFFF, down, x, y)
-                c.put(t + 0x10C, end + 20)
+                end += 20
+                first = c.get(t + 0x108)
+                if Library.there and end - first > 60 * 20:
+                    end -= 20
+                    c.mem[first:end] = c.mem[first + 20:end + 20]
+                c.put(t + 0x10C, end)
         for i, (x, y) in enumerate(points):
             soon_done.append((now + 10 * i, lambda x=x, y=y, d=int(i < len(points) - 1): one(x, y, d)))
 
@@ -2277,6 +2325,384 @@ class Car:
                 if not down:
                     c.put(t + 0x100, 0)
         c.put(t + 0x10C, c.get(t + 0x108))
+
+
+class Library:
+    """DipoClient.dll inside DiPO.exe, as CarPlay Core's core/inside.c uses it, and the iPhone behind it: the touch screen
+    it is told of, the reports it gets and the map it streams. Ported from that project's tests/test_unit.py."""
+    LIB, ROOM, END, SELF = 0x300000, 0x400000, 0x800000, 0x42
+    SERVER, SESSION, TOUCH, CONN = LIB + 0xA9000, LIB + 0xAA000, LIB + 0xAB000, LIB + 0xAB800
+    OWN = bytes(range(1, 72))  # the library's own touch screen: what it says does not matter here
+    KNOB = b"a knob"
+    WORDS = {
+        "fps": "maxFPS", "wide": "widthPhysical", "high": "heightPhysical", "width": "widthPixels", "height": "heightPixels",
+        "id": "streamConnectionID", "port": "dataPort", "force_key": "forceKeyFrame",
+    }
+    NOT_CODE = {
+        "client", "asked", "asks", "answers", "hid", "screen", "own", "dict_keys", "dict_values", "list_values",
+        "setup_from", "setup_caller", "requests",
+    }
+    there = listens = False
+    on_write = None         # (address, bytes) of a write by the app: true refuses it
+    room_at = ROOM
+    at, names, word = {}, {}, {}
+    things, count = {}, 0   # dictionaries, lists and words by handle: [value, how often it is kept]
+    went_on = []            # the library's own functions that were reached through a hook
+    reports = []            # what goes to the iPhone, as bytes
+    told, answer = {}, {}   # the answers to /info and to SETUP
+    # the map stream
+    packets, commands = [], []
+    given = taken = 0
+    alive = closed = sealed = False
+    answers = "map"         # what the iPhone sends when it is asked for a whole picture: "map", "middle", "nothing"
+
+    class Data(bytes):
+        """Bytes that stay the same thing inside a dictionary."""
+        handle = 0
+
+    @classmethod
+    def begin(cls):
+        uc.mem_map(cls.LIB, cls.END - cls.LIB)
+        uc.mem_map(Car.CLIENT, 0x8000)
+        cls.there = True
+        source = (OUT.parents[1] / "third_party/carplay-core/core/into.c").read_text()
+        code = re.search(r"CODE_32\[\] = \{(.*?)\n\};", source, re.S)[1]
+        table = source[source.index("{ CODE_32, sizeof"):].split("} },")[0]
+        cls.at = {k: eval(v.replace("/", "//")) for k, v in re.findall(r"\.(\w+) = ([\w +/]+)", table)}
+        cls.names = {v: k for k, v in cls.at.items() if v >= 0x1000 and k[:2] != "k_" and k not in cls.NOT_CODE}
+        cls.word = {v: cls.WORDS.get(k[2:], k[2:]) for k, v in cls.at.items() if k[:2] == "k_"}
+        cls.word.update({cls.at["hid"]: "hidDevices", cls.at["screen"]: "hidDescriptor"})
+        assert len(cls.OWN) == cls.at["own_bytes"]
+        uc.mem_write(cls.LIB + cls.at["own"], cls.OWN)
+        for a in cls.names:
+            w32(cls.LIB + a, 0xE12FFF1E)  # bx lr: the library is ARM code
+        w32(cls.LIB + cls.at["setup_from"], 0xE51FF004, BACK | 1)  # ldr pc, [pc, #-4]
+        words = [int(a, 16) + 4 * k for a, n in re.findall(r"\{ (0x\w+), (\d+) \}", code) for k in range(int(n))]
+        total = 0x811C9DC5
+        for a in words[:-1]:
+            total = (total ^ u32(cls.LIB + a)) * 0x01000193 & 0xFFFFFFFF
+        want = int(re.search(r"SUM_32 (0x\w+)u", source)[1], 16)
+        w32(cls.LIB + words[-1], total ^ (want * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF))
+        uc.hook_add(UC_HOOK_CODE, cls.called, begin=cls.LIB, end=cls.LIB + 0x7FFFF)
+
+    @classmethod
+    def server(cls):
+        """The library sets up a server for the next iPhone."""
+        cls.listens = False
+        w32(cls.LIB + cls.at["client"], Car.CLIENT)
+        Car.put(Car.CLIENT, cls.SERVER)
+        Car.put(Car.CLIENT + cls.at["touch"], cls.TOUCH)
+        w32(cls.SERVER + 0x1C, cls.LIB + cls.at["copy"], 0, cls.LIB + cls.at["made"])
+
+    @classmethod
+    def hooked(cls):
+        return all(u32(cls.SERVER + at) >= cls.ROOM for at in (0x1C, 0x24))
+
+    @classmethod
+    def may_write(cls, a, size):
+        return a >= cls.ROOM or (a, size) in ((cls.SERVER + 0x1C, 4), (cls.SERVER + 0x24, 4))
+
+    @classmethod
+    def look(cls, a, size):
+        """ReadProcessMemory on DiPO.exe itself: None where a plain read would end it."""
+        if Car.LOW <= a and a + size <= Car.HIGH:
+            return bytes(Car.mem[a:a + size])
+        if cls.LIB <= a and a + size <= cls.END or STACKS <= a < STACKS + 32 * STACK:
+            return bytes(uc.mem_read(a, size))
+        return None
+
+    # the library's own functions
+
+    @classmethod
+    def new(cls, value):
+        cls.count += 1
+        handle = 0x7A000000 + 16 * cls.count
+        cls.things[handle] = [value, 1]
+        if isinstance(value, cls.Data):
+            value.handle = handle
+        return handle
+
+    @classmethod
+    def value(cls, h):
+        return cls.things[h][0] if h in cls.things else cls.word[h - cls.LIB]
+
+    @classmethod
+    def called(cls, _uc, at, _size, _):
+        n = cls.names.get(at - cls.LIB)
+        if not n:
+            return
+        r, a = 0, [arg(i) for i in range(7)]
+
+        def thing(h):
+            return cls.things[h][0]
+
+        if n == "dict_new":
+            r = cls.new({})
+        elif n == "list_new":
+            r = cls.new([])
+        elif n == "text_new":
+            assert a[2] == 0x08000100
+            r = cls.new(cstr(a[1]))
+        elif n == "release":
+            cls.things[a[0]][1] -= 1
+            assert cls.things[a[0]][1] >= 0, "released once too often: %s" % cls.things[a[0]]
+        elif n == "dict_set":
+            thing(a[0])[cls.value(a[1])] = cls.value(a[2])
+        elif n == "dict_set_number":
+            thing(a[0])[cls.value(a[1])] = a[2] | a[3] << 32
+        elif n == "dict_get":
+            v = thing(a[0]).get(cls.value(a[1]))
+            r = 0 if v is None else v.handle if isinstance(v, cls.Data) else 1
+        elif n == "dict_number":
+            v = thing(a[0]).get(cls.value(a[1]))
+            w32(a[2], 0 if v is not None else 5)
+            uc.reg_write(R[1], (v or 0) >> 32)
+            r = (v or 0) & 0xFFFFFFFF
+        elif n in ("dict_typed", "list_typed"):
+            v = thing(a[0]).get(cls.value(a[1])) if n == "dict_typed" else thing(a[0])[a[1]]
+            w32(a[3], 0 if v is not None else 5)
+            r = cls.new(v) if v is not None else 0
+        elif n == "list_add":
+            thing(a[0]).append(cls.value(a[1]))
+        elif n == "list_count":
+            r = len(thing(a[0]))
+        elif n == "data_new":
+            r = cls.new(cls.Data(uc.mem_read(a[1], a[2])))
+        elif n == "data_at":
+            r = cls.LIB + 0xAC000
+            uc.mem_write(r, bytes(thing(a[0])))
+        elif n == "data_bytes":
+            r = len(thing(a[0]))
+        elif n == "event":
+            assert a[:3] == [cls.TOUCH, 2, 0] and a[5] == cls.SESSION
+            cls.reports.append(bytes(uc.mem_read(a[3], a[4])))
+        elif n == "add_stream":
+            thing(a[0]).setdefault("streams", []).append(cls.value(a[1]))
+        elif n == "listen":
+            w32(a[4], 7011)
+            w32(a[6], 0x5001)
+            cls.alive = cls.closed = False
+        elif n == "key_new":
+            assert a[1:3] == [0x55667788, 0x11223344] and a[5] == 32
+            uc.mem_write(a[6], b"K" * 32)
+        elif n == "key_old":
+            uc.mem_write(a[4], b"K" * 16)
+            uc.mem_write(a[5], b"I" * 16)
+        elif n == "chacha_begin":
+            assert bytes(uc.mem_read(a[1], 32)) == b"K" * 32
+            nonce = struct.unpack("<Q", uc.mem_read(a[2], 8))[0]
+            assert nonce == cls.taken, "picture %d opened with the number of %d" % (cls.taken, nonce)
+            cls.taken += 1
+        elif n == "chacha_also":
+            assert a[2] == 128
+        elif n in ("chacha_run", "aes_run"):
+            uc.mem_write(a[3], bytes(x ^ 0x5A for x in uc.mem_read(a[1], a[2])))
+            r = a[2] if n == "chacha_run" else 0
+        elif n == "chacha_end":
+            w32(a[3], 0 if bytes(uc.mem_read(a[2], 16)) == b"S" * 16 else 9)
+        elif n == "send_command":
+            cls.commands.append(dict(thing(a[1])))
+            cls.asked(cls.commands[-1])
+        elif n == "made":
+            w32(cls.SESSION + cls.at["s_setup"], cls.LIB + cls.at["setup"])
+            cls.went_on.append((n, a[:3]))
+        elif n in ("copy", "setup"):
+            cls.went_on.append((n, a[:3]))
+        else:
+            assert n in ("list_type", "dict_type", "aes_begin", "aes_end"), n
+        uc.reg_write(R[0], r & 0xFFFFFFFF)
+
+    @classmethod
+    def enter(cls, fn, args, stack=None, r9=0):
+        """The library calls one of its pointers. stack: words by their place from the stack's start."""
+        global current
+        assert u32(fn), "nothing is there"
+        uc.mem_write(Car.CLIENT, bytes(Car.mem[Car.CLIENT:Car.CLIENT + 0x8000]))
+        t = Thread(fn, args, "the library")
+        t.foreign = True
+        uc.context_restore(t.ctx)
+        sp = uc.reg_read(UC_ARM_REG_SP) - 0x400
+        for place_, v in (stack or {}).items():
+            w32(sp + place_, v)
+        uc.reg_write(UC_ARM_REG_SP, sp)
+        uc.reg_write(UC_ARM_REG_LR, cls.LIB + cls.at["setup_from"])
+        uc.reg_write(UC_ARM_REG_R9, r9)
+        uc.reg_write(UC_ARM_REG_CPSR, uc.reg_read(UC_ARM_REG_CPSR) & ~0x20)
+        t.pc, t.ctx = fn, uc.context_save()
+        before = current
+        how = run(t)
+        while how != "ended":  # it waits, for a thread of ours beside it at most
+            while not t.on():
+                other = next((x for x in threads if x.foreign and (x.wake <= now or (x.on and x.on()))), None)
+                assert other, "it waits in the library: " + how
+                resume(other)
+            how = resume(t)
+        current = before
+
+    # an iPhone
+
+    @classmethod
+    def hello(cls, paired=1):
+        """A session, and the touch screen that the library ties to it before it answers /info."""
+        cls.went_on.clear()
+        w32(cls.SESSION + cls.at["s_paired"], paired)
+        cls.enter(u32(cls.SERVER + 0x24), (cls.SERVER, cls.SESSION, 3))
+        assert cls.went_on == [("made", [cls.SERVER, cls.SESSION, 3])], cls.went_on
+        w32(cls.TOUCH + cls.at["report"], cls.LIB + cls.at["event"])
+        w32(cls.TOUCH + cls.at["context"], cls.SESSION)
+        cls.sealed, cls.listens = bool(paired), True
+
+    @classmethod
+    def info(cls):
+        """/info: what the iPhone is told, with the description of the touch screen under "screen"."""
+        knob, own = cls.Data(cls.KNOB), cls.Data(cls.OWN)
+        cls.new(knob)
+        cls.new(own)
+        answer = cls.new({"displays": [{"uuid": "the middle screen"}],
+                          "hidDevices": [{"hidDescriptor": knob}, {"hidDescriptor": own}]})
+        cls.went_on.clear()
+        asked, at = cls.LIB + cls.at["asked"], 4 * cls.at["stack"]
+        # r8 is 0 by then: only the caller further up still has the connection, which leads to the session
+        w32(cls.CONN + 8, cls.SESSION)
+        cls.enter(u32(cls.SERVER + 0x1C), (1, asked, 3, 4), {
+            at + 4: answer, at + 16: 0, at + 4 * cls.at["from"]: cls.LIB + cls.at["asks"],
+            at + 4 * cls.at["conn"]: cls.CONN, at + 4 * cls.at["back"]: cls.LIB + cls.at["answers"],
+        })
+        assert cls.went_on == [("copy", [1, asked, 3])], "the library's own does not go on as it was: %s" % cls.went_on
+        cls.told = cls.things[answer][0]
+        knob, screen = [bytes(d["hidDescriptor"]) for d in cls.told["hidDevices"]]
+        assert knob == cls.KNOB
+        cls.told["screen"] = screen
+        return cls.told
+
+    @classmethod
+    def setup(cls, request):
+        answer, q = cls.new({}), cls.new(request)
+        cls.went_on.clear()
+        at = 4 * cls.at["setup_stack"]
+        cls.enter(u32(cls.SESSION + cls.at["s_setup"]), (cls.SESSION, 2, 3),
+                  {at + 4 * cls.at["setup_back"]: cls.LIB + cls.at["setup_caller"], at + 36 + 16: answer}, r9=q)
+        assert cls.went_on == [("setup", [cls.SESSION, 2, 3])], cls.went_on
+        return cls.things[answer][0]
+
+    @classmethod
+    def finger(cls, down, x, y):
+        """The library's report of the finger that DiPO.exe passes on, in the picture's own dots."""
+        if not cls.listens:
+            return
+        w, h = Car.get(Car.CLIENT + 0x160), Car.get(Car.CLIENT + 0x164)
+        at = cls.LIB + 0xAD000
+        uc.mem_write(at, struct.pack("<B2H", down, x * 32767 // w, y * 32767 // h))
+        cls.enter(u32(cls.TOUCH + cls.at["report"]), (cls.TOUCH, 2, 0, at), {0: 5, 4: cls.SESSION})
+
+    @classmethod
+    def heard(cls):
+        """The reports as the iPhone reads them: for each finger whether it is down, and where in the picture."""
+        w, h = Car.OURS[:2]
+        out = []
+        for b in cls.reports:
+            if len(b) == 5:
+                fingers = [(0, *struct.unpack("<B2H", b))]
+            else:
+                fingers = list(struct.iter_unpack("<2B2H", b))
+                assert [f[0] for f in fingers] == [0, 1], b
+            out.append([(down, round(x * w / 32767), round(y * h / 32767)) for _, down, x, y in fingers])
+        return out
+
+    @classmethod
+    def connect(cls, paired=1, pictures=NEVER):
+        """An iPhone, up to its first pictures of the map if it was told of a second screen."""
+        cls.hello(paired)
+        cls.info()
+        cls.features = cls.setup({"sourceVersion": "1"})
+        cls.answer = cls.setup({"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]})
+        cls.packets, cls.taken, cls.given = [], 0, 0
+        screens = [d for d in cls.told["displays"] if d.get("uuid") != "the middle screen"]
+        if not screens:
+            return
+        cls.alive = True
+        units = [u for u in re.split(b"\0\0\0?\1", (Feed.data / "map.h264").read_bytes()) if u]
+        sps, pps = (next(u for u in units if u[0] & 31 == kind) for kind in (7, 8))
+        frames = [u for u in units if u[0] & 31 in (1, 5)]
+        cls.settings = (b"\1" + sps[1:4] + b"\xFF\xE1" + struct.pack(">H", len(sps)) + sps +
+                        b"\1" + struct.pack(">H", len(pps)) + pps)
+        cls.send(1, cls.settings)
+
+        def picture():
+            if not cls.alive:
+                return
+            if cls.given >= min(len(frames), pictures):  # until it is asked for a whole one
+                soon_done.append((now + 50, picture))
+                return
+            frame = frames[cls.given]
+            cls.given += 1
+            cls.send(0, struct.pack(">I", len(frame)) + frame)
+            soon_done.append((now + 1000 / screens[0]["maxFPS"], picture))
+        soon_done.append((now + 100, picture))
+
+    @classmethod
+    def send(cls, kind, data):
+        if kind == 0:
+            data = bytes(x ^ 0x5A for x in data) + (b"S" * 16 if cls.sealed else b"")
+        cls.packets.append(struct.pack("<IB", len(data), kind) + b"\0" * 123 + data)
+
+    @classmethod
+    def asked(cls, command):
+        """As iOS has it: the screen is read from params, and is the middle one without that."""
+        if command["type"] != "forceKeyFrame" or cls.answers == "nothing":
+            return
+        if cls.answers == "map" and command.get("params", {}).get("uuid") == cls.told["displays"][-1]["uuid"]:
+            cls.given = 0
+
+    # the system's functions
+
+    @classmethod
+    def accept(cls):
+        pause("accept", NEVER, lambda: cls.alive or cls.closed, lambda: 0x5002 if cls.alive else 0xFFFFFFFF)
+
+    @classmethod
+    def select(cls):
+        assert u32(arg(1)) == 1 and u32(arg(1) + 4) == 0x5002
+
+        def ready():
+            return cls.packets or cls.closed or not cls.alive
+        pause("select", now + 200, ready, lambda: int(bool(ready())))
+
+    @classmethod
+    def recv(cls):
+        to, n = arg(1), arg(2)
+
+        def take():
+            if not cls.packets:
+                return 0
+            data, cls.packets[0] = cls.packets[0][:n], cls.packets[0][n:]
+            uc.mem_write(to, data)
+            if not cls.packets[0]:
+                cls.packets.pop(0)
+            return len(data)
+        pause("recv", NEVER, lambda: cls.packets or cls.closed or not cls.alive, take)
+
+    @classmethod
+    def closesocket(cls):
+        if arg(0) == 0x5002 or not cls.alive:
+            cls.closed = True
+        return 0
+
+    @classmethod
+    def allocate(cls):
+        assert files[arg(0)] == "DiPO.exe" and arg(3) == 0x3000 and arg(4) == 0x40
+        r = cls.room_at
+        cls.room_at += arg(2) + 0xFFFF & ~0xFFFF
+        assert cls.there and cls.room_at <= cls.END
+        return r
+
+    CALLS = {}
+
+
+Library.CALLS.update({
+    "accept": Library.accept, "select": Library.select, "recv": Library.recv, "closesocket": Library.closesocket,
+    "ioctlsocket": lambda: 0, "VirtualAllocEx": Library.allocate, "FlushInstructionCache": lambda: 1,
+})
 
 
 uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
@@ -2399,13 +2825,13 @@ def advance(ms):
             fn, a = pending.pop(0)
             threads.append(Thread(fn, a, "callback"))
         while born:
-            fn, a = born.pop(0)
+            fn, a, h = born.pop(0)
             threads.append(Thread(fn, (a,), "thread at %x" % fn))
+            threads[-1].handle, threads[-1].foreign = h, Library.ROOM <= fn < Library.END
         ran = False
         for t in list(threads):
             if t in threads and (t.wake <= now or (t.on and t.on())):
-                then, t.on, t.then = t.then, None, None
-                run(t, then() if then else None)
+                resume(t)
                 ran = True
         for i, t in list(timers.items()):
             if t[1] <= now:
@@ -7394,6 +7820,66 @@ def backlog_inline_cfg_trim():
           idx1 >= 0 and idx2 > idx1 and dropped_mid and
           props["live"] == 2 and Car.says == [3] and Car.lost == 0,
           (idx1, idx2, dropped_mid, props["live"], Car.says, Car.lost))
+
+
+def hid_fields(b):
+    """A touch screen's description, as far as it is needed: for each finger what its report has, in bits."""
+    fingers, at, bits_, used = [], 0, 0, []
+    while at < len(b):
+        n = b[at] & 3
+        tag, v = b[at] & 0xFC, int.from_bytes(b[at + 1:at + 1 + n], "little")
+        at += 1 + n
+        if tag == 0x08:
+            used.append(v)
+        elif tag == 0xA0:
+            fingers += [[]] if v == 2 else []
+            used = []
+        elif tag == 0x74:
+            bits_ = v
+        elif tag == 0x80:
+            fingers[-1].append((used.pop(0) if used else 0, bits_))
+    return fingers
+
+
+ONE_FINGER = [(0x38, 8), (0x33, 1), (0, 7), (0x30, 16), (0x31, 16)]
+
+
+def library_on():
+    """The app at its USB prompt, beside a DipoClient.dll that has just set up its server for the next iPhone."""
+    Library.begin()
+    start()
+    place(4)
+    advance(600)
+    check("the size is set", now_is("car", "size") == (1, 2) and picture_size() == Car.OURS, props)
+    Library.server()
+    check("the injected code is in the library's server", until(Library.hooked, 1000), props)
+
+
+def library_phone(**more):
+    """An iPhone, up to its picture. Gives how the touch screen was described to it."""
+    Library.connect(**more)
+    Car.connect()
+    live()
+    advance(300)
+    Library.reports.clear()
+    Car.touches.clear()
+    return Library.told["screen"]
+
+
+def library():
+    library_on()
+    said = library_phone()
+    check("the iPhone hears of two fingers, each with number, touch, x and y",
+          hid_fields(said) == [ONE_FINGER, ONE_FINGER], hid_fields(said))
+    check("and of no second screen, as nobody asked for the map",
+          len(Library.told["displays"]) == 1 and not Library.features and not Library.answer, (Library.told, Library.answer))
+    Car.touch(1, *[(300, 400)] * 5)
+    advance(3)
+    press(3, (291 << 16) | 344)
+    advance(500)
+    heard = Library.heard()
+    check("a finger reaches the iPhone in the form that it was told of",
+          heard and all(len(r) == 12 for r in Library.reports) and heard[0][0] == (1, 290, 344), heard)
 
 
 def contacts(*points, pressed=False, limit=60, wait=20):
