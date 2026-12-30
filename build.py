@@ -49,6 +49,11 @@ SOURCES = (
 )
 
 
+# The decoder takes 8-bit pictures only. The switches in these files choose the bit depth (8 is the default case) or
+# a codec other than H.264 (none is number 8), so a constant 8 lets the compiler drop the rest.
+ONLY_8_BIT = {"h264qpel.c": ["bit_depth"], "h264dsp.c": ["bit_depth"], "h264pred.c": ["bit_depth", "codec_id"]}
+
+
 def map_decoder(tc):
     soft = CORE / "h264"
     if not (soft / "decoder.h").exists():
@@ -63,7 +68,12 @@ def map_decoder(tc):
 
     def compile_one(src):
         obj = objdir / ("-".join(src.relative_to(CORE).parts) + ".o")
-        subprocess.run(tc.cc + flags + ["-c", "-o", obj, src], check=True)
+        extra = []
+        if src.name in ONLY_8_BIT:
+            if re.findall(r"\bswitch \((\w+)\)", src.read_text()) != ONLY_8_BIT[src.name]:
+                sys.exit(f"{src.name} has other switches than build.py expects")
+            extra = ["-Dswitch(x)=switch(8)"]
+        subprocess.run(tc.cc + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
