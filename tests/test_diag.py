@@ -9,9 +9,25 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = str(ROOT / "build.py")
 UNIT = str(ROOT / "tests" / "test_unit.py")
 PACKAGE = str(ROOT / "tests" / "test_package.py")
+PAGE = str(ROOT / "tests" / "test_page.py")
 SPEED = str(ROOT / "tests" / "test_speed.py")
 
 DIAG_STORIES = (
+    "diag_export",
+    "diag_export_error",
+    "diag_export_retry",
+    "unplugmidstop",
+    "unplugmidgrant",
+    "unplugcluster",
+    "swapinputrect",
+    "swapthreadrect",
+    "lingeringowner",
+    "lingeringstream",
+    "streamread",
+    "unplugboth",
+    "unplugread",
+    "unplugstream",
+    "unplugreplace",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",
@@ -24,7 +40,8 @@ DIAG_STORIES = (
 
 def run(cmd, env=None):
     merged = os.environ.copy()
-    for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR", "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA"):
+    for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_GRAPHICS_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR",
+                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA"):
         merged.pop(key, None)
     if env:
         merged.update(env)
@@ -64,6 +81,7 @@ def main():
         print("== Building IPLAYVIEW_DIAG=1 ==")
         run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1"})
         run([sys.executable, PACKAGE])
+        run([sys.executable, PAGE])
         matched_out = ""
         for story in DIAG_STORIES:
             out = run([sys.executable, UNIT, story])
@@ -71,6 +89,17 @@ def main():
             if story == "diag_matched_runs":
                 matched_out = out
         print_matched_comparison(matched_out)
+
+        print("\n== Verifying performance diagnostics take precedence over graphics probes ==")
+        run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_GRAPHICS_DIAG": "1"})
+        run([sys.executable, PACKAGE])
+        print(run([sys.executable, UNIT, "diag_export"]), end="")
+
+        print("\n== Verifying explicit graphics export ==")
+        run([sys.executable, BUILD], {"IPLAYVIEW_GRAPHICS_DIAG": "1"})
+        run([sys.executable, PACKAGE])
+        print(run([sys.executable, UNIT, "graphics"]), end="")
+        print(run([sys.executable, UNIT, "graphics_no_target"]), end="")
 
         print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
         run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIAG_NO_MIRROR": "1"})

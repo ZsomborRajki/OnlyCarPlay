@@ -102,6 +102,8 @@ static void mark_restore_failed(void)
   refused = 1;
   carplay_link = CARPLAY_LINK_CLOSED;
   carplay_live = CARPLAY_LIVE_RESTORE_FAILED;
+  diag_session_end(CARPLAY_LIVE_RESTORE_FAILED);
+  if (!active && !draining) diag_flush();
 }
 
 static void leave_active(int state)
@@ -122,7 +124,7 @@ static void end_session(int reason)
   int released = dipo_release_display(reason == CARPLAY_LIVE_NO_PICTURE ? DIPO_EXHAUSTED : DIPO_HANDOFF);
   if (!restored || !released || reason == CARPLAY_LIVE_RESTORE_FAILED) mark_restore_failed();
   else carplay_live = reason;
-  diag_session_end(carplay_live);
+  if (carplay_live != CARPLAY_LIVE_RESTORE_FAILED) diag_session_end(carplay_live);
   carplay_w = 0;
   ring_reset_stream();
 }
@@ -150,17 +152,24 @@ static void finish_request(int ready, int *rival)
 {
   cam_state = CAM_NONE;
   ring_set_all_policy();
-  if (ready && !dipo_clear_connect_mark()) mark_restore_failed();
-  if (dipo_resized && (!ready || !restore_sizes(rival))) mark_restore_failed();
-  else carplay_size = 0;
+  if (ready && !dipo_clear_connect_mark()) {
+    diag_restore_issue(RESTORE_CONNECT_MARK);
+    mark_restore_failed();
+  }
+  if (dipo_resized && (!ready || !restore_sizes(rival))) {
+    diag_restore_issue(RESTORE_SIZE);
+    mark_restore_failed();
+  } else carplay_size = 0;
   dipo_resized = 0;
   active = 0;
+  if (!draining) diag_flush();
 }
 
 static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displaced)
 {
   int used_ipc = ring_is_open() || dipo_ipc_used();
   int uncertain = dipo_reset_after_loss(active);
+  if (uncertain) diag_restore_issue(RESTORE_DIPO_LOST);
   wanted = 0;
   *ready = 0;
   active = 0;
@@ -174,9 +183,9 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displac
   carplay_size = 0;
   if (*live_open) {
     *live_open = 0;
-    end_session(CARPLAY_LIVE_IDLE);
+    end_session(uncertain ? CARPLAY_LIVE_RESTORE_FAILED : CARPLAY_LIVE_IDLE);
   }
-  if (uncertain) carplay_live = CARPLAY_LIVE_RESTORE_FAILED;
+  else if (uncertain) mark_restore_failed();
   if (carplay_live != CARPLAY_LIVE_RESTORE_FAILED) {
     if (draining || !cluster_released()) release_after_loss = 1;
     else dipo_release_owner();
@@ -237,7 +246,10 @@ static int reclaim_display(void)
   if (!can_reclaim_display() || !dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) return 0;
   if (dipo_u32(DIPO_SCREEN) != dipo_st.screen || dipo_u32(DIPO_STATUS) != SAID_CARPLAY ||
       dipo_u32(dipo_st.screen + 0x1C) != OWNER_PHONE) {
-    if (!restore_interrupted_owner(owner)) mark_restore_failed();
+    if (!restore_interrupted_owner(owner)) {
+      diag_restore_issue(RESTORE_RECLAIM);
+      mark_restore_failed();
+    }
     carplay_busy = 1;
     return 0;
   }
@@ -319,7 +331,7 @@ static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
   u32 resume_retry = 0;
-  int rival = 0;
+  int rival = 0, draining_disconnect = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -358,7 +370,7 @@ static DWORD carplay_worker(void *unused)
       covered_at = 0;
       finish_request(ready, &rival);
     }
-    int wait_cluster = (rival || release_after_loss) && !cluster_released();
+    int wait_cluster = ((draining_disconnect && !ending) || rival || release_after_loss) && !cluster_released();
     if (wait_cluster && !draining) {
       draining = 1;
       drain_started = GetTickCount();
@@ -367,8 +379,8 @@ static DWORD carplay_worker(void *unused)
       int done = decoder_stopped();
       if (done > 0 && wait_cluster) done = 0;
       if (done < 0 || (!done && GetTickCount() - drain_started >= DECODER_STOP_MS)) {
+        diag_restore_issue(done < 0 ? RESTORE_DECODER_FAILED : wait_cluster ? RESTORE_CLUSTER_TIMEOUT : RESTORE_DECODER_TIMEOUT);
         mark_restore_failed();
-        diag_session_end(CARPLAY_LIVE_RESTORE_FAILED);
         draining = 0;
         diag_flush();
       } else if (done) {
@@ -376,6 +388,7 @@ static DWORD carplay_worker(void *unused)
         diag_flush();
       }
     }
+    if (!draining) draining_disconnect = 0;
     if (release_after_loss) {
       if (draining) continue;
       release_after_loss = 0;
@@ -454,7 +467,10 @@ observed:
     if (polled) {
       ring_on_poll(active, dipo_st.stream);
       if (!active && carplay_busy) waiting_for_usb = 0;
-      if (!dipo_track_connect(active && gl_view_context_ready(), now)) mark_restore_failed();
+      if (!dipo_track_connect(active && gl_view_context_ready(), now)) {
+        diag_restore_issue(RESTORE_CONNECT_MARK);
+        mark_restore_failed();
+      }
     }
     if (!ready || !active || !wanted || ending || draining) continue;
     if (polled) update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
@@ -492,6 +508,13 @@ observed:
       continue;
     }
     if (!is_requested()) continue;
+    if (live_open && dipo_st.session <= 1) {
+      live_open = lent = resuming = 0;
+      draining_disconnect = 1;
+      end_session(CARPLAY_LIVE_IDLE);
+      looked = now - 250;
+      continue;
+    }
     if (resume_picture && dipo_st.status == dipo_prev_status && dipo_st.owner != OWNER_PHONE) {
       wanted = 0;
       continue;
@@ -608,6 +631,7 @@ observed:
         continue;
       }
       if (claim < 0) {
+        diag_restore_issue(RESTORE_CLAIM);
         mark_restore_failed();
         continue;
       }
