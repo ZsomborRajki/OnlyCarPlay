@@ -42,7 +42,7 @@ static volatile int usb_phase;
 enum { WAIT_SHORT, WAIT_POLL, WAIT_PICTURE };
 static dipo_state usb_source;
 static u32 usb_started, usb_picture_at, adapter_held;
-static int adapter;
+static int adapter, adapter_noted;
 static int usb_adopted_gap;
 static volatile u32 factory_until;
 static volatile u32 live_since;
@@ -146,6 +146,12 @@ __attribute__((noinline)) static void track_camera(u32 now)
   __sync_bool_compare_and_swap(&camera_back, before, state);
 }
 
+int carplay_covered(void)
+{
+  u32 status;
+  return carplay_busy || (dipo_read(DIPO_STATUS, &status, 4) && !dipo_status_available(status));
+}
+
 int carplay_camera_over(void)
 {
   return camera_back == CAMERA_OVER && !wanted && !carplay_busy && carplay_live >= 0 && GetTickCount() - camera_at >= CAMERA_CLEAR_MS;
@@ -162,8 +168,7 @@ int carplay_take_camera_return(void)
 
 static void try_later(void)
 {
-  if (wanted || !retry_ms)
-    retry_ms = !retry_ms ? RETRY_MS : retry_ms < RETRY_MOST_MS / 2 ? retry_ms * 2 : RETRY_MOST_MS;
+  if (wanted) retry_ms = !retry_ms ? RETRY_MS : retry_ms < RETRY_MOST_MS / 2 ? retry_ms * 2 : RETRY_MOST_MS;
   retry_from = GetTickCount();
   wanted = 0;
 }
@@ -230,25 +235,32 @@ static void yield_usb(void)
 static void hold_adapter(u32 now)
 {
   if (dipo_st.session < 3) {
-    adapter = 0;
+    adapter = adapter_noted = 0;
     ring_set_all_policy();
   } else if (carplay_h != FULL_H) {
     return;
   } else if (dipo_st.stream || (dipo_st.owner != OWNER_CAR && dipo_st.owner != OWNER_PHONE)) {
+    adapter_noted = 0;
     if (!dipo_st.stream || !adapter_returns(now)) adapter_held = 0;
   } else if (usb_phase == USB_OFF && carplay_live != CARPLAY_LIVE_ACTIVE && !dipo_taken) {
-    if (!adapter_held) adapter_held = now | 1u;
+    if (!adapter_held) adapter_held = now ? now : 1u;
+    int over = now - adapter_held >= ADAPTER_BACK_MS || dipo_st.status == SAID_CARPLAY;
     if (dipo_st.owner == OWNER_CAR) {
-      if (now - adapter_held < ADAPTER_BACK_MS && ring_open() &&
-          dipo_prevent_takeover(allow_adapter, DIPO_USB_RETURN) == 1) usb_source = dipo_st;
-    } else if (now - adapter_held >= ADAPTER_BACK_MS || dipo_st.status == SAID_CARPLAY) yield_phone();
+      adapter_noted = !over && ring_open() && dipo_prevent_takeover(allow_adapter, DIPO_USB_RETURN) == 1;
+      if (adapter_noted) usb_source = dipo_st;
+    } else if (over && adapter_noted) {
+      yield_phone();
+      adapter_noted = dipo_u32(dipo_st.screen + 0x1C) == OWNER_PHONE;
+    }
+    if (over && !active) ring_set_all_policy();
   }
 }
 
 static void leave_adapter(void)
 {
-  if (adapter && dipo_st.owner == OWNER_PHONE && !dipo_st.stream) yield_phone();
-  adapter = 0;
+  if (adapter_noted) yield_phone();
+  ring_set_all_policy();
+  adapter = adapter_noted = 0;
 }
 
 static void give_back_sizes(int ready, int *rival)
@@ -276,20 +288,24 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent)
   try_later();
   if (active && !ended) return;
   usb_phase = USB_OFF;
-  adapter = *ready = 0;
+  *ready = 0;
   if (ended) {
     dipo_forget();
     ring_forget();
-    pinch_close();
-    map_gone();
-    into_gone();
+  } else dipo_close();
+  pinch_close();
+  map_gone();
+  into_gone();
+  if (ended) {
+    adapter = adapter_noted = 0;
     active = refused = stuck = shown = phone_left = *lent = 0;
     camera_back = CAMERA_NONE;
+    carplay_live = CARPLAY_LIVE_IDLE;
     ring_set_all_policy();
     decoder_set_cover_ts(0);
     if (*live_open) end_session(CARPLAY_LIVE_IDLE);
     *live_open = 0;
-  } else dipo_close();
+  }
   carplay_link = refused ? CARPLAY_LINK_CLOSED : CARPLAY_LINK_NONE;
   if (draining || !cluster_released()) release_after_loss = 1;
   else if (!refused) dipo_release_owner();
@@ -434,9 +450,9 @@ static DWORD carplay_worker(void *unused)
     resume_picture = 0;
     wait_for_poll = WAIT_SHORT;
     u32 now = GetTickCount();
-    if (refused && ready && !active && !draining && !ending && now - retry_from >= retry_ms) {
+    if (refused && ready && !active && !draining && !ending && now - retry_from >= (retry_ms ? retry_ms : RETRY_MS)) {
       stuck = decoder_stopped() != 1 ? CARPLAY_FAULT_DECODER : cluster_released() ? 0 : CARPLAY_FAULT_CLUSTER;
-      if (stuck || gl_view_state < 0 || !dipo_poll(0, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
+      if (stuck || gl_view_state < 0 || !dipo_poll(1, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
           (dipo_resized && !restore_sizes(&rival))) try_later();
       else {
         dipo_clear_connect();
@@ -479,7 +495,7 @@ static DWORD carplay_worker(void *unused)
       if (!adapter || ending || carplay_h != FULL_H) ring_set_all_policy();
       dipo_clear_connect();
       active = 0;
-      adapter_held = now | 1u;
+      adapter_held = now ? now : 1u;
     }
     if (dipo_resized && (ending || rival || (!active && carplay_fault()))) give_back_sizes(ready, &rival);
     if (factory_until && !active) {
@@ -796,7 +812,7 @@ observed:
       }
       if (!allow_display_claim()) continue;
       __sync_bool_compare_and_swap(&camera_back, CAMERA_OVER, CAMERA_TAKEN);
-      int claim = adopting ? dipo_adopt_display(allow_display_claim) :
+      int claim = adopting && dipo_st.owner == OWNER_PHONE ? dipo_adopt_display(allow_display_claim) :
                   tries++ >= 3 ? 0 : dipo_claim_display(allow_display_claim);
       if (claim == DIPO_UNAVAILABLE) {
         recheck = 1;
@@ -947,7 +963,7 @@ pump:
     if (dipo_st.owner == OWNER_CAR && decoded_at != since && now - since > 1500) {
 owner_lost:
       phone_left = 1;
-      wanted = 0;
+      wanted = retry_ms = 0;
       live_open = lent = resuming = 0;
       end_session(CARPLAY_LIVE_IDLE);
       continue;
@@ -1003,10 +1019,7 @@ void carplay_enable(void)
 {
   if (shell_ready) return;
   if (!worker_started) worker_started = sys_spawn_thread(carplay_worker, 128 * 1024, 249);
-  if (!worker_started || !touch_start(&ending, &live_since)) {
-    carplay_link = CARPLAY_LINK_CLOSED;
-    return;
-  }
+  if (!worker_started || !touch_start(&ending, &live_since)) return;
   __atomic_store_n(&shell_ready, 1, __ATOMIC_RELEASE);
   ring_wake();
 }
@@ -1027,8 +1040,7 @@ void carplay_set_layout(int full_view, unsigned layout)
 {
   if (full_view || layout == 2 || layout == 3) factory_until = 0;
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
-  if (!full_view) wanted = phone_left = 0;
-  if (layout == 3 && !layout_pending) retry_ms = 0;
+  if (!full_view) wanted = phone_left = retry_ms = 0;
   app_layout = layout;
   in_full = full_view;
   ring_wake();

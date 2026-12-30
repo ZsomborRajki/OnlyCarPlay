@@ -389,14 +389,14 @@ private:
     int fault = carplay_fault();
     if (!fault) fault_at = 0;
     else if (!fault_at) fault_at = GetTickCount() | 1u;
-    else if (!reopened_at && GetTickCount() - fault_at >= FAULT_MS && wish && window_visible && !changing && !carplay_busy) {
+    else if (!reopened_at && GetTickCount() - fault_at >= FAULT_MS && wish && window_visible && !changing && !carplay_covered()) {
       reopened_at = GetTickCount() | 1u;
       start_marked_at = 0;
       reopen_refused = 1;
       if (bad_starts >= BAD_STARTS) DeleteFileW(start_marker);
       else if (count_start() && sys_spawn_thread(reopen_app, 0, 251)) reopen_refused = 0;
     }
-    bool opening = fault && reopened_at && !reopen_refused && GetTickCount() - reopened_at < REOPEN_MS;
+    bool opening = fault && reopened_at && !reopen_refused && (int)(GetTickCount() - reopened_at) < REOPEN_MS;
     if (fault && reopened_at && !opening) carplay_set_wanted(CARPLAY_STOP);
     setProp(P_FAULT, "fault", opening ? -1 : fault);
   }
@@ -409,6 +409,10 @@ private:
       return;
     }
     if ((int)(now - bar_ready_at) < 0) return;
+    if (carplay_covered()) {
+      bar_ready_at = now + BAR_READY_MS;
+      return;
+    }
     syncLayout();
     if (unattended && markStart()) ask();
   }
@@ -446,7 +450,7 @@ private:
       asks = 0;
       if (l.layoutState < 4) page_asks = 0;
       if (l.layoutState == 3) resetTileSettle();
-      if (prev) wish = l.layoutState == 4 || (l.layoutState == 3 && prev != 4);
+      if (prev) wish = l.layoutState == 4 || (l.layoutState == 3 && prev == 2);
       if (prev >= 2 && prev <= 4 && !carplay_busy) unattended = false;
     }
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
@@ -534,7 +538,7 @@ private:
     paceBeat();
     carplay_enable();
     watchFault();
-    if (start_marked_at && !fault_at && GetTickCount() - start_marked_at >= START_WELL_MS) shell_confirm_start();
+    if (start_marked_at && !fault_at && (int)(GetTickCount() - start_marked_at) >= START_WELL_MS) shell_confirm_start();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();
@@ -646,7 +650,7 @@ Shell *shell_create(QQuickView *view, bool by_unit)
   wsprintfW(start_marker, L"%sstart-try", g_data_dir);
   DWORD n = 0;
   char *bad = ihu_file_exists(start_marker) ? (char *)ihu_read_file(start_marker, &n) : 0;
-  if (n) bad_starts = *bad;
+  if (n && *bad > '0') bad_starts = *bad;
   if (bad) ihu_free(bad);
   bool quiet = by_unit && bad_starts >= BAD_STARTS;
   if (quiet) DeleteFileW(start_marker);
