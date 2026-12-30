@@ -335,6 +335,7 @@ threads, current, stacks, born, pending = [], None, list(range(32)), [], []
 class Thread:
     def __init__(self, fn, args, name):
         self.name, self.wake, self.on, self.then, self.waits_for = name, now, None, None, None
+        self.observe_reads = None
         self.place = stacks.pop(0)
         for r in R:
             uc.reg_write(r, 0)
@@ -358,11 +359,19 @@ def run(t, result=None):
     uc.context_restore(t.ctx)
     if result is not None:
         uc.reg_write(R[0], result & 0xFFFFFFFF)
+    if t.observe_reads:
+        image_size = struct.unpack_from("<I", exe, opt + 56)[0]
+        hook = uc.hook_add(UC_HOOK_MEM_READ, t.observe_reads, begin=base, end=base + image_size - 1)
+        uc.ctl_flush_tb()
     try:
         uc.emu_start(t.pc, BACK)
     except UcError as e:
         print("CRASH in", t.name, e, "pc %x lr %x sp %x" % tuple(uc.reg_read(r) for r in (UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP)))
         raise
+    finally:
+        if t.observe_reads:
+            uc.hook_del(hook)
+            uc.ctl_flush_tb()
     if stop is None:
         if t is gui and exiting:
             exit_state.update(rc=uc.reg_read(R[0]), elapsed=now - exiting, size=picture_size(), told=told(),
@@ -4913,11 +4922,9 @@ def submitstop():
         if current is Decoder.preempt and size == 4 and u32(addr) == 1:
             generation_candidates.add(addr)
 
-    image_size = struct.unpack_from("<I", exe, opt + 56)[0]
-    hook = uc.hook_add(UC_HOOK_MEM_READ, observe, begin=base, end=base + image_size - 1)
-    uc.ctl_flush_tb()
+    worker.observe_reads = observe
     advance(2)
-    uc.hook_del(hook)
+    worker.observe_reads = None
     check("retry pauses after checking the stream",
           Decoder.preempt is None and worker.wake == NEVER and generation_candidates)
     interrupt_input(resize)
