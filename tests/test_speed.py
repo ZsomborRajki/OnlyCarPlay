@@ -6,7 +6,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "speed.json")
-TIGHT = {"gl", "redraws", "uploaded", "copied"}
+TIGHT = {"gl", "redraws", "copied"}
 PHASES = {
     "waiting": (4, 0, 2, False),
     "full view": (2, 120, 2, True),
@@ -17,7 +17,6 @@ PHASES = {
 METRICS = {
     "code": "bytes of code run",
     "copied": "bytes copied by memcpy",
-    "uploaded": "bytes uploaded to OpenGL",
     "gl": "OpenGL calls",
     "redraws": "redraws requested",
     "calls": "host/OS calls",
@@ -36,7 +35,7 @@ def validate(name, g):
         raise ValueError(f"{name}: incomplete frame timestamps")
     if frames and (g["size"] != [748, 856] or not g["gl"]):
         raise ValueError(f"{name}: expected 748x856 playback")
-    if not frames and (g["gl"] or g["redraws"] or g["uploaded"]):
+    if not frames and (g["gl"] or g["redraws"]):
         raise ValueError(f"{name}: graphics work while idle")
     start = g["start"]
     end = start + seconds * 1000

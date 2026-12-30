@@ -64,15 +64,6 @@ static void publish_tile_desc(QIVIBuiltInSystemUI *ui, bool collapsed)
   register_app_desc(ui, &text[0], &text[1], &text[2], 0, 0, 0, 0, 0);
 }
 
-static bool str_eq(const char *a, const char *b)
-{
-  while (*a && *a == *b) {
-    a++;
-    b++;
-  }
-  return *a == *b;
-}
-
 static bool plain_surface;
 static wchar_t plain_marker[300];
 
@@ -103,11 +94,6 @@ public:
 
   const QMetaObject *metaObject() const override { return &shell_meta; }
 
-  void *qt_metacast(const char *name) override
-  {
-    return name && str_eq(name, "Shell") ? this : QObject::qt_metacast(name);
-  }
-
   int qt_metacall(QMetaObject::Call c, int id, void **a) override
   {
     id = QObject::qt_metacall(c, id, a);
@@ -123,9 +109,6 @@ public:
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
     P_LAUNCHING, P_CAN_RESTART, P_RECONNECTING,
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
-    P_REPORT_STATUS,
-#endif
     P_COUNT
   };
 
@@ -142,8 +125,6 @@ public:
 
   void onWill()
   {
-    if (last.layoutState == 4 || last.layoutState == 7)
-      diag_handoff(DIAG_LAYOUT_WILL, last.layoutState, window_visible, 0);
     changing = true;
     carplay_set_layout_pending(covered, changing);
     described = 0;
@@ -153,12 +134,8 @@ public:
 
   void onDid()
   {
-#if IPLAYVIEW_DIAG
-    unsigned previous_layout = last.layoutState;
-#endif
-    bool had_will = changing;
     changing = false;
-    syncLayout(had_will, true);
+    syncLayout(true);
     carplay_set_layout_pending(covered, changing);
     if (last.layoutState != 7 && window_visible && !carplay_busy) {
       if (!awaiting_frame) {
@@ -169,10 +146,6 @@ public:
     }
     sysui->reportDidSetWidgetStateCompleted(QIVIBuiltInSystemUI::DrawingResultFirstDrawCompleted);
     if (last.layoutState == 7) syncWindow();
-#if IPLAYVIEW_DIAG
-    if (previous_layout == 4 || previous_layout == 7 || last.layoutState == 7)
-      diag_handoff(DIAG_LAYOUT_DID, previous_layout, last.layoutState, window_visible);
-#endif
     if (last.layoutState == 3) resetTileSettle();
     armWatch();
     tryAutoLaunch();
@@ -185,13 +158,12 @@ public:
 
   void onDraw()
   {
-    finish_render_wait(&render_pending, 1);
+    __atomic_store_n(&render_pending, 0, __ATOMIC_RELEASE);
     gl_view_draw();
   }
 
   void onFrame()
   {
-    diag_gl_callback();
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
     if (gl_view_needs_release() && window_visible) {
       view->quickWindow()->update();
@@ -201,7 +173,7 @@ public:
         !__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE)) {
       seen_frames = decoder_frames;
       render_beats = 0;
-      begin_render_wait(&render_pending);
+      __atomic_store_n(&render_pending, 1, __ATOMIC_RELEASE);
       view->quickWindow()->update();
     }
   }
@@ -209,10 +181,7 @@ public:
   void notifyFrame()
   {
     if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) && !gl_view_needs_release()) return;
-    if (!__atomic_exchange_n(&frame_pending, 1, __ATOMIC_SEQ_CST)) {
-      diag_gl_post();
-      QMetaObject::activate(this, &shell_meta, 0, 0);
-    }
+    if (!__atomic_exchange_n(&frame_pending, 1, __ATOMIC_SEQ_CST)) QMetaObject::activate(this, &shell_meta, 0, 0);
   }
 
   void onSwapSignal()
@@ -224,10 +193,7 @@ public:
   {
     gl_view_poll_direct();
     awaiting_frame = false;
-    if (!frames++) {
-      diag_checkpoint(DIAG_FIRST_SWAP);
-      if (plain_surface) DeleteFileW(plain_marker);
-    }
+    if (!frames++ && plain_surface) DeleteFileW(plain_marker);
   }
 
   void onFull()
@@ -251,16 +217,6 @@ public:
   {
     if (!a || !a[1] || !a[2]) return;
     int what = *(int *)a[1], val = *(int *)a[2];
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
-    if (what == 9 && val == 1) {
-      bool blocked_tile = last.layoutState == 3 && window_visible && carplay_link < 0 && !carplay_can_reset();
-      if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() ||
-          carplay_usb_reconnecting() || carplay_live > 0) return;
-      setProp(P_REPORT_STATUS, "reportStatus", REPORT_BUSY);
-      report_export();
-      return;
-    }
-#endif
     if (what == 2 && !val) {
       clearAutoFull(false);
       carplay_set_wanted(0);
@@ -287,7 +243,7 @@ public:
       auto_full_tries = 0;
       requestPlayback();
     } else if (what == 3 && (val == 1 || val >= 65536) && carplay_is_showing()) {
-      carplay_touch_press((u32)val);
+      touch_on_press((u32)val);
     }
   }
 
@@ -343,7 +299,7 @@ private:
 
   void syncPicture()
   {
-    finish_render_wait(&render_pending, 0);
+    __atomic_store_n(&render_pending, 0, __ATOMIC_RELEASE);
     setProp(P_RECONNECTING, "reconnecting", carplay_usb_reconnecting());
     shown_key = pictureKey();
     if (shown_key) {
@@ -402,7 +358,6 @@ private:
     auto_full_last_at = now;
     syncLaunching();
     armWatch();
-    diag_checkpoint(DIAG_FULL_REQUEST);
     sysui->requestFullScreenView();
   }
 
@@ -480,7 +435,6 @@ private:
   {
     unsigned prev = last.layoutState;
     last = l;
-    if (fullView()) diag_checkpoint(DIAG_FULL_VIEW);
     carplay_set_layout(fullView(), l.layoutState);
     if (l.layoutState == 2) {
       auto_launch = false;
@@ -536,10 +490,9 @@ private:
     syncPicture();
   }
 
-  void syncLayout(bool had_will = false, bool did = false)
+  void syncLayout(bool did = false)
   {
     if (!sysui || changing) return;
-    (void)had_will;
     SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
     int desc = l.layoutState == 2 ? 1 : 2;
     if (described != desc) {
@@ -548,14 +501,6 @@ private:
     }
     if (l.x != last.x || l.y != last.y || l.width != last.width || l.height != last.height ||
         l.secondaryX != last.secondaryX || l.secondaryY != last.secondaryY || l.layoutState != last.layoutState) {
-#if IPLAYVIEW_DIAG
-      if (l.layoutState == 7 || last.layoutState == 7) {
-        if (!had_will) diag_handoff(DIAG_LAYOUT_POLL, last.layoutState, l.layoutState, window_visible);
-        diag_handoff(DIAG_LAYOUT_ORIGIN, l.x, l.y, l.layoutState);
-        diag_handoff(DIAG_LAYOUT_SIZE, l.width, l.height, l.layoutState);
-        diag_handoff(DIAG_LAYOUT_SECONDARY, l.secondaryX, l.secondaryY, l.layoutState);
-      }
-#endif
       applyGeometry(l);
     }
     if (!did || last.layoutState != 7) syncWindow();
@@ -565,7 +510,6 @@ private:
   {
     bool show = last.layoutState == 3 || last.layoutState == 4;
     if (show == window_visible || (show && (!loaded || carplay_busy))) return;
-    diag_handoff(DIAG_LAYOUT_VISIBILITY, window_visible, show, last.layoutState);
     window_visible = show;
     gl_view_set_visible(show ? 1 : 0);
     if (slow_beat) startBeat(false);
@@ -581,7 +525,6 @@ private:
       HANDLE h = CreateFileW(plain_marker, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
       if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     }
-    diag_checkpoint(DIAG_SHOW);
     view->window()->show();
     view->window()->requestActivate();
   }
@@ -589,8 +532,8 @@ private:
   void onBeat()
   {
     if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) &&
-        ++render_beats >= (decoder_on_frame ? 12 : 30) &&
-        finish_render_wait(&render_pending, 0) &&
+        ++render_beats >= 12 &&
+        __atomic_exchange_n(&render_pending, 0, __ATOMIC_ACQ_REL) &&
         shown_key && window_visible && !changing && carplay_is_showing()) {
       seen_frames = decoder_frames;
       view->quickWindow()->update();
@@ -608,7 +551,6 @@ private:
     if (!changing && !covered && carplay_camera_over()) {
       syncLayout();
       if (carplay_take_camera_return()) {
-        diag_handoff(DIAG_CAMERA_REQUEST, last.layoutState, 4, window_visible);
         auto_launch = true;
         auto_full_expired = false;
         auto_full_tries = 0;
@@ -617,13 +559,9 @@ private:
     }
     tryAutoLaunch();
     if (shown_key != pictureKey()) syncPicture();
-    if (!decoder_on_frame) onFrame();
-    if (!slow_beat && beats++ % (decoder_on_frame ? 8u : 20u)) return;
+    if (!slow_beat && beats++ % 8u) return;
     paceBeat();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
-#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
-    setProp(P_REPORT_STATUS, "reportStatus", report_status());
-#endif
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();
       syncLayout();
@@ -643,12 +581,12 @@ private:
     if (beat_timer) killTimer(beat_timer);
     idle_beats = 0;
     slow_beat = slow;
-    beat_timer = startTimer(slow ? 200 : decoder_on_frame ? 25 : 10, Qt::CoarseTimer);
+    beat_timer = startTimer(slow ? 200 : 25, Qt::CoarseTimer);
   }
 
   void paceBeat()
   {
-    bool idle = decoder_on_frame && !window_visible && !changing && !carplay_busy &&
+    bool idle = !window_visible && !changing && !carplay_busy &&
                 !carplay_requested() && !carplay_stopping();
     if (!idle) {
       if (slow_beat) startBeat(false);
@@ -699,7 +637,7 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
 }
 
 static Shell *active_shell;
-static void dispatch_frame(void) { active_shell->notifyFrame(); }
+void shell_on_frame(void) { active_shell->notifyFrame(); }
 
 static bool connect_sig(QObject *src, const char *sig, QObject *dst, const char *slot,
                         Qt::ConnectionType type = Qt::AutoConnection)
@@ -734,10 +672,10 @@ Shell *shell_create(QQuickView *view)
   shell_meta.d.superdata = qobject_meta_import;
   Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui);
   active_shell = s;
-  if (connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection)) decoder_on_frame = dispatch_frame;
   if (connect_sig(view->object(), "2beforeSynchronizing()", s, "1onSync()", Qt::DirectConnection))
     connect_sig(view->object(), "2frameSwapped()", s, "1onSwapSignal()", Qt::DirectConnection);
-  bool ok = connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
+  bool ok = connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection);
+  ok &= connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
   ok &= gl_view_init() &&
         connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&
         connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);

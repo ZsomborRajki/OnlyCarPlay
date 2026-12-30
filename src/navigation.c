@@ -59,9 +59,7 @@ int map_init(void)
     mark(OFF, APP_VERSION);
     mark(TRY, 0);
   }
-  if (!marked(OFF, APP_VERSION)) return 1;
-  diag_set_map_mode(DIAG_MAP_OFF_PHONE);
-  return 0;
+  return !marked(OFF, APP_VERSION);
 }
 
 void map_allow(int is)
@@ -79,18 +77,16 @@ static void publish(u32 stream)
     if (there) dipo_write_u32(INSIDE(there, key_wanted), 0);
   }
   asks = asks_all = asked_enough = 0;
-  diag_set_map_mode(DIAG_MAP_UNKNOWN);
   cluster_wake();
 }
 
-static void give_up(int why, int for_good)
+static void give_up(int for_good)
 {
   off = for_good ? 1 : -1;
   if (trying) mark(TRY, 0);
   trying = 0;
   if (there) dipo_write_u32(INSIDE(there, on), 0);
   publish(0);
-  diag_set_map_mode(why);
 }
 
 static void failed(int points)
@@ -98,7 +94,7 @@ static void failed(int points)
   failures += points;
   if (failures < MOST_FAILURES) return;
   mark(OFF, APP_VERSION);
-  give_up(DIAG_MAP_OFF_PHONE, 1);
+  give_up(1);
 }
 
 static int make_room(void)
@@ -118,12 +114,11 @@ static int prepare(u32 now)
     return 0;
   }
   if (!room && !make_room()) {
-    give_up(DIAG_MAP_OFF_FAILED, 0);
+    give_up(0);
     there = 0;
     return 0;
   }
   stale = was.came != was.ended ? was.came : 0;
-  diag_on_map_phone(&was.infos);
   return 1;
 }
 
@@ -144,7 +139,6 @@ static void ask_for_key(u32 now)
   if (no_asking || asks >= MOST_ASKS || asks_all >= MOST_ASKS_ALL) {
     if (asks) mark(KEY, 0);
     asked_enough = 1;
-    diag_set_map_mode(DIAG_MAP_OFF_PICTURE);
     return;
   }
   if (dipo_st.session != 4 || carplay_live == CARPLAY_LIVE_ASKING || (int)(now - began_at) < 1000) return;
@@ -155,7 +149,6 @@ static void ask_for_key(u32 now)
   asks++;
   asks_all++;
   dipo_write_u32(INSIDE(there, key_wanted), 1);
-  diag_on_map_ask();
 }
 
 void map_poll(u32 now)
@@ -183,11 +176,6 @@ void map_poll(u32 now)
   }
   if (idle && !told) told = dipo_write_u32(INSIDE(there, on), 1);
   if (!dipo_read(INSIDE(there, is), &is, sizeof is)) return;
-  if (memcmp(&is, &was, sizeof is)) {
-    diag_on_map_phone(&is.infos);
-    diag_handoff(DIAG_MAP_PHONE, is.infos, is.asked, is.came - is.ended);
-  }
-
   if (is.came != was.came) stale = 0;
   if (phone_was && !phone && is.came != is.ended) stale = is.came;
   if (stale) {
@@ -210,7 +198,7 @@ void map_poll(u32 now)
     if (told_at && (held || (int)(now - told_at) > HELD_MS)) {
       told_at = 0;
       if (is.came == told_came) failed(2);
-      else if (++drops >= MOST_FAILURES) give_up(DIAG_MAP_OFF_PHONE, 0);
+      else if (++drops >= MOST_FAILURES) give_up(0);
     }
     held = 0;
   }
@@ -233,7 +221,7 @@ void map_gone(void)
   there = told = armed = phone_was = 0;
   if (off < 0) off = 0;
   if (told_at) failed(2);
-  else if (unseen && (failures += 2) >= MOST_FAILURES) give_up(DIAG_MAP_OFF_PHONE, 0);
+  else if (unseen && (failures += 2) >= MOST_FAILURES) give_up(0);
   told_at = held = stale = 0;
 }
 
@@ -268,7 +256,6 @@ static int lost(void)
 {
   stop();
   need_key = key_missing = 1;
-  diag_on_map_lost();
   return MAP_LOST;
 }
 
@@ -342,10 +329,9 @@ static int decoded(u32 now)
   return MAP_PICTURE;
 }
 
-static int decode(u8 *data, u32 n, map_picture *frame)
+static int decode(u8 *data, u32 n, soft_picture *frame)
 {
   h264_frame info;
-  soft_picture *p = &frame->image;
   if (!h264_parse_avcc(&info, data, n) || !info.valid) return lost();
   if (!info.has_vcl) return MAP_BEHIND;
   if (need_key && !info.has_idr) {
@@ -359,15 +345,12 @@ static int decode(u8 *data, u32 n, map_picture *frame)
     n += config_bytes;
     memcpy(data, config, config_bytes);
   }
-  u64 start = diag_now();
-  if (soft_decode(data, (int)n, p) != 1 || p->w != MAP_W || p->h != MAP_H) return lost();
-  frame->decoded_at = diag_now();
+  if (soft_decode(data, (int)n, frame) != 1 || frame->w != MAP_W || frame->h != MAP_H) return lost();
   need_key = key_missing = 0;
-  diag_on_map_decode(start, frame->decoded_at);
   return decoded(GetTickCount());
 }
 
-int map_next(map_picture *frame)
+int map_next(soft_picture *frame)
 {
   u8 *data = packet + CONFIG_BYTES;
   u32 head[2], bytes;
@@ -385,11 +368,9 @@ int map_next(map_picture *frame)
     return lost();
   }
   at += 8 + bytes;
-  frame->read_at = diag_now();
   if (head[1] == 1) {
     settings(data, head[0]);
     return MAP_BEHIND;
   }
-  diag_on_map_arrive();
   return decode(data, head[0], frame);
 }

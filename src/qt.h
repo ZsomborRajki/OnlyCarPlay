@@ -10,7 +10,7 @@ class QObject;
 
 namespace Qt {
 enum ConnectionType { AutoConnection, DirectConnection, QueuedConnection };
-enum TimerType { PreciseTimer, CoarseTimer, VeryCoarseTimer };
+enum TimerType { CoarseTimer = 1 };
 enum GlobalColor { transparent = 19 };
 }
 
@@ -29,7 +29,7 @@ public:
 };
 
 struct QMetaObject {
-  enum Call { InvokeMetaMethod, ReadProperty, WriteProperty, ResetProperty, QueryPropertyDesignable };
+  enum Call { InvokeMetaMethod };
   class Connection {
   public:
     ~Connection();
@@ -119,7 +119,7 @@ public:
 
 class QQuickView {
 public:
-  enum ResizeMode { SizeViewToRootObject, SizeRootObjectToView };
+  enum ResizeMode { SizeRootObjectToView = 1 };
   explicit QQuickView(QWindow *parent);
   void setSource(const QUrl &url);
   void setResizeMode(ResizeMode mode);
@@ -146,8 +146,8 @@ struct SystemUI_LayoutInfo {
 
 class QIVIBuiltInSystemUI {
 public:
-  enum PausingResult { PausingResultCapture = 0, PausingResultNoCapture = 1 };
-  enum DrawingResult { DrawingResultFirstDrawCompleted = 0, DrawingResultNoDraw = 1 };
+  enum PausingResult { PausingResultNoCapture = 1 };
+  enum DrawingResult { DrawingResultFirstDrawCompleted };
   QIVIBuiltInSystemUI();
   SystemUI_StartUpInfo requestGetStartUpInformation() const;
   SystemUI_LayoutInfo getWidgetAttribute() const;

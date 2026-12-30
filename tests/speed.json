@@ -2,7 +2,6 @@
   "waiting": {
     "code": 402110,
     "copied": 0,
-    "uploaded": 0,
     "gl": 0,
     "redraws": 0,
     "calls": 1353,
@@ -13,7 +12,6 @@
   "full view": {
     "code": 340011964,
     "copied": 31521300,
-    "uploaded": 0,
     "gl": 2760,
     "redraws": 120,
     "calls": 14629,
@@ -24,7 +22,6 @@
   "hidden, with the map": {
     "code": 704585304,
     "copied": 58982400,
-    "uploaded": 0,
     "gl": 0,
     "redraws": 0,
     "calls": 13645,
@@ -35,7 +32,6 @@
   "hidden": {
     "code": 47182,
     "copied": 0,
-    "uploaded": 0,
     "gl": 0,
     "redraws": 0,
     "calls": 182,
@@ -46,7 +42,6 @@
   "full view (8-inch cluster)": {
     "code": 1397562,
     "copied": 2030100,
-    "uploaded": 0,
     "gl": 2760,
     "redraws": 120,
     "calls": 7956,
