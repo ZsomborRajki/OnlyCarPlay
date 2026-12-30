@@ -11,20 +11,20 @@
   },
   "full view": {
     "code": 340011964,
-    "copied": 31521300,
+    "copied": 2030100,
     "gl": 2760,
     "redraws": 120,
-    "calls": 14629,
+    "calls": 8929,
     "wakes": 1074,
     "looks": 975,
     "cluster_writes": 30
   },
   "hidden, with the map": {
     "code": 704585304,
-    "copied": 58982400,
+    "copied": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 13645,
+    "calls": 2245,
     "wakes": 172,
     "looks": 457,
     "cluster_writes": 60

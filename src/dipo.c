@@ -118,7 +118,7 @@ int dipo_write(u32 addr, const void *src, u32 n)
   return ok;
 }
 
-static int dipo_write_u32(u32 addr, u32 v)
+int dipo_write_u32(u32 addr, u32 v)
 {
   return dipo_write(addr, &v, 4);
 }
@@ -785,7 +785,7 @@ int dipo_poll(int refused, int recheck)
   if (dipo_st.session <= 1) unanswered_start = 0;
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
-  carplay_link = refused ? CARPLAY_LINK_CLOSED : (phone ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY);
+  carplay_link = refused ? CARPLAY_LINK_CLOSED : phone ? CARPLAY_LINK_PHONE : dipo_st.client ? CARPLAY_LINK_READY : CARPLAY_LINK_NONE;
   return rival ? DIPO_POLL_RIVAL : DIPO_POLL_OK;
 }
 
@@ -822,6 +822,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
     next = classify_geom(told_blk + 2, 4);
   }
   if (has < 0 || next < 0 || (rate != FRAME_RATE && rate != 30)) return DIPO_SIZE_ERR;
+  if (has || next) dipo_resized = 1;
   if (on == DIPO_SIZES_ON && (!allow_now || carplay_busy)) return DIPO_SIZE_RETRY;
   int full = on != DIPO_SIZES_OFF, visible_full = full;
   if (on && dipo_st.session > 2 && dipo_st.told) {
