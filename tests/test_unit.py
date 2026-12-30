@@ -61,7 +61,7 @@ STORIES = [
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
     "pinch_leftover", "pinch_leftover_ended",
-    "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "layout", "cancel",
+    "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
@@ -9920,6 +9920,23 @@ def early_other():
     Car.unplug()
     advance(1000)
     check("the sizes stay for the next one", sizes_right() and not props["requested"], props)
+
+
+def early_init():
+    seen = set()
+    start(before=lambda: Car.put(Car.CLIENT_PTR, 0, 0), initial_state=4 if STORY == "early_init_full" else 2, wait_ms=100)
+    for _ in range(100):
+        advance(50)
+        seen.add(props.get("car"))
+    check("a DiPO.exe that is still starting is waited for", seen <= {None, 0} and not Car.written, (seen, props))
+    Car.put(Car.CLIENT_PTR, Car.CLIENT, 1)
+    advance(600)
+    Car.connect()
+    advance(900)
+    check("its first iPhone has the full height", Car.size == Car.OURS[:2] and now_is("car", "size") == (2, 2), (Car.size, props))
+
+
+early_init_full = early_init
 
 
 def layout():

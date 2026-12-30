@@ -616,7 +616,7 @@ observed:
       }
     }
     if (polled) {
-      if ((!active || carplay_busy) && !refused && !ending && !carplay_fault()) offer_sizes(&before_poll);
+      if ((!active || carplay_busy) && carplay_link > 0 && !ending && !carplay_fault()) offer_sizes(&before_poll);
       if (adapter) hold_adapter(now);
       if (camera_back || shown || is_requested() || retry_ms) track_camera(now);
       if (live_open) ring_on_poll(active, dipo_st.stream);
