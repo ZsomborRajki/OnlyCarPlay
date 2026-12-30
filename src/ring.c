@@ -23,7 +23,9 @@ static u32 guard_put;
 static int guard_valid;
 
 static u32 ring_at, ring_seen, ring_behind;
-static u32 release_at, release_bytes;
+static u32 release_at, release_bytes, release_progress;
+static u8 release_tail[16];
+static int release_retry;
 static int release_valid, native_reader;
 static u32 cover_bytes, cover_mark_ts;
 static u32 scan_at, scan_end;
@@ -113,12 +115,15 @@ void ring_wait(DWORD ms)
   else Sleep(ms);
 }
 
-void ring_capture_release(void)
+void ring_capture_release(int retry)
 {
-  player_policy = PLAYER_ALL;
+  release_retry = retry;
+  if (!retry) player_policy = PLAYER_ALL;
+  release_progress = GetTickCount();
   release_at = ring_mem->put;
   release_bytes = 0;
   release_valid = release_at <= RING_SIZE && !(release_at & 3);
+  if (release_valid) ring_copy_out(release_tail, release_at, RING_SIZE - sizeof release_tail, sizeof release_tail);
 }
 
 void ring_track_release(void)
@@ -126,9 +131,16 @@ void ring_track_release(void)
   if (!release_valid) return;
   u32 put = ring_mem->put;
   u32 bytes = (put + RING_SIZE - release_at) % RING_SIZE;
-  if (put > RING_SIZE || (put & 3) || bytes < release_bytes || ring_mem->used >= RING_SIZE)
+  u32 now = GetTickCount();
+  u8 tail[sizeof release_tail];
+  ring_copy_out(tail, release_at, RING_SIZE - sizeof tail, sizeof tail);
+  if (memcmp(tail, release_tail, sizeof tail) || put > RING_SIZE || (put & 3) || bytes < release_bytes || ring_mem->used >= RING_SIZE ||
+      (release_retry && release_bytes && now - release_progress > 400)) {
     release_valid = 0;
-  else release_bytes = bytes;
+    return;
+  }
+  if (bytes != release_bytes) release_progress = now;
+  release_bytes = bytes;
 }
 
 int ring_open(void)
@@ -186,6 +198,7 @@ int ring_open_replacement(void)
   native_reader = 1;
   player_policy = PLAYER_ALL;
   ring_track_release();
+  diag_handoff(DIAG_USB_BUFFER, release_retry, release_valid ? release_bytes : 0, release_valid);
   if (release_valid) {
     ring_at = release_at;
     ring_behind = release_bytes;
