@@ -471,7 +471,7 @@ static int is_taken(u32 word)
 
 int dipo_cover_last(void)
 {
-  return ipc_words_stay && ipc_q && !ipc_q->data[0] && is_taken(ipc_q->data[1]);
+  return ipc_words_stay && ipc_q && !(ipc_q->data[0] & 0xFFFF) && is_taken(ipc_q->data[1]);
 }
 
 static int may_end_loan(void) { return !dipo_cover_last(); }

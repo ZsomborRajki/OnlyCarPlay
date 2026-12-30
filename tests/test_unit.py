@@ -1705,7 +1705,7 @@ class Car:
 
     def menu(v):
         Car.waits = False
-        w32(Car.QUEUE + 20, 0, v)
+        w32(Car.QUEUE + 20, 0x1E0000, v)
         Car.event(lambda: Car.said(v))
 
     def said(v):
