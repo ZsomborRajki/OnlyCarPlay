@@ -861,9 +861,9 @@ int gl_view_release_direct(void)
     if (now - start >= DIRECT_RELEASE_WAIT_MS) break;
     if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE) &&
         __atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) &&
-        decoder_on_frame && now - last_poke >= 50u) {
+        now - last_poke >= 50u) {
       last_poke = now;
-      decoder_on_frame();
+      shell_on_frame();
     }
     u32 rem = DIRECT_RELEASE_WAIT_MS - (now - start);
     u32 step = rem < 20u ? rem : 20u;

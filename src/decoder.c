@@ -70,7 +70,6 @@ static HANDLE ev_work, ev_room, ev_state, ev_filled;
 
 volatile unsigned decoder_frames;
 volatile int decoder_failed;
-void (*volatile decoder_on_frame)(void);
 
 typedef struct {
   u8 *buf;
@@ -634,7 +633,7 @@ static void publish_batch(omx_buf **batch, u32 count)
   frame_ts[k] = ts;
   decoder_frames++;
   sys_lock_leave(&dec_lock);
-  if (decoder_on_frame) decoder_on_frame();
+  shell_on_frame();
 }
 
 static DWORD capture_thread(void *unused)

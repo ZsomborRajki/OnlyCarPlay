@@ -532,7 +532,7 @@ private:
   void onBeat()
   {
     if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) &&
-        ++render_beats >= (decoder_on_frame ? 12 : 30) &&
+        ++render_beats >= 12 &&
         __atomic_exchange_n(&render_pending, 0, __ATOMIC_ACQ_REL) &&
         shown_key && window_visible && !changing && carplay_is_showing()) {
       seen_frames = decoder_frames;
@@ -559,8 +559,7 @@ private:
     }
     tryAutoLaunch();
     if (shown_key != pictureKey()) syncPicture();
-    if (!decoder_on_frame) onFrame();
-    if (!slow_beat && beats++ % (decoder_on_frame ? 8u : 20u)) return;
+    if (!slow_beat && beats++ % 8u) return;
     paceBeat();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
@@ -582,12 +581,12 @@ private:
     if (beat_timer) killTimer(beat_timer);
     idle_beats = 0;
     slow_beat = slow;
-    beat_timer = startTimer(slow ? 200 : decoder_on_frame ? 25 : 10, Qt::CoarseTimer);
+    beat_timer = startTimer(slow ? 200 : 25, Qt::CoarseTimer);
   }
 
   void paceBeat()
   {
-    bool idle = decoder_on_frame && !window_visible && !changing && !carplay_busy &&
+    bool idle = !window_visible && !changing && !carplay_busy &&
                 !carplay_requested() && !carplay_stopping();
     if (!idle) {
       if (slow_beat) startBeat(false);
@@ -638,7 +637,7 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
 }
 
 static Shell *active_shell;
-static void dispatch_frame(void) { active_shell->notifyFrame(); }
+void shell_on_frame(void) { active_shell->notifyFrame(); }
 
 static bool connect_sig(QObject *src, const char *sig, QObject *dst, const char *slot,
                         Qt::ConnectionType type = Qt::AutoConnection)
@@ -673,10 +672,10 @@ Shell *shell_create(QQuickView *view)
   shell_meta.d.superdata = qobject_meta_import;
   Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui);
   active_shell = s;
-  if (connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection)) decoder_on_frame = dispatch_frame;
   if (connect_sig(view->object(), "2beforeSynchronizing()", s, "1onSync()", Qt::DirectConnection))
     connect_sig(view->object(), "2frameSwapped()", s, "1onSwapSignal()", Qt::DirectConnection);
-  bool ok = connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
+  bool ok = connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection);
+  ok &= connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
   ok &= gl_view_init() &&
         connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&
         connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);

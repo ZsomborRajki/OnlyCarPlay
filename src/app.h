@@ -86,7 +86,6 @@ enum {
 
 extern volatile int decoder_failed;
 extern volatile unsigned decoder_frames;
-extern void (*volatile decoder_on_frame)(void);
 
 enum {
   DECODER_MAX_DIRECT = 32
@@ -124,6 +123,8 @@ void gl_view_shutdown(void);
 extern volatile int gl_view_state;
 
 void touch_on_press(u32 point);
+
+void shell_on_frame(void);
 
 void map_rows_to_bgra(u32 *dst0, u32 *dst1, const u8 *y0, const u8 *y1, const u8 *u, const u8 *v, int count);
 
