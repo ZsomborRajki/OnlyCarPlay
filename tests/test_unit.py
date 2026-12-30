@@ -72,7 +72,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
-    "inactivewait", "waitingpoll", "waitingconnect", "picturewait", "hiddenidle",
+    "inactivewait", "waitingpoll", "waitingconnect", "picturewait", "hiddenidle", "hiddenreplug",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -7063,6 +7063,27 @@ def hiddenidle():
     live()
     check("the sleeping guard hides the first picture of the next session", Car.played == Car.lost == 0,
           (Car.played, Car.lost))
+
+
+def hiddenreplug():
+    library_on()
+    library_phone()
+    place(3)
+    advance(100)
+    place(2)
+    advance(1500)
+    told = []
+    for k in range(8):
+        Library.listens = False
+        Car.unplug()
+        advance(3000 + 41 * k)
+        Library.server()
+        advance(150)
+        Library.hello()
+        told.append(len(hid_fields(Library.info()["screen"])))
+        Car.connect()
+        advance(1500)
+    check("every iPhone that connects while the app is hidden hears of two fingers", told == [2] * 8, told)
 
 
 def cameratouch():

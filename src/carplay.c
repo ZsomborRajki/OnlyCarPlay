@@ -379,7 +379,7 @@ static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
   if (!active && !wanted) {
     if (camera_back >= CAMERA_OVER) return ACTIVE_POLL_MS;
     u32 idle = GetTickCount() - looked;
-    return factory_until || try_started_at || idle >= IDLE_POLL_MS - 100 ? 100 : IDLE_POLL_MS - idle;
+    return dipo_st.session != 4 || factory_until || try_started_at || idle >= IDLE_POLL_MS - 100 ? 100 : IDLE_POLL_MS - idle;
   }
   if (!wait_for_poll || !wanted || ending || (dipo_st.stream && wait_for_poll != WAIT_PICTURE)) return 4;
   u32 elapsed = GetTickCount() - looked;
