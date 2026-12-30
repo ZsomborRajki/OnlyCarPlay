@@ -404,7 +404,7 @@ void dipo_forget(void)
   handoff_screen = 0;
   claimed_screen = 0;
   full_input = offered_full = 0;
-  carplay_busy = 0;
+  carplay_busy = carplay_size = 0;
   dipo_owned_input = input_rect.addr = thread_rect.addr = 0;
   dipo_close();
 }
@@ -767,7 +767,7 @@ int dipo_poll(int refused, int recheck)
   if (!read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
   if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
   if (next.session < dipo_st.session) full_input = 0;
-  if (next.session > 1 && dipo_st.session <= 1 && dipo_resized) full_input = next.input;
+  if (next.session > 2 && dipo_st.session <= 2 && dipo_resized) full_input = next.input;
   next.selected = next.status == SAID_CARPLAY || (dipo_st.selected && next.status == dipo_st.status);
   if (!recheck) track_loan(&next, refused);
   dipo_st = next;
@@ -785,7 +785,7 @@ int dipo_poll(int refused, int recheck)
   if (dipo_st.session <= 1) unanswered_start = 0;
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
-  carplay_link = refused ? CARPLAY_LINK_CLOSED : (phone ? CARPLAY_LINK_PHONE : CARPLAY_LINK_READY);
+  carplay_link = refused ? CARPLAY_LINK_CLOSED : phone ? CARPLAY_LINK_PHONE : dipo_st.client ? CARPLAY_LINK_READY : CARPLAY_LINK_NONE;
   return rival ? DIPO_POLL_RIVAL : DIPO_POLL_OK;
 }
 
@@ -822,17 +822,18 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
     next = classify_geom(told_blk + 2, 4);
   }
   if (has < 0 || next < 0 || (rate != FRAME_RATE && rate != 30)) return DIPO_SIZE_ERR;
-  if (on && (!allow_now || carplay_busy)) return DIPO_SIZE_RETRY;
-  int visible_full = on;
-  if (on && dipo_st.session > 1 && dipo_st.told) {
-    visible_full = carplay_w == FULL_W ? (carplay_h == FULL_H) : has;
+  if (has || next) dipo_resized = 1;
+  if (on == DIPO_SIZES_ON && (!allow_now || carplay_busy)) return DIPO_SIZE_RETRY;
+  int full = on != DIPO_SIZES_OFF, visible_full = full;
+  if (on && dipo_st.session > 2 && dipo_st.told) {
+    visible_full = carplay_w == FULL_W ? carplay_h == FULL_H : has || dipo_full_phone();
   }
-  const u32 *future = on ? full_geom : stock_geom;
+  const u32 *future = full ? full_geom : stock_geom;
   const u32 *visible = visible_full ? full_geom : stock_geom;
-  int update_told = dipo_st.told && (next != on || rate != FRAME_RATE);
+  int update_told = dipo_st.told && (next != full || rate != FRAME_RATE);
   int update_settings = has != visible_full || cur[5] != FRAME_RATE;
   if ((update_told || update_settings) && dipo_st.owner_pending && !read_owner(&dipo_st)) return DIPO_UNAVAILABLE;
-  if (on && (recheck || !dipo_taken || dipo_st.status != dipo_prev_status || update_told || update_settings)) {
+  if (on == DIPO_SIZES_ON && (recheck || !dipo_taken || dipo_st.status != dipo_prev_status || update_told || update_settings)) {
     int status = dipo_check_status(dipo_st.status, recheck);
     if (status != 1) return status ? status : DIPO_SIZE_RETRY;
   }
@@ -850,7 +851,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
   int ok = 1;
   if (update_told) {
     dipo_resized = 1;
-    ok = (next == on || dipo_write(dipo_st.told + 0x18, future, sizeof next_g)) &&
+    ok = (next == full || dipo_write(dipo_st.told + 0x18, future, sizeof next_g)) &&
          (rate == FRAME_RATE || dipo_write_u32(dipo_st.told + 0x10, FRAME_RATE)) &&
          dipo_read(dipo_st.told + 0x18, next_g, sizeof next_g) &&
          !memcmp(next_g, future, sizeof next_g) &&
@@ -864,7 +865,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
         memcmp(cur, visible, sizeof cur)) return DIPO_SIZE_ERR;
   }
   if (!ok) return DIPO_SIZE_ERR;
-  if (on && dipo_st.session > 1) {
+  if (on && dipo_st.session > 2) {
     if (carplay_w == FULL_W || offered_full) full_input = carplay_w == FULL_W && carplay_h != FULL_H ? 0 : dipo_st.input;
   } else offered_full = on && !update_told && !update_settings;
   return on ? (visible_full ? 2 : 1) : 0;

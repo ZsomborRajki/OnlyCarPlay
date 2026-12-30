@@ -397,6 +397,7 @@ private:
       else if (count_start() && sys_spawn_thread(reopen_app, 0, 251)) reopen_refused = 0;
     }
     bool opening = fault && reopened_at && !reopen_refused && (int)(GetTickCount() - reopened_at) < REOPEN_MS;
+    if (fault && reopened_at && !opening) carplay_set_wanted(CARPLAY_STOP);
     setProp(P_FAULT, "fault", opening ? -1 : fault);
   }
 
