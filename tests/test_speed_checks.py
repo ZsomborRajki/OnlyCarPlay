@@ -1,5 +1,4 @@
 import json
-import struct
 import unittest
 from unittest.mock import patch
 
@@ -19,37 +18,27 @@ def phase(frames=120, mirroring=True, kind=2):
 
 
 class SpeedChecks(unittest.TestCase):
-    def test_wrong_mip_level_leaves_stale_draws(self):
+    def test_stale_texture_draws(self):
         g = phase(120, False, kind=1)
         trace = FrameTrace()
-        for texture in (11, 13):
-            trace.bind(0x0DE1, texture)
-            trace.upload(0x0DE1, 0, (748, 856, struct.pack("<II", 0, 98 if texture == 11 else 99)))
+        frames = {11: 98, 13: 99}
         for i, render in enumerate(g["renders"]):
             trace.bind(0x0DE1, 11 if i % 2 == 0 else 13)
-            trace.upload(0x0DE1, 1, (748, 856, struct.pack("<II", 0, render[0])), sub=True)
-            render[0] = trace.sampled()
-            self.assertEqual(render[0], 98 + i % 2)
+            render[0] = frames[trace.sampled()]
         with self.assertRaisesRegex(ValueError, "expected frame 100, decoded 100, drew 98"):
             speed.validate("full view (8-inch cluster)", g)
 
     def test_draw_samples_unit_zero_binding(self):
         trace = FrameTrace()
         trace.bind(0x0DE1, 11)
-        trace.upload(0x0DE1, 0, (748, 856, struct.pack("<II", 0, 100)))
         trace.unit = 0x84C1
         trace.bind(0x0DE1, 13)
-        trace.upload(0x0DE1, 0, (748, 856, struct.pack("<II", 0, 101)))
-        self.assertEqual(trace.sampled(), 100)
+        self.assertEqual(trace.sampled(), 11)
         trace.unit = 0x84C0
         trace.bind(0x0DE1, 13)
-        self.assertEqual(trace.sampled(), 101)
-        trace.upload(0x0DE1, 0, (748, 856, struct.pack("<II", 0, 102)), sub=True)
-        self.assertEqual(trace.sampled(), 102)
-        trace.bind(0x0DE1, 11)
-        self.assertEqual(trace.sampled(), 100)
+        self.assertEqual(trace.sampled(), 13)
         trace.bind(0x0DE1, 0)
-        self.assertIsNone(trace.sampled())
+        self.assertEqual(trace.sampled(), 0)
 
     def test_require_exact_windows(self):
         for count in (0, 108, 114, 119, 121):

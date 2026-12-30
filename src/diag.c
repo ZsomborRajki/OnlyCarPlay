@@ -135,6 +135,9 @@ typedef struct {
 typedef BOOL (*qpc_fn)(u64 *);
 
 static sys_lock diag_lock, clock_lock, flush_lock;
+#if IPLAYVIEW_GRAPHICS_DIAG
+static sys_lock export_lock;
+#endif
 static int diag_ready;
 static qpc_fn qpc_counter, qpc_freq_fn;
 static u64 clock_freq = 1000u;
@@ -313,6 +316,9 @@ void diag_init(void)
   sys_lock_init(&diag_lock);
   sys_lock_init(&clock_lock);
   sys_lock_init(&flush_lock);
+#if IPLAYVIEW_GRAPHICS_DIAG
+  sys_lock_init(&export_lock);
+#endif
   HANDLE core = sys_load_dll("coredll.dll");
   if (core) {
     qpc_counter = (qpc_fn)sys_sym(core, "QueryPerformanceCounter");
@@ -739,23 +745,47 @@ static u32 find_next_entry(const char *buf, u32 len)
   return 0;
 }
 
+static u32 read_log(const wchar_t *path, char *buf)
+{
+  u32 kept = 0;
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if (h != INVALID_HANDLE_VALUE) {
+    DWORD sz = GetFileSize(h, 0), got = 0;
+    if (sz > 0 && sz <= DIAG_FILE_CAP && ReadFile(h, buf, sz, &got, 0) && got == sz) {
+      kept = got;
+    }
+    CloseHandle(h);
+  }
+  if (kept < 19u || memcmp(buf, "=== iPlayView diag ", 19u) != 0 || buf[kept - 1u] != '\n') {
+    kept = 0;
+  }
+  return kept;
+}
+
+#if IPLAYVIEW_GRAPHICS_DIAG
+DWORD export_performance(void *unused)
+{
+  (void)unused;
+  if (!diag_ready || !g_data_dir) return 0;
+  static char snapshot[DIAG_FILE_CAP];
+  wchar_t path[320];
+  wsprintfW(path, L"%sdiag.txt", g_data_dir);
+  sys_lock_enter(&export_lock);
+  sys_lock_enter(&flush_lock);
+  u32 size = read_log(path, snapshot);
+  sys_lock_leave(&flush_lock);
+  if (size) export_report(L"performance", snapshot, size);
+  sys_lock_leave(&export_lock);
+  return 0;
+}
+#endif
+
 static void write_bounded_log(const char *entry, u32 entry_len)
 {
   wchar_t path[320];
   if (!g_data_dir || !entry_len || entry_len > DIAG_FILE_CAP) return;
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
-  u32 kept = 0;
-  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-  if (h != INVALID_HANDLE_VALUE) {
-    DWORD sz = GetFileSize(h, 0), got = 0;
-    if (sz > 0 && sz <= DIAG_FILE_CAP && ReadFile(h, diag_file_buf, sz, &got, 0) && got == sz) {
-      kept = got;
-    }
-    CloseHandle(h);
-  }
-  if (kept < 19u || memcmp(diag_file_buf, "=== iPlayView diag ", 19u) != 0 || diag_file_buf[kept - 1u] != '\n') {
-    kept = 0;
-  }
+  u32 kept = read_log(path, diag_file_buf);
   while (kept > 0 && kept + entry_len > DIAG_FILE_CAP) {
     u32 next = find_next_entry(diag_file_buf, kept);
     if (!next || next >= kept) {
@@ -829,6 +859,9 @@ void diag_flush(void)
   u32 entry_len = format_summary(&s, diag_entry, sizeof diag_entry);
   write_bounded_log(diag_entry, entry_len);
   sys_lock_leave(&flush_lock);
+#if IPLAYVIEW_GRAPHICS_DIAG
+  sys_spawn_thread(export_performance, 0, 64 * 1024, 253);
+#endif
 }
 
 #endif

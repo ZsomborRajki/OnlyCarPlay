@@ -17,7 +17,11 @@ from ihu.toolchain import pe_info
 OUT = ROOT / "build" / "iplayview"
 PACKAGE = OUT / "pkg"
 APP = manifest.read_conf(ROOT / "app" / "app.conf")
+GRAPHICS = (OUT / "graphics-diag").exists() and (OUT / "graphics-diag").read_text() == "1"
+DIAG = (OUT / "diag").exists() and (OUT / "diag").read_text() == "1"
 VERSION = APP["VersionName"]
+if GRAPHICS:
+    VERSION += "-graphics-perf" if DIAG else "-graphics"
 EXE = APP["ViewProcess"]
 ICONS = {"app_pane.png": 84, "icon.png": 84, "mini.png": 80, "tile_icon.png": 176}
 COPIES = {
@@ -98,11 +102,17 @@ class PackageTests(unittest.TestCase):
         for removed in (
             b"pairedTouch", b"pairHid", b"pairState", b"Removal", b"closeAsked()",
             b"Lysview", b"clusterMode", b"clusterTrim", b"settingsOpen",
+            b"glBufferData", b"glVertexAttribPointer", b"glGetVertexAttribiv", b"glGenVertexArraysOES",
+            b"glBeginQueryEXT", b"glDiscardFramebufferEXT", b"samplerExternalOES", b"texture2D(",
             b"cluster.cfg", b"cluster.next", b"cluster.bak", b"glBlendFuncSeparate",
         ):
             self.assertNotIn(removed, exe)
-        diag_flag = OUT / "diag"
-        if not (diag_flag.exists() and diag_flag.read_text() == "1"):
+        for name in (b"#version 300 es", b"gl_VertexID", b"texelFetch", b"glBindSampler"):
+            self.assertIn(name, exe)
+        for name in (b"glGetStringi", b"eglQueryString", b"glGenVertexArrays", b"glFenceSync", "graphics.txt".encode("utf-16le")):
+            self.assertEqual(name in exe, GRAPHICS, name)
+        self.assertEqual("performance".encode("utf-16le") in exe, GRAPHICS and DIAG)
+        if not DIAG:
             for diag_str in (b"diag.txt", b"diag.nomirror", b"iPlayView diag"):
                 self.assertNotIn(diag_str, exe)
 

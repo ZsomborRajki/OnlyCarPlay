@@ -45,7 +45,7 @@ class AllocationProfile:
             self.peak_by_kind[kind] = max(self.peak_by_kind[kind], self.sizes()[kind])
 
     def invalidate(self):
-        self.live = {k: v for k, v in self.live.items() if k[0] not in ("vbo", "texture")}
+        self.live = {k: v for k, v in self.live.items() if k[0] != "texture"}
 
     def record(self, name, result, arg, read, drawn):
         if name == "LocalAlloc" and result:
@@ -61,13 +61,9 @@ class AllocationProfile:
             self.add("mirror", result, arg(0) * arg(1) * 4)
         elif name == "NGFX_DeletePixmapSurface" and result:
             del self.live["mirror", arg(0)]
-        elif name == "glBufferData":
-            self.add("vbo", drawn["abuf"], arg(1))
-        elif name == "glDeleteBuffers":
-            del self.live["vbo", read(arg(1))]
         elif name == "glTexImage2D":
-            assert arg(6) == 0x1908
-            self.add("texture", drawn["bind"], arg(3) * arg(4) * 4)
+            size = arg(3) * arg(4) * {0x1903: 1, 0x8227: 2, 0x1908: 4}[arg(6)]
+            self.add("texture", drawn["bind"], size)
         elif name == "glDeleteTextures":
             for i in range(arg(0)):
                 self.live.pop(("texture", read(arg(1) + 4 * i)), None)

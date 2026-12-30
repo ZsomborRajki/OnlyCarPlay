@@ -97,3 +97,29 @@ int sys_write_file(const wchar_t *path, const void *data, DWORD n)
   CloseHandle(h);
   return ok;
 }
+
+#if IPLAYVIEW_GRAPHICS_DIAG
+static int usb_mount(const wchar_t *name)
+{
+  if (name[0] != L'U' || name[1] != L'H' || !name[2]) return 0;
+  for (int i = 2; name[i]; i++) {
+    if (name[i] < L'0' || name[i] > L'9') return 0;
+  }
+  return 1;
+}
+
+void export_report(const wchar_t *name, const void *data, DWORD size)
+{
+  wchar_t path[320];
+  WIN32_FIND_DATAW fd;
+  HANDLE search = FindFirstFileW(L"\\UH*", &fd);
+  if (search != INVALID_HANDLE_VALUE) {
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !usb_mount(fd.cFileName)) continue;
+      wsprintfW(path, L"\\%s\\iPlayView-%s.txt", fd.cFileName, name);
+      if (sys_write_file(path, data, size)) break;
+    } while (FindNextFileW(search, &fd));
+    FindClose(search);
+  }
+}
+#endif

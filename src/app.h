@@ -23,6 +23,12 @@ void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
 void *sys_sym(HANDLE dll, const char *name);
+#if IPLAYVIEW_GRAPHICS_DIAG
+void export_report(const wchar_t *name, const void *data, DWORD size);
+#if IPLAYVIEW_DIAG
+DWORD export_performance(void *unused);
+#endif
+#endif
 int sys_write_file(const wchar_t *path, const void *data, DWORD n);
 
 enum {
@@ -129,6 +135,10 @@ int decoder_begin_mirror_flip(mirror_generation generation, u8 *pixels, size_t b
 int decoder_end_mirror_flip(void);
 
 int gl_view_init(void);
+int gl_view_context_ready(void);
+#if IPLAYVIEW_GRAPHICS_DIAG
+int gl_view_can_play(void);
+#endif
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_set_visible(int visible);
 void gl_view_invalidate(void);
