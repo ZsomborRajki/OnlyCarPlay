@@ -114,7 +114,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
     "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
-    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_library", "map_restore_retry", "map_allocation",
+    "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -838,7 +838,7 @@ def on_call(_uc, at, _size, _):
             if base_a <= addr < base_a + blk_n:
                 protect, kind, r = 0x04, 0x20000, sz
                 if addr in Cluster.buffers.values():
-                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY == "clustershortmap")
+                    blk_n = addr - base_a + 640 * 480 * 4 - (STORY in ("clustershortmap", "map_adapter_shortmap"))
                     if STORY == "clusterbadquery":
                         r = 0
                         break
@@ -7441,6 +7441,21 @@ def map_adapter():
 
 
 map_adapter_early = map_adapter
+
+
+def map_adapter_shortmap():
+    start(before=lambda: Car.put(Car.SESSION, 2), wait_ms=900)
+    place(4)
+    advance(1500)
+    Car.connect()
+    live()
+    check("the driver display cannot be used", until(lambda: Cluster.next_phys > 0x82000000 and not Cluster.reserved, 1500) and
+          not Cluster.writes)
+    Car.unplug(2)
+    advance(1500)
+    Library.told = {}
+    Car.connect()
+    check("the adapter's next connection is not told of a second screen", Library.told and not Map.offered())
 
 
 def map_library():

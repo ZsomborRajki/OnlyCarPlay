@@ -185,7 +185,7 @@ void map_poll(u32 now)
 {
   static u32 looked, silenced;
   counters is;
-  int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 1;
+  int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 2;
   if (!phone) publish(0);
   if (!there && (off || display <= 0) && into_at && into_has_map && silenced != into_at &&
       dipo_write(into_at + OFFSET(on), NONE, 4)) silenced = into_at;
@@ -204,7 +204,7 @@ void map_poll(u32 now)
     armed |= carplay_requested();
     if (!armed || !prepare(now)) return;
   }
-  if (carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 2 && !told) told = tell(1);
+  if (idle && !told) told = tell(1);
   if (!dipo_read(AT(infos), &is, sizeof is)) return;
   if (is.came != was.came) stale = 0;
   if (phone_was && !phone && is.came != is.ended) stale = is.came;
