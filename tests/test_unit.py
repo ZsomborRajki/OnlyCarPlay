@@ -51,7 +51,7 @@ STORIES = [
     "usb_settle", "usb_settle_stage", "usb_settle_input", "usb_settle_preconnected",
     "usb_settle_home", "usb_settle_cancel", "usb_settle_camera", "usb_settle_call", "usb_settle_unplug", "usb_settle_lent",
     "usb_retry", "usb_retry_lag", "usb_retry_repeat", "usb_retry_native", "usb_retry_silent", "usb_retry_released",
-    "usb_retry_delayed", "usb_retry_early", "usb_retry_recent", "usb_retry_extra",
+    "usb_retry_delayed", "usb_retry_short_silent", "usb_retry_early", "usb_retry_recent", "usb_retry_extra",
     "usb_retry_home", "usb_retry_cancel", "usb_retry_camera", "usb_retry_call", "usb_retry_unplug",
     "usb_retry_will", "usb_retry_hidden", "usb_retry_partial", "usb_retry_owner", "usb_retry_rival",
     "usb_retry_identity", "usb_retry_pending", "usb_retry_menu", "usb_retry_stock", "usb_retry_long",
@@ -3602,6 +3602,7 @@ def usb_retry():
     start(initial_state=4, wait_ms=19213)
     burst, claim_ms, quiet_ms = {
         "delayed": (4, 3400, 1898),
+        "short_silent": (4, 3400, 1898),
         "early": (4, 2700, 1898),
         "recent": (4, 3400, 1400),
         "extra": (5, 3400, 1898),
@@ -3711,7 +3712,7 @@ def usb_retry():
                 Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
         Car.on_read = changed_before_resize
     grant = kind in ("replay", "silent_grant", "current", "wrapped", "loading", "no_key")
-    if not grant and kind not in ("usb_retry", "delayed", "lag", "repeat", "silent", "native", "released", "empty"):
+    if not grant and kind not in ("usb_retry", "delayed", "short_silent", "lag", "repeat", "silent", "native", "released", "empty"):
         advance(1300)
         if kind == "will":
             emit("notifyDidSetWidgetState()")
@@ -3732,7 +3733,7 @@ def usb_retry():
         Car.first_burst = 4
     elif kind == "current":
         Car.first_burst = 100
-    elif kind in ("silent", "silent_grant"):
+    elif kind in ("silent", "silent_grant", "short_silent"):
         Car.phone_sends = False
     elif kind == "empty":
         Car.picture_delay = 20000
@@ -3747,25 +3748,42 @@ def usb_retry():
         check("an empty stream cannot extend the hold or trigger a third attempt",
               not props["requested"] and not Car.stream and not requests and Car.says == [3, 3, 6], props)
         return
-    if kind not in ("silent", "silent_grant"):
+    if kind not in ("silent", "silent_grant", "short_silent"):
         check("new full-height video arrives before the recorded takeover",
               now_is("live", "pictureHeight") == (2, 856) and Decoder.made > 4, props)
-    if grant or kind in ("repeat", "silent", "native"):
-        emit("notifyWillSetWidgetState()")
-        if kind == "replay":
-            Car.car_takes(0)
-        advance(284)
-        emit("notifyWillSetWidgetState()")
-        advance(200)
-        Car.phone_sends = True
-        Car.said(3)
-        Car.phone_takes()
-        advance(248)
+    if grant or kind in ("repeat", "silent", "short_silent", "native"):
+        if kind == "short_silent":
+            advance(loss + 1702 - now)
+            check("the retry remains silent until the factory takeover",
+                  not Car.stream and Decoder.made == 4 and not requests, props)
+            Car.put(owner, 3)
+            advance(loss + 1759 - now)
+            emit("notifyWillSetWidgetState()")
+            advance(loss + 1866 - now)
+            Car.phone_sends = True
+            Car.phone_takes()
+            advance(loss + 2030 - now)
+            emit("notifyWillSetWidgetState()")
+            advance(loss + 2309 - now)
+            Car.said(3)
+            advance(loss + 2419 - now)
+        else:
+            emit("notifyWillSetWidgetState()")
+            if kind == "replay":
+                Car.car_takes(0)
+            advance(284)
+            emit("notifyWillSetWidgetState()")
+            advance(200)
+            Car.phone_sends = True
+            Car.said(3)
+            Car.phone_takes()
+            advance(248)
+        takeover = now
         layout = LAYOUTS[7]
         emit("notifyDidSetWidgetState()")
-        advance(590)
+        advance(loss + 2986 - now if kind == "short_silent" else 590)
         check("a forced layout 7 still gets one return request within the recorded shutdown window",
-              len(requests) == 1 and loss + 2310 <= requests[0] < loss + 2700 and
+              len(requests) == 1 and takeover <= requests[0] < takeover + 390 and
               not props["requested"] and not props["pictureHeight"] and Car.stream and Car.says == [3, 3],
               (props, requests, Car.says))
         if grant:
@@ -3792,7 +3810,8 @@ def usb_retry():
         host_quit()
         check("the factory stream remains in control through a clean host exit",
               until(lambda: gui not in threads, 1200) and exit_state.get("rc") == 0 and
-              exit_state["stream"] and exit_state["owner"] == exit_state["status"] == 3, exit_state)
+              exit_state["stream"] and exit_state["owner"] == exit_state["status"] == 3 and
+              len(Car.asked_phone) == 2 and Car.says == [3, 3] and len(requests) == 1, exit_state)
         return
     if kind == "released":
         Car.car_takes(0)
@@ -3818,7 +3837,7 @@ def usb_retry():
 
 usb_retry_replay = usb_retry_silent_grant = usb_retry_current = usb_retry_wrapped = usb_retry_loading = usb_retry_no_key = usb_retry
 usb_retry_lag = usb_retry_repeat = usb_retry_native = usb_retry_silent = usb_retry_released = usb_retry
-usb_retry_delayed = usb_retry_early = usb_retry_recent = usb_retry_extra = usb_retry
+usb_retry_delayed = usb_retry_short_silent = usb_retry_early = usb_retry_recent = usb_retry_extra = usb_retry
 usb_retry_home = usb_retry_cancel = usb_retry_camera = usb_retry_call = usb_retry_unplug = usb_retry
 usb_retry_will = usb_retry_hidden = usb_retry_partial = usb_retry_owner = usb_retry_rival = usb_retry
 usb_retry_identity = usb_retry_pending = usb_retry_menu = usb_retry_stock = usb_retry_long = usb_retry
