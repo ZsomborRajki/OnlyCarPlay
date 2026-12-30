@@ -331,7 +331,7 @@ static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
   u32 resume_retry = 0;
-  int rival = 0;
+  int rival = 0, draining_disconnect = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -370,7 +370,7 @@ static DWORD carplay_worker(void *unused)
       covered_at = 0;
       finish_request(ready, &rival);
     }
-    int wait_cluster = ((draining && !ending) || rival || release_after_loss) && !cluster_released();
+    int wait_cluster = ((draining_disconnect && !ending) || rival || release_after_loss) && !cluster_released();
     if (wait_cluster && !draining) {
       draining = 1;
       drain_started = GetTickCount();
@@ -388,6 +388,7 @@ static DWORD carplay_worker(void *unused)
         diag_flush();
       }
     }
+    if (!draining) draining_disconnect = 0;
     if (release_after_loss) {
       if (draining) continue;
       release_after_loss = 0;
@@ -509,6 +510,7 @@ observed:
     if (!is_requested()) continue;
     if (live_open && dipo_st.session <= 1) {
       live_open = lent = resuming = 0;
+      draining_disconnect = 1;
       end_session(CARPLAY_LIVE_IDLE);
       looked = now - 250;
       continue;
