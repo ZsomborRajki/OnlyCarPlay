@@ -2637,7 +2637,7 @@ Library.CALLS.update({
 
 
 class Map:
-    data = OUT.parents[1] / "third_party/carplay-core/tests/data"
+    data = Path(__file__).parent
     on = False
     reads, slow, slowed = 0, 0, None
     drawn = []
