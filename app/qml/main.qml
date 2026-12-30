@@ -20,13 +20,14 @@ Item {
     property int live: 0
     property int pictureHeight: 0
     property int launching: 0
+    property int fault: 0
 
     signal fullScreenAsked()
     signal command(int what, int value)
 
     property bool compact: layoutState === 3
     property bool full: layoutState === 4 && safeX === 10 && safeY === 56 && safeWidth === 748 && safeHeight === 856
-    property bool showing: full && !covered && !stopping && !reconnecting && live === 2 && pictureHeight > 0
+    property bool showing: full && !fault && !covered && !stopping && !reconnecting && live === 2 && pictureHeight > 0
     property bool waiting: full && requested === 1
 
     function activate() {
@@ -36,6 +37,10 @@ Item {
     }
 
     property string message: {
+        if (fault === -1) return "Opening iPlayView again..."
+        if (fault === 1) return "The picture cannot be drawn."
+        if (fault === 2) return "The video decoder does not respond."
+        if (fault === 3) return "The driver display does not respond."
         if (stopping) return "Returning control to Sensus..."
         if (live === -6) return "Getting CarPlay back..."
         if (!compact && !full) return "This display layout is unsupported."
@@ -121,7 +126,7 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: view.compact ? 20 : 36
                 radius: 16
-                enabled: !view.stopping && view.car > 0 && view.live !== -6 &&
+                enabled: !view.fault && !view.stopping && view.car > 0 && view.live !== -6 &&
                          ((view.compact && !view.requested && !view.launching) || view.full)
                 color: !enabled ? "#263239"
                        : view.waiting ? (press.pressed ? "#3e4e58" : "#27353e")

@@ -21,6 +21,7 @@ void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
 void *sys_sym(HANDLE dll, const char *name);
+void *sys_ipi(const char *name);
 int sys_write_file(const wchar_t *path, const void *data, DWORD n);
 
 enum {
@@ -53,6 +54,12 @@ enum {
 };
 
 enum {
+  CARPLAY_FAULT_PICTURE = 1,
+  CARPLAY_FAULT_DECODER = 2,
+  CARPLAY_FAULT_CLUSTER = 3
+};
+
+enum {
   CARPLAY_STOP,
   CARPLAY_AGAIN,
   CARPLAY_TAPPED
@@ -81,6 +88,7 @@ int carplay_lends(int full_phone);
 int carplay_usb_reconnecting(void);
 int carplay_usb_preventing(void);
 int carplay_page_black(void);
+int carplay_fault(void);
 int carplay_shutdown(void);
 
 enum {
@@ -116,6 +124,7 @@ int decoder_stopped(void);
 int decoder_take_gl(int *w, int *h, decoder_image *image);
 int gl_view_init(void);
 int gl_view_context_ready(void);
+int gl_view_failed(void);
 void gl_view_place(int x, int y, int w, int h);
 void gl_view_set_visible(int visible);
 void gl_view_invalidate(void);

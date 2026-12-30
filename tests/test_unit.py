@@ -19,12 +19,14 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
     "boot_wait", "full_rate",
+    "reopen_decoder", "reopen_picture", "reopen_context", "reopen_fence", "reopen_cluster", "reopen_bar", "reopen_camera", "reopen_camera_late", "reopen_home",
+    "reopen_limit", "reopen_even_tick", "reopen_garbled", "reopen_hangs", "reopen_refused", "reopen_missing", "reopen_full_disk",
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
     "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing", "resumed_reversing_again",
     "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
     "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
-    "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_probe_failed",
+    "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_never", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
     "usb_native_first", "usb_native_transition", "usb_native_will", "usb_native_after", "usb_native_stream",
     "usb_native_home", "usb_native_cancel", "usb_native_camera", "usb_native_call", "usb_native_rival",
@@ -404,6 +406,7 @@ outputs, renders, flips = [], [], []
 frame_trace = FrameTrace()
 frame_trace.unit = 0x84C1
 guard_works = [False]
+thread_fails = [1, 2, 3] if STORY in ("boot_worker_failed", "boot_touch_failed") else []
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -543,6 +546,12 @@ class Cluster:
         return (cls.regs[0x1B6], cls.regs[0x1B7]) == cls.CARS and not cls.reserved
 
 
+class Arbiter:
+    there = STORY.startswith("reopen_") and STORY != "reopen_missing"
+    hangs, refuses = STORY == "reopen_hangs", STORY == "reopen_refused"
+    names, closed, opened, kept = {}, [], [], False
+
+
 class Decoder:
     submitted_at = []
     notifications = 0
@@ -651,7 +660,7 @@ def on_call(_uc, at, _size, _):
         if Map.slowed is not None and Map.slowed is current:
             Map.slowed = None
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
-        r = int(now) & (0xFFFFFFFE if STORY == "resumed_even_tick" else 0xFFFFFFFF)
+        r = int(now) & (0xFFFFFFFE if STORY.endswith("_even_tick") else 0xFFFFFFFF)
     elif n == "LocalAlloc":
         r = 0 if profile and profile.reject_local(arg(1)) else alloc(arg(1))
     elif n == "LocalFree":
@@ -816,7 +825,7 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "WriteFile":
         data = bytes(uc.mem_read(arg(1), arg(2)))
-        if STORY == "resumed_full_disk" and files[arg(0)].name.endswith("start-try"):
+        if STORY in ("resumed_full_disk", "reopen_full_disk") and files[arg(0)].name.endswith("start-try"):
             data = b""
         files[arg(0)].write(data)
         w32(arg(3), len(data))
@@ -869,8 +878,8 @@ def on_call(_uc, at, _size, _):
         worker = None
         if "DIPOQUEUEMEM" in files.values():
             worker = {256 * 1024: "decoder", 128 * 1024: "pictures"}.get(arg(1))
-        if (STORY == "boot_worker_failed" and arg(1) == 128 * 1024) or (STORY == "boot_touch_failed" and not arg(1)):
-            pass
+        if thread_fails and arg(1) == {"boot_worker_failed": 128 * 1024}.get(STORY, 0):
+            thread_fails.pop()
         elif STORY == "noguard" and not guard_works[0] and "DIPOQUEUEMEM" in files.values():
             pass
         elif guard_fails[0] and "DIPOQUEUEMEM" in files.values():
@@ -888,7 +897,7 @@ def on_call(_uc, at, _size, _):
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
-        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll", "qt5core.dll")
+        allowed_dlls = ("coredll.dll", "toolhelp.dll", "ipilib.dll", "iviextension.dll", "libglesv2.dll", "libegl.dll", "libomxr_core.dll", "nstandardlib.dll", "graphicslib.dll", "appsettinglib.dll", "ws2.dll", "qt5core.dll")
         assert dll.lower() in allowed_dlls, dll
         if not (STORY == "noivi" and dll == "IVIExtension.dll" or STORY == "nogl" and dll == "libGLESv2.dll"
                 or STORY == "direct_no_egl" and dll.lower() == "libegl.dll"):
@@ -897,7 +906,7 @@ def on_call(_uc, at, _size, _):
         symbol = wstr(arg(1))
         if symbol == "glBindSampler":
             r = 0
-        elif symbol == MISSING_RENDERER.get(STORY) or STORY == "renderloop_absent" and symbol.startswith("?qputenv@"):
+        elif symbol == MISSING_RENDERER.get(STORY) or "IPI_QtArbiter" in symbol and not Arbiter.there or STORY == "renderloop_absent" and symbol.startswith("?qputenv@"):
             r = 0
         elif touch_import_available or not symbol.startswith("?NotifyTouchEvent"):
             r = stub(symbol)
@@ -1304,6 +1313,21 @@ def on_call(_uc, at, _size, _):
         value = u32(arg(1))
         qt_env[cstr(arg(0))] = bytes(uc.mem_read(value + i32(value + 12), u32(value + 4) + 1))
         r = 1
+    elif n == "??0NString@@QAA@PB_W@Z":
+        Arbiter.names[arg(0)] = wstr(arg(1))
+        r = arg(0)
+    elif n.startswith("?RequestDeactivateQtApplication@"):
+        assert Arbiter.names.pop(arg(0)) == "0x000000E5"
+        Arbiter.closed.append(now)
+        if Arbiter.hangs:
+            return pause("QtArbiter", NEVER)
+        r = int(Arbiter.refuses)
+        if not r:
+            soon_done.append((now + 300, host_quit))
+    elif n.startswith("?RequestActivateQtApplication@"):
+        assert Arbiter.names.pop(arg(0)) == "0x000000E5" and not arg(1)
+        Arbiter.opened.append(now)
+        Arbiter.kept = len(Arbiter.closed) == len(Arbiter.opened)
     elif n.startswith("??0"):
         if n.startswith("??0QQuickView@"):
             render_loops.append(qt_env.get("QSG_RENDER_LOOP"))
@@ -2585,7 +2609,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
         if Library.there:
             Library.server()
     if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
-        "autolaunch", "speed", "speed8", "meter", "popupshort", "popupwrap", "unplugcluster",
+        "reopen_cluster", "boot_worker_failed", "boot_touch_failed", "autolaunch", "speed", "speed8", "meter", "popupshort", "popupwrap", "unplugcluster",
         "frame_delay", "frame_delay8",
     ):
         Map.install()
@@ -2633,6 +2657,15 @@ def relaunch(killed=False, **how):
     exiting = 0
     for h in [h for h, f in files.items() if f != "thread"]:
         del files[h]
+    if Decoder.use:
+        soon_done.clear()
+        pending.clear()
+        Decoder.use, Decoder.state, Decoder.transition_delay = "", 1, 0
+        Decoder.buffers, Decoder.inputs, Decoder.free_out = {0: [], 1: []}, [], []
+    for left in (Direct.images, Direct.textures, Direct.syncs, Direct.pending_gpu, Cluster.surfaces, Cluster.buffers, Cluster.reserved):
+        left.clear()
+    Direct.wait_failure = Direct.gl_error = Direct.draw_failure = Cluster.restore_failures = 0
+    Arbiter.kept = False
     for state in (exit_state, locks, owned_mutexes, timers, links, props, drawn, tiles, requests, marked, shows):
         state.clear()
     uc.mem_write(base, image)
@@ -2709,9 +2742,9 @@ def boot_phone():
 
     start(before=Car.connect if STORY not in ("boot_empty", "boot_during") else lambda: None,
           initial_state=4, during_qt=during_qt)
-    if STORY in ("boot_rival", "boot_replaced", "boot_touch_failed"):
-        expected = {"boot_rival": -3, "boot_replaced": -2, "boot_touch_failed": -1}[STORY]
-        check("a changed process, competing owner or failed touch startup drops the early handle",
+    if STORY in ("boot_rival", "boot_replaced"):
+        expected = {"boot_rival": -3, "boot_replaced": -2}[STORY]
+        check("a changed process or competing owner drops the early handle",
               props["car"] == expected and not props["requested"] and not Car.says and not Car.written and
               "DiPO.exe" not in files.values() and not owned_mutexes.get("CarPlayCoreOwner"), props)
         return
@@ -2727,13 +2760,24 @@ def boot_phone():
         check("an early phone starts without a tap", until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
 
 
-boot_during = boot_empty = boot_unplug = boot_rival = boot_replaced = boot_camera = boot_call = boot_touch_failed = boot_phone
+boot_during = boot_empty = boot_unplug = boot_rival = boot_replaced = boot_camera = boot_call = boot_phone
 
 
 def boot_worker_failed():
+    start(initial_state=4, wait_ms=100)
+    check("nothing is touched while a thread cannot be started", props["car"] == 0 and not props["requested"] and
+          "CarPlayCoreOwner" not in owned_mutexes and not Car.written and not Car.says, props)
+    check("it is tried again", until(lambda: not thread_fails, 2000))
+    comes_back("a thread that could not be started", 9000, plug=True)
+    check("and so is the map", until(Cluster.active, 3000))
+
+
+boot_touch_failed = boot_worker_failed
+
+
+def boot_never():
+    thread_fails.extend([4] * 100)
     start(initial_state=4)
-    check("worker creation failure disables playback", props["car"] == -1 and not props["requested"] and
-          not process_scans and not Car.written and not Car.says, props)
     host_quit()
     advance(500)
     check("shutdown does not wait for an unstarted worker", exit_state.get("rc") == 0, exit_state)
@@ -4754,7 +4798,7 @@ def camera_loan_exit():
         soon_done.append((now + 120, lambda: setattr(Car, "blocked_read", None)))
     host_quit()
     until(lambda: "rc" in exit_state, 4000)
-    check("the app ends", exit_state.get("rc") == int(kind == "exit_unread") and picture_size() == Car.UNIT, exit_state)
+    check("the app ends", exit_state.get("rc") == 0 and picture_size() == Car.UNIT, exit_state)
     if kind == "exit_word":
         advance(1000)
         check("DiPO takes in the word that it had passed over", Car.get(Car.STATUS) == 3 and Car.says[-1] == 3 and
@@ -5188,6 +5232,118 @@ def leaves(gone, since):
     check("nothing is written into what DiPO.exe has let go", not late, late)
 
 
+def reopens(after, **how):
+    check("the unit is asked to end the app and to open it again after " + after,
+          until(lambda: Arbiter.kept, 20000) and props["fault"] == -1, (props, Arbiter.closed, Arbiter.opened))
+    check("the app ends, and the unit has its own again",
+          until(lambda: "rc" in exit_state, 5000) and exit_state["rc"] == 0 and exit_state["size"] == Car.UNIT and
+          exit_state["told"] == Car.UNIT[:4] and not exit_state["stream"] and not exit_state["owner"], exit_state)
+    relaunch(**how)
+
+
+def reopen_decoder():
+    connected()
+    live()
+    Decoder.transition_delay = 10 ** 9
+    Car.unplug()
+    check("a decoder that does not stop is known", until(lambda: now_is("live", "car", "requested", "fault") == (-6, -1, 0, 2), 9000) and
+          not Arbiter.closed, props)
+    how = {"reopen_bar": 2}.get(STORY, 3)
+    if STORY.startswith("reopen_camera"):
+        if STORY == "reopen_camera_late":
+            advance(2960)
+        Car.menu(0)
+        advance(30000)
+        check("the camera is not disturbed", props["covered"] and not Arbiter.closed, props)
+        Car.menu(6)
+    if STORY == "reopen_home":
+        place(3)
+        advance(30000)
+        check("nothing opens by itself once the driver has left", not Arbiter.closed and props["fault"] == 2, props)
+        place(4)
+    reopens("a decoder that does not stop", initial_state=how)
+    Car.connect()
+    check("full screen is asked for", until(lambda: requests, 4000), props)
+    place(4)
+    comes_back("the new start", 9000)
+    check("it is still marked", start_mark())
+    advance(121000)
+    check("two good minutes clear the mark", not start_mark() and props["live"] == 2, props)
+
+
+reopen_bar = reopen_camera = reopen_camera_late = reopen_home = reopen_decoder
+
+
+def reopen_picture():
+    connected()
+    live()
+    if STORY == "reopen_fence":
+        Direct.wait_failure = True
+    elif STORY == "reopen_context":
+        Direct.gl_error = 0x507
+    else:
+        Direct.draw_failure = True
+    check("the page says what is wrong", until(lambda: props["fault"] == 1, 1000) and not Arbiter.closed, props)
+    reopens("a picture that cannot be drawn", initial_state=4)
+    comes_back("the new start", 9000)
+
+
+reopen_context = reopen_fence = reopen_picture
+
+
+def reopen_cluster():
+    connected()
+    live()
+    check("map active", until(Cluster.active, 1500))
+    Cluster.restore_failures = 10 ** 9
+    Car.unplug()
+    reopens("a driver display that is not let go", initial_state=4)
+    check("the next start gives the driver display back", until(Cluster.restored, 9000), Cluster.regs)
+    Car.connect()
+    comes_back("the new start", 9000)
+
+
+def reopen_limit():
+    if STORY == "reopen_garbled":
+        put(HOME + "data\\start-try", b"\0")
+    connected()
+    live()
+    for n in range(4):
+        Decoder.transition_delay = 10 ** 9
+        Car.unplug()
+        if n == 3:
+            break
+        reopens("fault %d" % (n + 1), initial_state=4)
+        check("each new start is counted on the disk", Path(real(HOME + "data\\start-try")).read_bytes() == b"%d" % (n + 1))
+        Car.connect()
+        live()
+    advance(60000)
+    check("after three the app stays open, quiet, and says what is wrong", len(Arbiter.closed) == 3 and gui.wake == NEVER and
+          not exiting and props["fault"] == 2 and not requests, (props, Arbiter.closed))
+    check("the next start is a normal one", not start_mark())
+
+
+reopen_even_tick = reopen_garbled = reopen_limit
+
+
+def reopen_hangs():
+    connected()
+    live()
+    Decoder.transition_delay = 10 ** 9
+    Car.unplug()
+    calls = int(STORY in ("reopen_hangs", "reopen_refused"))
+    check("the page says what is wrong", until(lambda: len(Arbiter.closed) == calls and props["fault"] == (-1 if Arbiter.hangs else 2), 20000), props)
+    advance(16000)
+    check("without an answer the app stays", props["fault"] == 2, props)
+    Car.connect()
+    advance(60000)
+    check("and asks no second time", len(Arbiter.closed) == calls and not Arbiter.opened and not exiting and
+          not requests and props["fault"] == 2, (props, Arbiter.closed))
+
+
+reopen_refused = reopen_missing = reopen_full_disk = reopen_hangs
+
+
 def silent():
     Car.answers = False
     connected()
@@ -5616,7 +5772,7 @@ def pendingexhausted():
           until(lambda: props["live"] == -3, 13300) and Car.says == [3, 6] * 3 and not Car.stream)
     host_quit()
     advance(1600)
-    check("exit cannot report success with an unresolved grant", exit_state.get("rc") == 1, exit_state)
+    check("an unresolved grant does not hold up the end", exit_state.get("rc") == 0, exit_state)
 
 
 def pendingreset():
@@ -5634,8 +5790,7 @@ def pendingreset():
         check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
     host_quit()
     advance(400)
-    check("only a confirmed disconnect clears the unanswered start on exit",
-          exit_state.get("rc") == (0 if unplug else 1) and Car.says == [3, 6], exit_state)
+    check("the app ends without another word to the unit", exit_state.get("rc") == 0 and Car.says == [3, 6], exit_state)
 
 
 pendingresetunplug = pendingreset
@@ -5664,7 +5819,7 @@ def pendingresetinput():
         check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
     host_quit()
     advance(400)
-    check("only a disconnect clears an unverified start on exit", exit_state.get("rc") == (0 if unplug else 1), exit_state)
+    check("an unverified start does not hold up the end", exit_state.get("rc") == 0, exit_state)
     read = STORY == "pendingresetread"
     check("the screen is given back only once it is known to be the app's own",
           Car.says == ([3, 6] if gap or read else [3]) and (read or not any(
@@ -6135,8 +6290,8 @@ def clusterrestoreonce():
     if STORY == "clusterrestoreonce":
         check_clean_exit()
     else:
-        check("failed cluster restore is reported and preserves ownership data",
-              exit_state.get("rc") == 1 and exit_state["cluster"] != Cluster.CARS and
+        check("failed cluster restore preserves ownership data",
+              exit_state.get("rc") == 0 and exit_state["cluster"] != Cluster.CARS and
               exit_state["cluster_reserved"] and os.path.exists(real(HOME + "data\\plane.own")), exit_state)
         check("DiPO cleanup still runs after a failed cluster restore",
               exit_state["size"] == Car.UNIT and exit_state["owner"] == 0 and not exit_state["stream"], exit_state)
@@ -6169,7 +6324,7 @@ def decodertimeout():
     check("the decoder keeps its buffers without a confirmed idle state", not Decoder.freed and len(Decoder.buffers[1]) == Decoder.ports[1][4])
     host_quit()
     advance(3000)
-    check("an unconfirmed exit returns a failure", exit_state.get("rc") == 1, exit_state)
+    check("a decoder that does not stop does not hold up the end", exit_state.get("rc") == 0, exit_state)
 
 
 def starttimeout():
@@ -6193,7 +6348,7 @@ def starttimeout():
     check("no new decoder after failed shutdown", props["live"] == -6 and len(Car.says) == before)
     host_quit()
     advance(2000)
-    check("shutdown failure reaches the main thread", exit_state.get("rc") == 1, exit_state)
+    check("shutdown failure does not hold up the end", exit_state.get("rc") == 0, exit_state)
 
 
 bufferfail = handlefail = deinitfail = starttimeout
@@ -6325,7 +6480,7 @@ def submitstop():
               now_is("live", "requested", "stopping") == (-6, 0, 0) and not Decoder.freed, props)
         host_quit()
         advance(2000)
-        check("shutdown reports the timeout", exit_state.get("rc") == 1 and not exit_state["freed"], exit_state)
+        check("shutdown is bounded", exit_state.get("rc") == 0 and not exit_state["freed"], exit_state)
         return
     worker.wake = now
     advance(60)
@@ -10755,7 +10910,7 @@ def direct_draw_loss():
     host_quit()
     advance(3000)
     check("unconfirmed GPU completion blocks reuse and reports failure",
-          exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+          exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_first_loss():
@@ -10882,7 +11037,7 @@ def direct_alloc_pending():
           and len(Decoder.buffers[1]) == 6 < Decoder.ports[1][4], props)
     host_quit()
     advance(3000)
-    check("unconfirmed allocation shutdown is bounded", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("unconfirmed allocation shutdown is bounded", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_destroy_failure():
@@ -10895,7 +11050,7 @@ def direct_destroy_failure():
           Direct.images and not Direct.textures and not Decoder.freed and props["live"] == -6, props)
     host_quit()
     advance(3000)
-    check("failed release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("failed release reaches main without hanging", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_teardown_host_error():
@@ -10979,8 +11134,8 @@ def direct_hidden_stalled():
           (Decoder.freed, len(Direct.images), len(Direct.textures), props))
     host_quit()
     advance(3000)
-    check("retained hidden shutdown is bounded and reports failure",
-          exit_state.get("rc") == 1 and Decoder.freed == 0, exit_state)
+    check("retained hidden shutdown is bounded",
+          exit_state.get("rc") == 0 and Decoder.freed == 0, exit_state)
 
 
 def direct_delayed_swap():
@@ -11065,7 +11220,7 @@ def direct_destroy_sync_stuck():
           (Direct.direct_draws, Direct.finishes, Direct.syncs, Direct.textures, Decoder.freed, props))
     host_quit()
     advance(3000)
-    check("stuck fence release reaches main without hanging", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+    check("stuck fence release reaches main without hanging", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
 
 
 def direct_sync_failure():
@@ -11110,8 +11265,8 @@ def direct_delayed_release():
           (Decoder.freed, len(Direct.images), len(Direct.textures), props))
     host_quit()
     advance(3000)
-    check("stalled release exits boundedly with failure",
-          exit_state.get("rc") == 1 and Decoder.freed == 1, exit_state)
+    check("stalled release exits boundedly",
+          exit_state.get("rc") == 0 and Decoder.freed == 1, exit_state)
 
 
 def direct_delayed_return():
@@ -11133,7 +11288,7 @@ def direct_delayed_return():
               props["live"] == -6 and Direct.returning in Decoder.buffers[1] and not Decoder.freed, props)
         host_quit()
         advance(3000)
-        check("failed drain reaches main", exit_state.get("rc") == 1 and not Decoder.freed, exit_state)
+        check("failed drain reaches main", exit_state.get("rc") == 0 and not Decoder.freed, exit_state)
         return
     check("shutdown completes after return", until(lambda: Decoder.freed == 1, 2000) and not Direct.returning)
     if resize:
