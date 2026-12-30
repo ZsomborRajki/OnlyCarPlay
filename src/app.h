@@ -103,7 +103,6 @@ typedef struct {
 } decoder_image;
 void decoder_release_gl(int ok, int gpu_slot);
 void decoder_direct_gpu_done(u32 gen, u32 mask);
-void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len);
 void decoder_watch_output(void);
 void decoder_fallback_if_stalled(void);
 int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h);

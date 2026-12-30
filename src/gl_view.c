@@ -702,14 +702,14 @@ static int direct_verify(const decoder_image *image, direct_slot *slot, int cw, 
   }
   if (best_start < 0) return -1;
   for (int y = 0; y < TEST_H; y++) {
-    decoder_copy_uncached(want_y[y], src + (u32)(best_start + y) * (u32)stride, (u32)cw);
+    sys_copy(want_y[y], src + (u32)(best_start + y) * (u32)stride, (u32)cw);
   }
   int c_base = best_start / 2 - 1;
   if (c_base < 0) c_base = 0;
   int c_end = (best_start + TEST_H - 1) / 2 + 1;
   if (c_end >= ch / 2) c_end = ch / 2 - 1;
   for (int cy = c_base; cy <= c_end; cy++) {
-    decoder_copy_uncached(want_c[cy - c_base], src + (u32)(rows + cy) * (u32)stride, (u32)cw);
+    sys_copy(want_c[cy - c_base], src + (u32)(rows + cy) * (u32)stride, (u32)cw);
   }
   u8 *got = LocalAlloc(LMEM_FIXED, (DWORD)(cw * TEST_H * 4));
   if (!got) return -2;

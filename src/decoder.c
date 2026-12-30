@@ -604,65 +604,6 @@ fail:
   return 1;
 }
 
-static void copy_plane_fast(u8 *dst, const u8 *src, u32 w, u32 h, u32 stride)
-{
-  if (w == stride) {
-    w *= h;
-    h = 1;
-  }
-  for (u32 r = 0; r < h; r++) {
-    u8 *d = dst;
-    const u8 *s = src;
-    u32 blocks128 = w >> 7;
-    if (blocks128) {
-      __asm__ volatile(
-        "1: pld [%1, #256]\n"
-        "   pld [%1, #320]\n"
-        "   vldmia %1!, {d0-d7}\n"
-        "   vldmia %1!, {d8-d15}\n"
-        "   vstmia %0!, {d0-d7}\n"
-        "   vstmia %0!, {d8-d15}\n"
-        "   subs %2, %2, #1\n"
-        "   bne 1b"
-        : "+r"(d), "+r"(s), "+r"(blocks128)
-        :
-        : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
-          "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15",
-          "cc", "memory");
-    }
-    u32 rem = w & 127u;
-    if (rem >= 64) {
-      __asm__ volatile(
-        "pld [%1, #256]\n"
-        "pld [%1, #320]\n"
-        "vldmia %1!, {d0-d7}\n"
-        "vstmia %0!, {d0-d7}"
-        : "+r"(d), "+r"(s)
-        :
-        : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory");
-      rem -= 64;
-    }
-    if (rem >= 32) {
-      __asm__ volatile("vldmia %1!, {d0-d3}\n vstmia %0!, {d0-d3}"
-                       : "+r"(d), "+r"(s) : : "d0", "d1", "d2", "d3", "memory");
-      rem -= 32;
-    }
-    if (rem >= 16) {
-      __asm__ volatile("vldmia %1!, {d0-d1}\n vstmia %0!, {d0-d1}"
-                       : "+r"(d), "+r"(s) : : "d0", "d1", "memory");
-      rem -= 16;
-    }
-    while (rem >= 4) {
-      *(u32 *)(void *)d = *(const u32 *)(const void *)s;
-      d += 4;
-      s += 4;
-      rem -= 4;
-    }
-    dst += w;
-    src += stride;
-  }
-}
-
 static u32 buf_timestamp(const omx_buf *b)
 {
   u32 now = GetTickCount();
@@ -821,15 +762,6 @@ void decoder_direct_gpu_done(u32 gen, u32 mask)
     }
   }
   sys_lock_leave(&dec_lock);
-}
-
-void decoder_copy_uncached(u8 *dst, const u8 *src, u32 len)
-{
-  if (!((len | (u32)(size_t)dst | (u32)(size_t)src) & 3u)) {
-    copy_plane_fast(dst, src, len, 1, len);
-  } else {
-    sys_copy(dst, src, len);
-  }
 }
 
 int decoder_prepare(void)
