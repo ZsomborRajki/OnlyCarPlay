@@ -13,9 +13,33 @@ PAGE = str(ROOT / "tests" / "test_page.py")
 SPEED = str(ROOT / "tests" / "test_speed.py")
 
 DIAG_STORIES = (
+    "frame_schedule",
+    "clustermixed",
     "diag_export",
+    "diag_usb_poll",
     "diag_export_error",
     "diag_export_retry",
+    "diag_export_handoff_retry",
+    "boot_phone",
+    "boot_replaced",
+    "usb_settle",
+    "usb_early",
+    "usb_reassert",
+    "usb_preconnected_gap",
+    "usb_native_first",
+    "usb_native_transition",
+    "usb_native_slow",
+    "usb_native_silent",
+    "usb_native_staged",
+    "usb_native_stream",
+    "usb_spontaneous_during_claim",
+    "usb_spontaneous_during_yield",
+    "usb_gap",
+    "usb_gap_delayed_stop",
+    "usb_gap_delayed_owner",
+    "usb_gap_home",
+    "usb_gap_camera",
+    "usb_gap_timeout",
     "unplugmidstop",
     "unplugmidgrant",
     "unplugcluster",
@@ -23,6 +47,15 @@ DIAG_STORIES = (
     "swapthreadrect",
     "lingeringowner",
     "lingeringstream",
+    "ownerstop",
+    "ownerstopinput",
+    "ownerstopscreen",
+    "ownerstopsession",
+    "ownerstopread",
+    "ownerstoprenew",
+    "ownerstopcamera",
+    "ownerstopcall",
+    "ownerstoppopup",
     "streamread",
     "unplugboth",
     "unplugread",
@@ -41,7 +74,7 @@ DIAG_STORIES = (
 def run(cmd, env=None):
     merged = os.environ.copy()
     for key in ("IPLAYVIEW_DIAG", "IPLAYVIEW_GRAPHICS_DIAG", "IPLAYVIEW_DIAG_NO_MIRROR",
-                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA"):
+                "IPLAYVIEW_CONNECT_MARKER", "IPLAYVIEW_DIRECT_BGRA", "IPLAYVIEW_UNCACHED_BGRA", "IPLAYVIEW_NV12_PIPELINED", "IPLAYVIEW_CROP_CHECK"):
         merged.pop(key, None)
     if env:
         merged.update(env)
@@ -101,9 +134,23 @@ def main():
         print(run([sys.executable, UNIT, "graphics"]), end="")
         print(run([sys.executable, UNIT, "graphics_no_target"]), end="")
 
-        print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
-        run([sys.executable, BUILD], {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIAG_NO_MIRROR": "1"})
+        perf = {"IPLAYVIEW_DIAG": "1", "IPLAYVIEW_DIRECT_BGRA": "1"}
+        print("\n== Checking per-buffer direct BGRA probes ==")
+        run([sys.executable, BUILD], perf)
+        for story in ("clustermixed", "clusterstaged", "clusterquery", "clustershortmap", "clusterbadquery"):
+            print(run([sys.executable, UNIT, story]), end="")
+
+        print("\n== Checking the pipelined performance comparison ==")
+        run([sys.executable, BUILD], {**perf, "IPLAYVIEW_NV12_PIPELINED": "1"})
         run([sys.executable, PACKAGE])
+        run([sys.executable, PAGE])
+        for story in ("clustermixed", "clusterstaged", "clustercropstock"):
+            print(run([sys.executable, UNIT, story]), end="")
+
+        print("\n== Building IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 ==")
+        run([sys.executable, BUILD], {**perf, "IPLAYVIEW_DIAG_NO_MIRROR": "1"})
+        run([sys.executable, PACKAGE])
+        run([sys.executable, PAGE])
         print(run([sys.executable, UNIT, "diag_build_nomirror"]), end="")
     finally:
         print("\n== Restoring default build ==")

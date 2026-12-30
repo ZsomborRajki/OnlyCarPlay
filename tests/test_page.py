@@ -88,6 +88,16 @@ def look(name):
                 walk(c)
 
     walk(box)
+    button = part("exportButton")
+    if button and button.isVisible():
+        version = part("appVersion")
+        status = part("exportLabel")
+        rect = button.mapRectToScene(button.boundingRect())
+        version_rect = version.mapRectToScene(version.boundingRect())
+        check(name + ": report button clears the version", inside.contains(rect) and not rect.intersects(version_rect),
+              (rect, version_rect))
+        check(name + ": status fits inside the button",
+              rect.contains(status.mapRectToScene(status.boundingRect())) and status.property("contentWidth") <= status.width())
     for i, (a, s) in enumerate(areas):
         for b, t in areas[i + 1:]:
             if a.intersects(b):
@@ -277,6 +287,20 @@ def test_startup():
 
 
 test_startup()
+for car, live in ((1, 0), (2, 0), (2, 1)):
+    tell(reconnecting=1, car=car, live=live, requested=1, size=2)
+    look(f"adapter-wait-{car}-{live}")
+    check("adapter startup keeps a cancellable connection prompt",
+          says() == "Connecting to CarPlay..." and label() == "Cancel" and part("action").isEnabled())
+    check("adapter wait does not forward touches", not part("touch").isVisible() or not part("touch").isEnabled())
+    if HAS_REPORT:
+        check("export hidden during adapter reconnection", not export_button.isVisible())
+    tap("action")
+    did("Cancel ends adapter reconnection", (2, 0))
+tell(covered=1)
+check("a protected overlay hides the adapter prompt", not part("box").isVisible())
+tell(covered=0, reconnecting=0, car=1, live=0)
+check("ordinary connection prompt returns after adapter wait", "USB" in says())
 tap("action")
 did("Cancel stops waiting", (2, 0))
 

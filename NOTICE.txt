@@ -10,5 +10,6 @@ Credits and prior work:
   Required Notice: Copyright (c) 2026 aaayd (https://github.com/aaayd)
 - Sensus Qt HMI interface research by sls13n (MIT).
 - Prior IHU 3.2 CarPlay, OMX decoder, 60 fps pipeline, and driver display research by aaayd, nis057489, and Zephyre195 (GPL-2.0).
+- Wireless adapter display ownership approach by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/5).
 
 No vehicle firmware, CarPlay implementation, or Qt libraries are included.

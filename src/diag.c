@@ -9,8 +9,9 @@ enum {
   HIST_GROUPS = 16,
   HIST_BUCKETS = HIST_SUB * (HIST_GROUPS + 1) + 1,
   DIAG_FILE_CAP = 16384,
-  DIAG_ENTRY_CAP = 4096,
-  STARTUP_CAP = 1024
+  DIAG_ENTRY_CAP = 6144,
+  STARTUP_CAP = 1024,
+  HANDOFF_CAP = 8192
 };
 
 enum {
@@ -23,6 +24,11 @@ enum {
   M_ARRIVE_TO_DRAW,
   M_DRAW_CALL,
   M_DRAW_INT,
+  M_CALLBACK_WAIT,
+  M_RENDER_WAIT,
+  M_DECODE_TO_ENTER,
+  M_FIRST_DRAW_CALL,
+  M_STEADY_DRAW_CALL,
   M_MIRROR_CONVERT,
   M_MIRROR_FLIP_WORK,
   M_MIRROR_DECODE_TO_FLIP,
@@ -47,6 +53,11 @@ typedef struct {
 } diag_stat;
 
 typedef struct {
+  u32 count;
+  diag_bgra_probe last;
+} diag_buffer;
+
+typedef struct {
   int active;
   int ended;
   int has_data;
@@ -62,6 +73,8 @@ typedef struct {
   u64 prev_dec_out_t;
   u64 prev_draw_t;
   u64 prev_flip_t;
+  u64 post_t;
+  u64 update_t;
   u32 arrived;
   u32 decoded;
   u32 drawn;
@@ -70,6 +83,9 @@ typedef struct {
   u32 sup_dec_queue;
   u32 sup_dec_batch;
   u32 sup_gl;
+  u32 sup_callback;
+  u32 sup_render;
+  u32 sup_before_first;
   u32 skip_wait_sps;
   u32 skip_covered;
   u32 skip_gl_size;
@@ -85,10 +101,12 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 mirror_flips;
+  u32 direct_flips;
   u32 mirror_superseded;
   u32 mirror_cancelled;
   u32 mirror_fail;
   u32 mirror_open_fail;
+  diag_buffer buffers[2];
   diag_hist hist[M_COUNT];
 } diag_session;
 
@@ -109,6 +127,9 @@ typedef struct {
   u32 sup_dec_queue;
   u32 sup_dec_batch;
   u32 sup_gl;
+  u32 sup_callback;
+  u32 sup_render;
+  u32 sup_before_first;
   u32 skip_wait_sps;
   u32 skip_covered;
   u32 skip_gl_size;
@@ -124,10 +145,12 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 mirror_flips;
+  u32 direct_flips;
   u32 mirror_superseded;
   u32 mirror_cancelled;
   u32 mirror_fail;
   u32 mirror_open_fail;
+  diag_buffer buffers[2];
   diag_stat stats[M_COUNT];
 } diag_summary;
 
@@ -140,6 +163,11 @@ typedef struct {
 typedef BOOL (*qpc_fn)(u64 *);
 
 static sys_lock diag_lock, clock_lock, flush_lock;
+static const char handoff_end[] = "handoff_complete=1\n";
+static char handoffs[HANDOFF_CAP + sizeof handoff_end - 1];
+static u32 handoff_len, launch_tick;
+static int handoff_dirty, handoff_pending;
+static const char handoff_header[] = "handoff v";
 static char startup[STARTUP_CAP], previous[STARTUP_CAP];
 static u32 startup_len, startup_written, previous_len, milestones;
 static int startup_writable;
@@ -168,6 +196,11 @@ static const char *const metric_labels[M_COUNT] = {
   "arrive_to_draw [ring_read -> gl_draw_submit]",
   "draw_call [gl_draw_enter -> gl_draw_exit]",
   "draw_interval [gl_draw_submit_prev -> gl_draw_submit]",
+  "callback_wait [frame_ready_post -> on_frame]",
+  "render_wait [window_update -> after_rendering]",
+  "decode_to_enter [omx_fill_done -> gl_draw_enter]",
+  "first_draw_call [gl_draw_enter -> gl_draw_exit]",
+  "steady_draw_call [gl_draw_enter -> gl_draw_exit]",
   "mirror_convert [mirror_nv12_start -> mirror_nv12_end]",
   "mirror_flip_work [mirror_nv12_start -> dtd_flip_done]",
   "mirror_decode_to_flip [omx_fill_done -> dtd_flip_done]",
@@ -323,6 +356,20 @@ void diag_init(void)
   sys_lock_init(&diag_lock);
   sys_lock_init(&clock_lock);
   sys_lock_init(&flush_lock);
+  launch_tick = GetTickCount();
+  if (g_data_dir) {
+    wchar_t path[320];
+    wsprintfW(path, L"%shandoff.next.txt", g_data_dir);
+    u32 len = read_log(path, handoffs, sizeof handoffs, handoff_header, 0);
+    u32 trailer = sizeof handoff_end - 1;
+    if (len > trailer && !memcmp(handoffs + len - trailer, handoff_end, trailer)) {
+      handoff_len = len - trailer;
+      handoff_pending = handoff_dirty = 1;
+    } else {
+      wsprintfW(path, L"%shandoff.txt", g_data_dir);
+      handoff_len = read_log(path, handoffs, HANDOFF_CAP, handoff_header, 0);
+    }
+  }
   diag_checkpoint(DIAG_LAUNCH);
   HANDLE core = sys_load_dll("coredll.dll");
   if (core) {
@@ -418,6 +465,8 @@ void diag_reset_intervals(void)
   cur.prev_arrive_t = 0;
   cur.prev_dec_out_t = 0;
   cur.prev_draw_t = 0;
+  cur.post_t = 0;
+  cur.update_t = 0;
   sys_lock_leave(&diag_lock);
 }
 
@@ -449,6 +498,18 @@ void diag_set_mirror_mode(int mode)
   }
   if (cur.active) {
     if (mode == DIAG_MIRROR_ON || cur.mirror_mode != DIAG_MIRROR_ON) cur.mirror_mode = mode;
+  }
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_on_bgra_probe(unsigned index, const diag_bgra_probe *probe)
+{
+  if (!diag_ready || index >= 2) return;
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    diag_buffer *buf = &cur.buffers[index];
+    buf->count = sat_add(buf->count, 1u);
+    buf->last = *probe;
   }
   sys_lock_leave(&diag_lock);
 }
@@ -497,6 +558,63 @@ void diag_on_decode_out(u64 arrive_t, u64 feed_t, u64 dec_out_t)
   sys_lock_leave(&diag_lock);
 }
 
+void diag_gl_post(void)
+{
+  if (!diag_ready || gl_view_needs_release()) return;
+  u64 now = diag_now();
+  sys_lock_enter(&diag_lock);
+  if (cur.active) cur.post_t = now;
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_gl_callback(void)
+{
+  if (!diag_ready) return;
+  u64 now = diag_now();
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    record_span_locked(M_CALLBACK_WAIT, cur.post_t, now);
+    cur.post_t = 0;
+  }
+  sys_lock_leave(&diag_lock);
+}
+
+void begin_render_wait(int *pending)
+{
+  if (diag_ready) sys_lock_enter(&diag_lock);
+  __atomic_store_n(pending, 1, __ATOMIC_RELEASE);
+  if (diag_ready) {
+    if (cur.active) cur.update_t = diag_now();
+    sys_lock_leave(&diag_lock);
+  }
+}
+
+int finish_render_wait(int *pending, int rendered)
+{
+  if (diag_ready) sys_lock_enter(&diag_lock);
+  int was_pending = __atomic_exchange_n(pending, 0, __ATOMIC_ACQ_REL);
+  if (diag_ready) {
+    if (cur.active && rendered && cur.update_t) record_span_locked(M_RENDER_WAIT, cur.update_t, diag_now());
+    cur.update_t = 0;
+    sys_lock_leave(&diag_lock);
+  }
+  return was_pending;
+}
+
+void diag_superseded_gl(void)
+{
+  if (!diag_ready) return;
+  sys_lock_enter(&diag_lock);
+  if (cur.active) {
+    cur.has_data = 1;
+    cur.sup_gl = sat_add(cur.sup_gl, 1u);
+    if (cur.update_t) cur.sup_render = sat_add(cur.sup_render, 1u);
+    else if (cur.post_t) cur.sup_callback = sat_add(cur.sup_callback, 1u);
+    if (!cur.drawn) cur.sup_before_first = sat_add(cur.sup_before_first, 1u);
+  }
+  sys_lock_leave(&diag_lock);
+}
+
 void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh)
 {
   if (!diag_ready) return;
@@ -505,6 +623,8 @@ void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64
     cur.has_data = 1;
     record_span_locked(M_DRAW_CALL, enter_t, exit_t);
     if (is_fresh) {
+      record_span_locked(cur.drawn ? M_STEADY_DRAW_CALL : M_FIRST_DRAW_CALL, enter_t, exit_t);
+      record_span_locked(M_DECODE_TO_ENTER, dec_out_t, enter_t);
       cur.drawn = sat_add(cur.drawn, 1u);
       record_span_locked(M_DECODE_TO_DRAW, dec_out_t, submit_t);
       record_span_locked(M_ARRIVE_TO_DRAW, arrive_t, submit_t);
@@ -517,7 +637,7 @@ void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64
   sys_lock_leave(&diag_lock);
 }
 
-void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t)
+void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
@@ -525,6 +645,7 @@ void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv
     cur.has_data = 1;
     cur.mirror_mode = DIAG_MIRROR_ON;
     cur.mirror_flips = sat_add(cur.mirror_flips, 1u);
+    if (direct) cur.direct_flips = sat_add(cur.direct_flips, 1u);
     record_span_locked(M_MIRROR_CONVERT, conv_start_t, conv_end_t);
     record_span_locked(M_MIRROR_FLIP_WORK, conv_start_t, flip_done_t);
     record_span_locked(M_MIRROR_DECODE_TO_FLIP, dec_out_t, flip_done_t);
@@ -561,7 +682,6 @@ void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv
 
 DIAG_ADD_FN(diag_superseded_dec_queue, sup_dec_queue)
 DIAG_INC_FN(diag_superseded_dec_batch, sup_dec_batch)
-DIAG_INC_FN(diag_superseded_gl, sup_gl)
 DIAG_ADD_FN(diag_superseded_mirror, mirror_superseded)
 
 DIAG_INC_FN(diag_skip_wait_sps, skip_wait_sps)
@@ -616,11 +736,60 @@ static void buf_u64(text_buf *b, u64 v)
   while (n > 0) buf_ch(b, tmp[--n]);
 }
 
+void diag_handoff(unsigned event, unsigned from, unsigned to, unsigned reason)
+{
+  if (!diag_ready || !g_data_dir) return;
+  sys_lock_enter(&flush_lock);
+  char line[192];
+  text_buf b = { line, 0, sizeof line };
+  buf_str(&b, "handoff v" APP_VERSION " launch=");
+  buf_u32(&b, launch_tick);
+  buf_str(&b, " tick_ms=");
+  buf_u32(&b, GetTickCount());
+  buf_str(&b, " event=");
+  buf_u32(&b, event);
+  buf_str(&b, " from=");
+  buf_u32(&b, from);
+  buf_str(&b, " to=");
+  buf_u32(&b, to);
+  buf_str(&b, " reason=");
+  buf_u32(&b, reason);
+  buf_ch(&b, '\n');
+  if (handoff_len + b.len > HANDOFF_CAP) {
+    u32 drop = handoff_len + b.len - HANDOFF_CAP;
+    while (drop < handoff_len && handoffs[drop - 1] != '\n') drop++;
+    handoff_len -= drop;
+    memmove(handoffs, handoffs + drop, handoff_len);
+  }
+  memcpy(handoffs + handoff_len, line, b.len);
+  handoff_len += b.len;
+  handoff_dirty = 1;
+  sys_lock_leave(&flush_lock);
+}
+
+static void save_handoffs(void)
+{
+  if (!handoff_dirty) return;
+  wchar_t path[320], next[320];
+  wsprintfW(next, L"%shandoff.next.txt", g_data_dir);
+  if (!handoff_pending) {
+    u32 trailer = sizeof handoff_end - 1;
+    memcpy(handoffs + handoff_len, handoff_end, trailer);
+    if (!sys_write_file(next, handoffs, handoff_len + trailer)) return;
+    handoff_pending = 1;
+  }
+  wsprintfW(path, L"%shandoff.txt", g_data_dir);
+  if (!sys_write_file(path, handoffs, handoff_len)) return;
+  handoff_pending = handoff_dirty = 0;
+  DeleteFileW(next);
+}
+
 void diag_checkpoint(unsigned stage)
 {
   static const char *const labels[] = {
     "launch", "qt", "shell", "cluster", "qml", "show", "worker", "event_loop",
-    "first_swap", "fullscreen_request", "fullscreen", "shutdown", "exit"
+    "first_swap", "fullscreen_request", "fullscreen", "shutdown", "exit",
+    "discovery", "early_phone"
   };
   wchar_t path[320];
   if (!g_data_dir) return;
@@ -667,6 +836,7 @@ void diag_checkpoint(unsigned stage)
     }
   }
   startup_len = b.len;
+  save_handoffs();
   sys_lock_leave(&flush_lock);
 }
 
@@ -716,6 +886,42 @@ static void buf_stat_line(text_buf *b, const char *label, const diag_stat *st)
   buf_str(b, " max=");
   buf_u32(b, st->max_us);
   buf_ch(b, '\n');
+}
+
+static void buf_probe(text_buf *b, unsigned index, const diag_buffer *buf)
+{
+  if (!buf->count) return;
+  const diag_bgra_probe *p = &buf->last;
+  buf_str(b, "\ncluster_buffer_");
+  buf_u32(b, index);
+  buf_str(b, ": probes=");
+  buf_u32(b, buf->count);
+  buf_str(b, " enabled=");
+  buf_u32(b, p->enabled);
+  buf_str(b, " writable=");
+  buf_u32(b, p->writable);
+  buf_str(b, " direct=");
+  buf_u32(b, p->direct);
+  buf_str(b, " alignment_ok=");
+  buf_u32(b, p->alignment_ok);
+  buf_str(b, " query_ok=");
+  buf_u32(b, p->query_ok);
+  buf_str(b, " mapping_ok=");
+  buf_u32(b, p->mapping_ok);
+  buf_str(b, " protection_ok=");
+  buf_u32(b, p->protection_ok);
+  buf_str(b, " mod16=");
+  buf_u32(b, p->mod16);
+  buf_str(b, " query_bytes=");
+  buf_u32(b, p->query_bytes);
+  buf_str(b, " available=");
+  buf_u32(b, p->available);
+  buf_str(b, " state=");
+  buf_u32(b, p->state);
+  buf_str(b, " type=");
+  buf_u32(b, p->type);
+  buf_str(b, " protect=");
+  buf_u32(b, p->protect);
 }
 
 static u32 format_summary(const diag_summary *s, char *out, u32 cap)
@@ -777,6 +983,14 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->sup_dec_batch);
   buf_str(&b, " gl=");
   buf_u32(&b, s->sup_gl);
+  buf_str(&b, "\ngl_superseded: callback_pending=");
+  buf_u32(&b, s->sup_callback);
+  buf_str(&b, " render_pending=");
+  buf_u32(&b, s->sup_render);
+  buf_str(&b, " other=");
+  buf_u32(&b, s->sup_gl - sat_add(s->sup_callback, s->sup_render));
+  buf_str(&b, " before_first_draw=");
+  buf_u32(&b, s->sup_before_first);
   buf_str(&b, "\ncenter_skipped: wait_sps=");
   buf_u32(&b, s->skip_wait_sps);
   buf_str(&b, " covered=");
@@ -821,6 +1035,11 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->mirror_fail);
   buf_str(&b, " open_failures=");
   buf_u32(&b, s->mirror_open_fail);
+  buf_str(&b, "\ncluster_bgra: direct=");
+  buf_u32(&b, s->direct_flips);
+  buf_str(&b, " staged=");
+  buf_u32(&b, s->mirror_flips - s->direct_flips);
+  for (unsigned i = 0; i < 2; i++) buf_probe(&b, i, &s->buffers[i]);
   buf_str(&b, "\ncluster_timings_us:\n");
   for (int i = M_MIRROR_CONVERT; i < M_COUNT; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
@@ -854,7 +1073,7 @@ static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header,
   } else if (readable) {
     *readable = GetLastError() == 2;
   }
-  if (header == startup_header) while (kept && buf[kept - 1] != '\n') kept--;
+  if (header == startup_header || header == handoff_header) while (kept && buf[kept - 1] != '\n') kept--;
   u32 len = strlen(header);
   return kept >= len && !memcmp(buf, header, len) && buf[kept - 1] == '\n' ? kept : 0;
 }
@@ -862,11 +1081,14 @@ static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header,
 u32 report_snapshot(const char **data)
 {
   if (!diag_ready || !g_data_dir) return 0;
-  static char snapshot[DIAG_FILE_CAP + 2 * STARTUP_CAP + 128];
+  static char snapshot[DIAG_FILE_CAP + HANDOFF_CAP + 2 * STARTUP_CAP + 128];
   wchar_t path[320];
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
   sys_lock_enter(&flush_lock);
   text_buf b = { snapshot, read_log(path, snapshot, DIAG_FILE_CAP, "=== iPlayView diag ", 0), sizeof snapshot };
+  save_handoffs();
+  memcpy(snapshot + b.len, handoffs, handoff_len);
+  b.len += handoff_len;
   if (previous_len) {
     buf_str(&b, "previous startup\n");
     memcpy(snapshot + b.len, previous, previous_len);
@@ -904,6 +1126,9 @@ void diag_flush(void)
 {
   diag_summary s;
   if (!diag_ready) return;
+  sys_lock_enter(&flush_lock);
+  save_handoffs();
+  sys_lock_leave(&flush_lock);
   u64 now = diag_now();
   sys_lock_enter(&diag_lock);
   if (!cur.active || (!cur.has_data && (!cur.ended || cur.end_reason == CARPLAY_LIVE_IDLE))) {
@@ -929,6 +1154,9 @@ void diag_flush(void)
   s.sup_dec_queue = cur.sup_dec_queue;
   s.sup_dec_batch = cur.sup_dec_batch;
   s.sup_gl = cur.sup_gl;
+  s.sup_callback = cur.sup_callback;
+  s.sup_render = cur.sup_render;
+  s.sup_before_first = cur.sup_before_first;
   s.skip_wait_sps = cur.skip_wait_sps;
   s.skip_covered = cur.skip_covered;
   s.skip_gl_size = cur.skip_gl_size;
@@ -944,10 +1172,12 @@ void diag_flush(void)
   s.fail_dec_open = cur.fail_dec_open;
   s.fail_gl_draw = cur.fail_gl_draw;
   s.mirror_flips = cur.mirror_flips;
+  s.direct_flips = cur.direct_flips;
   s.mirror_superseded = cur.mirror_superseded;
   s.mirror_cancelled = cur.mirror_cancelled;
   s.mirror_fail = cur.mirror_fail;
   s.mirror_open_fail = cur.mirror_open_fail;
+  memcpy(s.buffers, cur.buffers, sizeof s.buffers);
   for (int i = 0; i < M_COUNT; i++) {
     s.stats[i].count = cur.hist[i].count;
     s.stats[i].p50_us = hist_quantile(&cur.hist[i], 50);

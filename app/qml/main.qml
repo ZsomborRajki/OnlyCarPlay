@@ -14,6 +14,7 @@ Item {
     property int car: 0
     property int size: 0
     property int requested: 0
+    property int reconnecting: 0
     property int stopping: 0
     property int covered: 0
     property int live: 0
@@ -27,7 +28,7 @@ Item {
 
     property bool compact: layoutState === 3
     property bool full: layoutState === 4 && safeX === 10 && safeY === 56 && safeWidth === 748 && safeHeight === 856
-    property bool showing: full && !covered && !stopping && live === 2 && pictureHeight > 0
+    property bool showing: full && !covered && !stopping && !reconnecting && live === 2 && pictureHeight > 0
     property bool waiting: full && requested === 1
 
     function activate() {
@@ -53,6 +54,7 @@ Item {
         if (live === -3) return "No picture received. Check the USB cable."
         if (live === -2) return "Sensus CarPlay did not respond."
         if (live === -1) return "The CarPlay video stream is unavailable."
+        if (waiting && reconnecting) return "Connecting to CarPlay..."
         if (waiting && car === 1) return "Connect your iPhone by USB to start CarPlay."
         if (waiting) return "Opening CarPlay..."
         if (car === 2 && size !== 2) return "iPhone connected. Reconnect USB for full screen."
@@ -118,7 +120,7 @@ Item {
             Rectangle {
                 id: startup
                 objectName: "startup"
-                visible: view.full && !view.stopping && view.live === 0 && view.car > 0
+                visible: view.full && !view.stopping && !view.reconnecting && view.live === 0 && view.car > 0
                 anchors.bottom: action.top
                 anchors.bottomMargin: 20
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -274,6 +276,7 @@ Item {
         }
 
         Text {
+            id: appVersion
             objectName: "appVersion"
             visible: !view.showing
             anchors.right: parent.right

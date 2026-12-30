@@ -46,15 +46,20 @@ static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
   if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
 }
 
-static int first_is_full_height(void)
+static int probe_first_picture(u32 got, u32 used, h264_sps *s)
 {
-  u32 got = ring_mem->got, used = ring_mem->used;
   if (got > RING_SIZE || (got & 3) || used < 16 || used > RING_SIZE) return 0;
   if (*(volatile u32 *)(ring_mem->data + got % RING_SIZE) != 8) return 0;
   u32 len = *(volatile u32 *)(ring_mem->data + (got + 12) % RING_SIZE);
   if (!len || len > used - 16) return 0;
+  return h264_probe_sps(s, got + 16, len, ring_copy_out);
+}
+
+static int first_is_full_height(void)
+{
+  u32 got = ring_mem->got, used = ring_mem->used;
   h264_sps s;
-  return h264_probe_sps(&s, got + 16, len, ring_copy_out) && s.width == FULL_W && s.height == FULL_H;
+  return probe_first_picture(got, used, &s) && s.width == FULL_W && s.height == FULL_H;
 }
 
 static DWORD guard_thread(void *unused)
@@ -75,7 +80,8 @@ static DWORD guard_thread(void *unused)
     int wake_other = 0, wake_worker = 0;
     if (ring_mem->used) {
       if (player_policy == PLAYER_FIRST) {
-        player_policy = (!ring_mem->stop && first_is_full_height()) ? PLAYER_NONE : PLAYER_ALL;
+        int next = (!ring_mem->stop && first_is_full_height()) ? PLAYER_NONE : PLAYER_ALL;
+        __sync_bool_compare_and_swap(&player_policy, PLAYER_FIRST, next);
       }
       if (player_policy == PLAYER_NONE && *(volatile u32 *)(ring_mem->data + ring_mem->got % RING_SIZE) == 8) {
         u32 p = ring_mem->put;
@@ -139,8 +145,10 @@ int ring_open(void)
   }
   if (!guard_used && sys_spawn_thread(guard_thread, 0, 0, 100)) guard_used = &ring_mem->used;
   if (!guard_used) return 0;
+  u32 put = ring_mem->put;
+  if (put > RING_SIZE || (put & 3)) return 0;
   if (!dipo_st.stream) player_policy = PLAYER_FIRST;
-  ring_at = ring_seen = ring_mem->put;
+  ring_at = ring_seen = put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
   cover_bytes = 0;
@@ -532,6 +540,10 @@ static void dispatch_frame(u32 len, u32 now)
 void ring_pump(u32 now)
 {
   u32 cur_put = ring_mem->put;
+  if (cur_put > RING_SIZE || (cur_put & 3)) {
+    ring_lost = 1;
+    return;
+  }
   u32 end = ring_seen;
   u32 behind = (cur_put - ring_at + RING_SIZE) % RING_SIZE;
   ring_seen = cur_put;
@@ -571,7 +583,7 @@ void ring_pump(u32 now)
       u32 n = *(volatile u32 *)(ring_mem->data + ring_at);
       u32 from = ring_at + 4;
       u32 part = RING_SIZE - from;
-      if (!n || n > RING_SIZE - 8) {
+      if (!n || n > RING_SIZE - 8 || 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE) {
         ring_at = ring_seen;
         cover_bytes = 0;
         cover_mark_ts = 0;
@@ -607,7 +619,8 @@ void ring_pump(u32 now)
     if (!ring_skip_to_key(end, &behind, now)) break;
   }
   ring_behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
-  if (ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 && ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
+  if (ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 &&
+      ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
     ring_mem->got = ring_mem->put;
     ring_mem->used = 0;
     SetEvent(ring_event);

@@ -4,37 +4,41 @@
 static_assert(sizeof(QByteArrayData) == 16, "");
 
 static const struct {
-  QByteArrayData data[11];
-  char chars[87];
+  QByteArrayData data[13];
+  char chars[107];
 } shell_strings = {
   {
-    { -1, 5, 0, 11 * 16 - 0 * 16 + 0 },
-    { -1, 6, 0, 11 * 16 - 1 * 16 + 6 },
-    { -1, 0, 0, 11 * 16 - 2 * 16 + 13 },
-    { -1, 5, 0, 11 * 16 - 3 * 16 + 14 },
-    { -1, 9, 0, 11 * 16 - 4 * 16 + 20 },
-    { -1, 6, 0, 11 * 16 - 5 * 16 + 30 },
-    { -1, 9, 0, 11 * 16 - 6 * 16 + 37 },
-    { -1, 6, 0, 11 * 16 - 7 * 16 + 47 },
-    { -1, 10, 0, 11 * 16 - 8 * 16 + 54 },
-    { -1, 7, 0, 11 * 16 - 9 * 16 + 65 },
-    { -1, 13, 0, 11 * 16 - 10 * 16 + 73 },
+    { -1, 5, 0, 13 * 16 - 0 * 16 + 0 },
+    { -1, 6, 0, 13 * 16 - 1 * 16 + 6 },
+    { -1, 0, 0, 13 * 16 - 2 * 16 + 13 },
+    { -1, 5, 0, 13 * 16 - 3 * 16 + 14 },
+    { -1, 9, 0, 13 * 16 - 4 * 16 + 20 },
+    { -1, 6, 0, 13 * 16 - 5 * 16 + 30 },
+    { -1, 9, 0, 13 * 16 - 6 * 16 + 37 },
+    { -1, 6, 0, 13 * 16 - 7 * 16 + 47 },
+    { -1, 10, 0, 13 * 16 - 8 * 16 + 54 },
+    { -1, 7, 0, 13 * 16 - 9 * 16 + 65 },
+    { -1, 13, 0, 13 * 16 - 10 * 16 + 73 },
+    { -1, 12, 0, 13 * 16 - 11 * 16 + 87 },
+    { -1, 6, 0, 13 * 16 - 12 * 16 + 100 },
   },
-  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated"
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated\0onSwapSignal\0onSync"
 };
 
 static const unsigned shell_meta_data[] = {
-  7, 0, 0, 0, 9, 14, 0, 0, 0, 0, 0, 0, 0, 1,
-  8, 0, 59, 2, 0x06,
-  1, 0, 60, 2, 0x0a,
-  3, 0, 61, 2, 0x0a,
-  4, 0, 62, 2, 0x0a,
-  5, 0, 63, 2, 0x0a,
-  6, 0, 64, 2, 0x0a,
-  7, 0, 65, 2, 0x0a,
-  9, 0, 66, 2, 0x0a,
-  10, 0, 67, 2, 0x0a,
-  43, 43, 43, 43, 43, 43, 43, 43, 43,
+  7, 0, 0, 0, 11, 14, 0, 0, 0, 0, 0, 0, 0, 1,
+  8, 0, 69, 2, 0x06,
+  1, 0, 70, 2, 0x0a,
+  3, 0, 71, 2, 0x0a,
+  4, 0, 72, 2, 0x0a,
+  5, 0, 73, 2, 0x0a,
+  6, 0, 74, 2, 0x0a,
+  7, 0, 75, 2, 0x0a,
+  9, 0, 76, 2, 0x0a,
+  10, 0, 77, 2, 0x0a,
+  11, 0, 78, 2, 0x0a,
+  12, 0, 79, 2, 0x0a,
+  43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43,
   0
 };
 
@@ -71,6 +75,12 @@ static bool str_eq(const char *a, const char *b)
 
 static bool plain_surface;
 static wchar_t plain_marker[300];
+static int factory_layout;
+
+int carplay_factory_layout(void)
+{
+  return __atomic_load_n(&factory_layout, __ATOMIC_ACQUIRE);
+}
 
 bool shell_use_plain_surface(void)
 {
@@ -87,11 +97,11 @@ public:
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
       asked_back(false), auto_launch(true), manual_full(false), auto_full_expired(false),
-      rearm_on_open(false), tile_settled(false),
+      rearm_on_open(false), tile_generation(0), synced_generation(0), swapped_generation(0),
+      render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), auto_full_tries(0),
-      auto_full_at(0), auto_full_last_at(0), tile_ready_at(0),
-      usb_return(USB_RETURN_NONE), usb_left_at(0), usb_native_at(0), usb_sent_at(0), last()
+      auto_full_at(0), auto_full_last_at(0), tile_ready_at(0), last()
   {
     for (int i = 0; i < P_COUNT; i++) cached[i] = 0x7FFFFFFF;
   }
@@ -108,8 +118,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 9) shell_metacall(this, c, id, a);
-      id -= 9;
+      if (id < 11) shell_metacall(this, c, id, a);
+      id -= 11;
     }
     return id;
   }
@@ -117,7 +127,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_CAN_RESTART,
+    P_LAUNCHING, P_CAN_RESTART, P_RECONNECTING,
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     P_REPORT_STATUS,
 #endif
@@ -137,8 +147,10 @@ public:
 
   void onWill()
   {
+    if (last.layoutState == 4 || last.layoutState == 7)
+      diag_handoff(DIAG_LAYOUT_WILL, last.layoutState, window_visible, 0);
     changing = true;
-    carplay_set_layout_pending(1);
+    carplay_set_layout_pending(covered, changing);
     described = 0;
     armWatch();
     sysui->reportWillSetWidgetStateCompleted(QIVIBuiltInSystemUI::PausingResultNoCapture);
@@ -146,10 +158,14 @@ public:
 
   void onDid()
   {
+#if IPLAYVIEW_DIAG
+    unsigned previous_layout = last.layoutState;
+#endif
+    bool had_will = changing;
     changing = false;
-    syncLayout();
-    carplay_set_layout_pending(covered);
-    if (window_visible && !carplay_busy) {
+    syncLayout(had_will, true);
+    carplay_set_layout_pending(covered, changing);
+    if (last.layoutState != 7 && window_visible && !carplay_busy) {
       if (!awaiting_frame) {
         blank_ticks = 0;
         awaiting_frame = true;
@@ -157,34 +173,56 @@ public:
       view->quickWindow()->update();
     }
     sysui->reportDidSetWidgetStateCompleted(QIVIBuiltInSystemUI::DrawingResultFirstDrawCompleted);
+    if (last.layoutState == 7) syncWindow();
+#if IPLAYVIEW_DIAG
+    if (previous_layout == 4 || previous_layout == 7 || last.layoutState == 7)
+      diag_handoff(DIAG_LAYOUT_DID, previous_layout, last.layoutState, window_visible);
+#endif
     if (last.layoutState == 3) resetTileSettle();
     armWatch();
     tryAutoLaunch();
   }
 
+  void onSync()
+  {
+    synced_generation = __atomic_load_n(&tile_generation, __ATOMIC_ACQUIRE);
+  }
+
   void onDraw()
   {
+    finish_render_wait(&render_pending, 1);
     gl_view_draw();
   }
 
   void onFrame()
   {
+    diag_gl_callback();
     __atomic_store_n(&frame_pending, 0, __ATOMIC_SEQ_CST);
     if (gl_view_needs_release() && window_visible) {
       view->quickWindow()->update();
       return;
     }
-    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames) {
+    if (shown_key && window_visible && carplay_is_showing() && seen_frames != decoder_frames &&
+        !__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE)) {
       seen_frames = decoder_frames;
+      render_beats = 0;
+      begin_render_wait(&render_pending);
       view->quickWindow()->update();
     }
   }
 
   void notifyFrame()
   {
+    if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) && !gl_view_needs_release()) return;
     if (!__atomic_exchange_n(&frame_pending, 1, __ATOMIC_SEQ_CST)) {
+      diag_gl_post();
       QMetaObject::activate(this, &shell_meta, 0, 0);
     }
+  }
+
+  void onSwapSignal()
+  {
+    __atomic_store_n(&swapped_generation, synced_generation, __ATOMIC_RELEASE);
   }
 
   void onSwapped()
@@ -208,10 +246,8 @@ public:
     }
     if (last.layoutState != 3 || !window_visible) return;
     if (carplay_link <= 0 || carplay_stopping() || carplay_live == CARPLAY_LIVE_RESTORE_FAILED) return;
-    usb_return = USB_RETURN_NONE;
     auto_launch = carplay_live >= 0;
     manual_full = true;
-    tile_settled = true;
     auto_full_tries = 0;
     sendFullScreenRequest(GetTickCount());
   }
@@ -223,14 +259,14 @@ public:
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     if (what == 9 && val == 1) {
       bool blocked_tile = last.layoutState == 3 && window_visible && carplay_link < 0 && !carplay_can_reset();
-      if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() || carplay_live > 0) return;
+      if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() ||
+          carplay_usb_reconnecting() || carplay_live > 0) return;
       setProp(P_REPORT_STATUS, "reportStatus", REPORT_BUSY);
       report_export();
       return;
     }
 #endif
     if (what == 2 && !val) {
-      cancelUsbReturn();
       clearAutoFull(false);
       carplay_set_wanted(0);
       setProp(P_REQUESTED, "requested", carplay_requested());
@@ -245,7 +281,6 @@ public:
       setProp(P_CAN_RESTART, "canRestart", 0);
       syncLayout();
       if (last.layoutState == 3 && !carplay_busy && window_visible && !changing) {
-        tile_settled = true;
         sendFullScreenRequest(GetTickCount());
       }
       return;
@@ -255,8 +290,8 @@ public:
       auto_launch = false;
       manual_full = false;
       auto_full_tries = 0;
-      carplay_set_wanted(1);
-    } else if (what == 3 && (val == 1 || val >= 65536) && carplay_live == CARPLAY_LIVE_ACTIVE) {
+      requestPlayback();
+    } else if (what == 3 && (val == 1 || val >= 65536) && carplay_is_showing()) {
       carplay_touch_press((u32)val);
     }
   }
@@ -279,7 +314,6 @@ protected:
     }
     syncLayout();
     tryAutoLaunch();
-    if (usb_return && !changing) tryUsbReturn();
     if (window_visible && !changing && !carplay_busy && awaiting_frame && blank_ticks < 24 && ++blank_ticks % 8 == 0) {
       view->window()->hide();
       view->window()->show();
@@ -293,7 +327,8 @@ protected:
 
 private:
   enum {
-    AUTO_FULL_SETTLE_MS = 700,
+    TILE_READY_MS = 350,
+    TILE_FALLBACK_MS = 700,
     AUTO_FULL_RETRY_MS = 1000,
     AUTO_FULL_TIMEOUT_MS = 5000,
     AUTO_FULL_MAX_TRIES = 4
@@ -312,6 +347,8 @@ private:
 
   void syncPicture()
   {
+    finish_render_wait(&render_pending, 0);
+    setProp(P_RECONNECTING, "reconnecting", carplay_usb_reconnecting());
     shown_key = pictureKey();
     if (shown_key) {
       asked_back = false;
@@ -326,8 +363,16 @@ private:
 
   void resetTileSettle()
   {
-    tile_settled = false;
+    __atomic_add_fetch(&tile_generation, 1u, __ATOMIC_RELEASE);
     tile_ready_at = GetTickCount();
+  }
+
+  bool tileReady() const
+  {
+    u32 elapsed = GetTickCount() - tile_ready_at;
+    return elapsed >= TILE_FALLBACK_MS ||
+           (elapsed >= TILE_READY_MS && __atomic_load_n(&swapped_generation, __ATOMIC_ACQUIRE) ==
+            __atomic_load_n(&tile_generation, __ATOMIC_RELAXED) && gl_view_context_ready());
   }
 
   bool isLaunching() const
@@ -372,12 +417,15 @@ private:
     clearAutoFull(true);
   }
 
+  void requestPlayback()
+  {
+    if (carplay_requested()) return;
+    carplay_set_wanted(1);
+    if (carplay_requested()) view->quickWindow()->update();
+  }
+
   void tryAutoLaunch()
   {
-    if (last.layoutState == 3 && window_visible && !changing && !tile_settled &&
-        GetTickCount() - tile_ready_at >= AUTO_FULL_SETTLE_MS) {
-      tile_settled = true;
-    }
     if (covered || carplay_busy) {
       if (auto_launch || manual_full || auto_full_tries) clearAutoFull(false);
       return;
@@ -408,7 +456,7 @@ private:
     if (last.layoutState == 3) {
       expireFullScreenRequest();
       syncLaunching();
-      if ((!auto_launch && !manual_full) || !window_visible || !tile_settled) return;
+      if ((!auto_launch && !manual_full) || !window_visible || !tileReady()) return;
       u32 now = GetTickCount();
       bool send_due = auto_full_tries == 0 ||
                       (auto_full_tries < AUTO_FULL_MAX_TRIES &&
@@ -417,7 +465,7 @@ private:
       if (!send_due) return;
       syncLayout();
       if (last.layoutState == 3) {
-        if (changing || covered || carplay_busy || !window_visible || !tile_settled ||
+        if (changing || covered || carplay_busy || !window_visible || !tileReady() ||
             (!auto_launch && !manual_full) || carplay_link <= 0 || carplay_stopping() ||
             carplay_live == CARPLAY_LIVE_RESTORE_FAILED || (!manual_full && carplay_live < 0)) {
           syncLaunching();
@@ -429,82 +477,22 @@ private:
     }
     if (fullView() && auto_launch) {
       clearAutoFull(false);
-      if (!carplay_requested()) carplay_set_wanted(1);
+      requestPlayback();
     }
-  }
-
-  bool usbRequestSent() const
-  {
-    return usb_return == USB_RETURN_SENT || usb_return == USB_RETURN_STALE;
-  }
-
-  bool usbRequestExpired() const
-  {
-    return GetTickCount() - usb_sent_at >= AUTO_FULL_TIMEOUT_MS;
-  }
-
-  void cancelUsbReturn()
-  {
-    usb_return = usbRequestSent() ? USB_RETURN_STALE : USB_RETURN_NONE;
-  }
-
-  bool usbGrantValid() const
-  {
-    return usb_return == USB_RETURN_SENT && !usbRequestExpired() && carplay_usb_grant_valid();
-  }
-
-  void tryUsbReturn()
-  {
-    if (usbRequestSent()) {
-      if (!usbGrantValid()) usb_return = USB_RETURN_STALE;
-      return;
-    }
-    u32 now = GetTickCount();
-    if (now - usb_left_at >= AUTO_FULL_TIMEOUT_MS) {
-      usb_return = USB_RETURN_NONE;
-      return;
-    }
-    int state = carplay_usb_return_state();
-    if (state != USB_RETURN_NATIVE) {
-      if (usb_return == USB_RETURN_NATIVE || state == USB_RETURN_NONE) usb_return = USB_RETURN_NONE;
-      return;
-    }
-    if (usb_return != USB_RETURN_NATIVE) {
-      if (last.layoutState == 3) return;
-      usb_return = USB_RETURN_NATIVE;
-      usb_native_at = now;
-    }
-    if (last.layoutState == 4 || now - usb_native_at < AUTO_FULL_SETTLE_MS ||
-        carplay_stopping() || carplay_requested() || carplay_link != CARPLAY_LINK_PHONE) return;
-    usb_return = USB_RETURN_SENT;
-    usb_sent_at = now;
-    armWatch();
-    sysui->requestFullScreenView();
   }
 
   void applyGeometry(const SystemUI_LayoutInfo &l)
   {
     unsigned prev = last.layoutState;
-    bool was_full = fullView();
     last = l;
+    __atomic_store_n(&factory_layout, l.layoutState == 7, __ATOMIC_RELEASE);
     if (fullView()) diag_checkpoint(DIAG_FULL_VIEW);
-    if (l.layoutState < 2 || l.layoutState > 4) {
-      usb_return = USB_RETURN_NONE;
-    } else if (prev == 2 && l.layoutState == 3) {
-      if (usbRequestSent() && !usbRequestExpired()) rearm_on_open = false;
-      else usb_return = USB_RETURN_NONE;
-    } else if (was_full && !fullView() && carplay_requested()) {
-      usb_return = carplay_usb_return_state();
-      usb_left_at = usb_native_at = GetTickCount();
-      if (usb_return) armWatch();
-    }
     carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
     if (l.layoutState == 2) {
       auto_launch = false;
       manual_full = false;
       auto_full_tries = 0;
       auto_full_expired = false;
-      tile_settled = false;
       rearm_on_open = !carplay_busy && !carplay_requested();
     } else if (l.layoutState == 3) {
       if (prev != 3) {
@@ -528,23 +516,17 @@ private:
       expireFullScreenRequest();
       manual_full = false;
       auto_full_tries = 0;
-      tile_settled = false;
-      if (usbRequestSent()) {
-        rearm_on_open = false;
-        auto_launch = fullView() && usbGrantValid();
-      } else if ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired)) {
+      if (!asked_back && ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired))) {
         rearm_on_open = false;
         if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) auto_launch = true;
       }
       if (!fullView()) auto_launch = false;
-      else usb_return = USB_RETURN_NONE;
       auto_full_expired = false;
     } else {
       auto_launch = false;
       manual_full = false;
       auto_full_tries = 0;
       auto_full_expired = false;
-      tile_settled = false;
     }
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
     setProp(P_SAFE_X, "safeX", l.x);
@@ -554,15 +536,16 @@ private:
     setProp(P_FREE_Y, "freeY", free_y);
     setProp(P_LAYOUT, "layoutState", (int)l.layoutState);
     setProp(P_REQUESTED, "requested", carplay_requested());
-    setProp(P_STOPPING, "stopping", carplay_stopping());
+    setProp(P_STOPPING, "stopping", carplay_stopping() && !carplay_usb_reconnecting());
     syncLaunching();
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
     syncPicture();
   }
 
-  void syncLayout()
+  void syncLayout(bool had_will = false, bool did = false)
   {
     if (!sysui || changing) return;
+    (void)had_will;
     SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
     int desc = l.layoutState == 2 ? 1 : 2;
     if (described != desc) {
@@ -570,16 +553,25 @@ private:
       publish_tile_desc(sysui, desc == 1);
     }
     if (l.x != last.x || l.y != last.y || l.width != last.width || l.height != last.height ||
-        l.secondaryY != last.secondaryY || l.layoutState != last.layoutState) {
+        l.secondaryX != last.secondaryX || l.secondaryY != last.secondaryY || l.layoutState != last.layoutState) {
+#if IPLAYVIEW_DIAG
+      if (l.layoutState == 7 || last.layoutState == 7) {
+        if (!had_will) diag_handoff(DIAG_LAYOUT_POLL, last.layoutState, l.layoutState, window_visible);
+        diag_handoff(DIAG_LAYOUT_ORIGIN, l.x, l.y, l.layoutState);
+        diag_handoff(DIAG_LAYOUT_SIZE, l.width, l.height, l.layoutState);
+        diag_handoff(DIAG_LAYOUT_SECONDARY, l.secondaryX, l.secondaryY, l.layoutState);
+      }
+#endif
       applyGeometry(l);
     }
-    syncWindow();
+    if (!did || last.layoutState != 7) syncWindow();
   }
 
   void syncWindow()
   {
     bool show = last.layoutState == 3 || last.layoutState == 4;
     if (show == window_visible || (show && (!loaded || carplay_busy))) return;
+    diag_handoff(DIAG_LAYOUT_VISIBILITY, window_visible, show, last.layoutState);
     window_visible = show;
     gl_view_set_visible(show ? 1 : 0);
     if (!show) {
@@ -601,16 +593,20 @@ private:
 
   void onBeat()
   {
+    if (__atomic_load_n(&render_pending, __ATOMIC_ACQUIRE) &&
+        ++render_beats >= (decoder_on_frame ? 12 : 30) &&
+        finish_render_wait(&render_pending, 0) &&
+        shown_key && window_visible && !changing && carplay_is_showing()) {
+      seen_frames = decoder_frames;
+      view->quickWindow()->update();
+    }
     if (covered != carplay_busy) {
       covered = carplay_busy;
-      if (covered) {
-        cancelUsbReturn();
-        carplay_set_layout_pending(1);
-      }
+      if (covered) carplay_set_layout_pending(covered, changing);
       setProp(P_COVERED, "covered", covered);
       if (!covered && !changing) {
         syncLayout();
-        carplay_set_layout_pending(0);
+        carplay_set_layout_pending(covered, changing);
         if (carplay_requested() || (window_visible && awaiting_frame && blank_ticks < 24 && !watch_timer)) armWatch();
       }
     }
@@ -620,12 +616,14 @@ private:
       if (!changing && carplay_camera_return_ready()) {
         asked_back = true;
         armWatch();
+        diag_handoff(DIAG_CAMERA_REQUEST, last.layoutState, 4, window_visible);
         sysui->requestFullScreenView();
       }
     }
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
+    if (!watch_timer && carplay_usb_preventing()) syncLayout();
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     setProp(P_REPORT_STATUS, "reportStatus", report_status());
 #endif
@@ -633,7 +631,8 @@ private:
       armWatch();
       syncLayout();
     }
-    setProp(P_STOPPING, "stopping", carplay_stopping());
+    setProp(P_RECONNECTING, "reconnecting", carplay_usb_reconnecting());
+    setProp(P_STOPPING, "stopping", carplay_stopping() && !carplay_usb_reconnecting());
     setProp(P_REQUESTED, "requested", carplay_requested());
     setProp(P_CAR, "car", carplay_link);
     setProp(P_SIZE, "size", carplay_size);
@@ -651,7 +650,10 @@ private:
   QIVIBuiltInSystemUI *sysui;
   int watch_timer, watch_ticks, beat_timer;
   bool changing, window_visible, loaded, awaiting_frame, asked_back;
-  bool auto_launch, manual_full, auto_full_expired, rearm_on_open, tile_settled;
+  bool auto_launch, manual_full, auto_full_expired, rearm_on_open;
+  unsigned tile_generation, synced_generation, swapped_generation;
+  int render_pending;
+  u8 render_beats;
   unsigned frames, blank_ticks;
   int described;
   unsigned beats, seen_frames;
@@ -659,8 +661,6 @@ private:
   int covered;
   int auto_full_tries;
   u32 auto_full_at, auto_full_last_at, tile_ready_at;
-  int usb_return;
-  u32 usb_left_at, usb_native_at, usb_sent_at;
   SystemUI_LayoutInfo last;
   int cached[P_COUNT];
 };
@@ -678,6 +678,8 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 6) s->onDraw();
   else if (id == 7) s->onFrame();
   else if (id == 8) gl_view_invalidate();
+  else if (id == 9) s->onSwapSignal();
+  else if (id == 10) s->onSync();
 }
 
 static Shell *active_shell;
@@ -717,6 +719,8 @@ Shell *shell_create(QQuickView *view)
   Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui);
   active_shell = s;
   if (connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection)) decoder_on_frame = dispatch_frame;
+  if (connect_sig(view->object(), "2beforeSynchronizing()", s, "1onSync()", Qt::DirectConnection))
+    connect_sig(view->object(), "2frameSwapped()", s, "1onSwapSignal()", Qt::DirectConnection);
   bool ok = connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
   ok &= gl_view_init() &&
         connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&

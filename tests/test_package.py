@@ -22,6 +22,12 @@ DIAG = (OUT / "diag").exists() and (OUT / "diag").read_text() == "1"
 VERSION = APP["VersionName"]
 if DIAG:
     VERSION += "-perf"
+    if (OUT / "diag-no-mirror").read_text() == "1":
+        VERSION += "-nomirror"
+    elif (OUT / "nv12-pipelined").read_text() == "1":
+        VERSION += "-pipelined"
+    elif (OUT / "uncached-bgra").read_text() == "1":
+        VERSION += "-uncached"
 elif GRAPHICS:
     VERSION += "-graphics"
 EXE = APP["ViewProcess"]
@@ -122,6 +128,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(b"reportStatus" in exe, DIAG or GRAPHICS)
         self.assertEqual(b"restore_failures:" in exe, DIAG)
         self.assertEqual(b"iPlayView startup" in exe, DIAG)
+        if DIAG:
+            self.assertIn(b"iPlayView diag v" + VERSION.encode("ascii") + b" run=", exe)
         if not DIAG:
             for diag_str in ("diag.txt".encode("utf-16le"), "diag.nomirror".encode("utf-16le"),
                              "startup.txt".encode("utf-16le"), b"iPlayView diag"):
