@@ -1,8 +1,8 @@
 #pragma once
 #include "app.h"
 #include "decoder.h"
+#include "inside.h"
 
-enum { MAP_W = 640, MAP_H = 384, MAP_RATE = 15 };
 enum { MAP_LATE = -2, MAP_LOST, MAP_EMPTY, MAP_PICTURE, MAP_BEHIND };
 
 typedef struct {
