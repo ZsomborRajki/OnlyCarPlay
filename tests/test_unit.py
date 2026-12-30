@@ -5263,9 +5263,9 @@ gone_full = gone
 def gone_refused():
     connected()
     live()
-    Car.blocked_write = Car.TOLD + 0x18
+    Car.blocked_write = Car.THREAD + 0xF0
     place(3)
-    check("a size cannot be put back", until(lambda: props["live"] == -6, 3000), props)
+    check("a touch area cannot be put back", until(lambda: props["live"] == -6, 3000), props)
     Car.ends()
     Car.blocked_write = None
     advance(3000)
@@ -9898,17 +9898,18 @@ def restore_tile():
 def restore_camera():
     connected()
     live()
-    Car.blocked_write = Car.TOLD + 0x18
+    Car.blocked_write = Car.THREAD + 0xF0
     place(3)
     advance(3000)
     Car.menu(0)
     advance(1000)
     writes = len(Car.written)
     advance(20000)
-    check("nothing is written during the camera while a size waits to be put back", len(Car.written) == writes and
+    check("nothing is written during the camera while a touch area waits to be put back", len(Car.written) == writes and
           now_is("live", "covered") == (-6, 1), (Car.written[writes:], props))
     Car.blocked_write = None
-    check("the size is put back all the same", until(lambda: props["live"] == 0, 5000) and told() == Car.UNIT[:4], props)
+    check("it is put back all the same", until(lambda: props["live"] == 0, 5000) and
+          struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480), props)
 
 
 def lateuiimport():
