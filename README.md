@@ -71,7 +71,7 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 
 While parked, open **iPlayView** with your iPhone unplugged. If the launcher stays in the tile, tap **Open full screen**. Wait for the USB prompt, then connect your iPhone.
 
-If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. This automatic return was tested in the car with v1.2.3. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
+If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. Beta.2 watches for a delayed native video start for up to 12 seconds. It also handles a short initial picture before iPlayView becomes hidden. These additional cases have only been tested in the emulator. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
 
 If the phone connects before Qt renders the first frame, Sensus may already have negotiated a 748 × 480 picture. iPlayView waits for a valid OpenGL ES 3 context before changing the display. For 748 × 856 playback, disconnect the phone while parked and reconnect it at the full-screen USB prompt.
 

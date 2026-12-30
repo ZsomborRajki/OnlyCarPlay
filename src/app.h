@@ -75,9 +75,12 @@ void carplay_set_wanted(int on);
 void carplay_set_layout_pending(int pending);
 void carplay_set_layout(int full_view, int tile_or_hidden);
 int carplay_camera_return_ready(void);
-enum { USB_RETURN_NONE, USB_RETURN_CONNECTING, USB_RETURN_NATIVE, USB_RETURN_SENT, USB_RETURN_STALE };
-int carplay_usb_return_state(void);
-int carplay_usb_grant_valid(void);
+enum {
+  USB_RETURN_NONE, USB_RETURN_WAITING, USB_RETURN_CONNECTING, USB_RETURN_EARLY_LIVE,
+  USB_RETURN_NATIVE, USB_RETURN_SENT, USB_RETURN_STALE
+};
+int carplay_usb_return_state(int hidden);
+int carplay_usb_grant_valid(int hidden);
 void carplay_touch_press(u32 point);
 int carplay_can_reset(void);
 int carplay_resetting(void);

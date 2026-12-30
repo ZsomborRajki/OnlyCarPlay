@@ -23,8 +23,11 @@ STORIES = [
     "usb_camera", "usb_call", "usb_popup", "usb_unplug", "usb_other", "usb_live", "usb_timeout",
     "usb_early_hide", "usb_idle_hide", "usb_slow_native", "usb_slow_video", "usb_early_unplug",
     "usb_brief_live", "usb_brief_silent", "usb_brief_cancel", "usb_established",
+    "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other", "usb_grant_stopped",
+    "usb_expired_staged", "usb_cancelled_staged", "usb_grant_transition",
     "allocations", "allocations8", "allocation_failures", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
+    "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand", "manual_try_again_retry",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
@@ -1423,7 +1426,11 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?connect@"):
         signal = cstr(arg(2))[1:]
         ok = not (STORY == "nocommand" and signal == "command(int,int)")
+        if STORY == "autolaunch_no_sync" and signal == "beforeSynchronizing()":
+            ok = False
         if ok:
+            if signal == "frameSwapped()" and arg(5) == 1:
+                signal = "directSwap"
             links[signal] = (arg(3), cstr(arg(4))[1:], arg(5))
         w32(arg(0), int(ok))
         r = arg(0)
@@ -2245,6 +2252,14 @@ def host_quit():
 
 
 def emit(signal, *values):
+    if signal == "afterRendering()" and "beforeSynchronizing()" in links:
+        deliver("beforeSynchronizing()")
+    if signal == "frameSwapped()" and "directSwap" in links:
+        deliver("directSwap")
+    deliver(signal, *values)
+
+
+def deliver(signal, *values):
     receiver, slot, _how = links[signal]
     meta = call(u32(u32(receiver)), receiver)
     strings, data = u32(meta + 4), u32(meta + 8)
@@ -2658,11 +2673,25 @@ def usb_hidden():
         advance(1000)
         check("partial bounds cannot start playback or trigger another request",
               not props["requested"] and not Car.says and len(requests) == 1, (props, requests))
-    if STORY in ("usb_grant_unplug", "usb_split_unplug", "usb_expired_grant", "usb_grant_cancel", "usb_grant_reconnect"):
-        if STORY == "usb_expired_grant":
+    if STORY in ("usb_grant_unplug", "usb_split_unplug", "usb_expired_grant", "usb_grant_cancel",
+                 "usb_grant_reconnect", "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other",
+                 "usb_grant_stopped", "usb_expired_staged", "usb_cancelled_staged"):
+        if STORY in ("usb_expired_grant", "usb_expired_staged"):
             advance(6000)
-        elif STORY == "usb_grant_cancel":
+        elif STORY in ("usb_grant_cancel", "usb_cancelled_staged"):
             press(2, 0)
+        elif STORY in ("usb_grant_media", "usb_grant_other", "usb_grant_stopped"):
+            if STORY == "usb_grant_stopped":
+                Car.stop()
+            else:
+                Car.said(2 if STORY == "usb_grant_media" else 6)
+            advance(500)
+        elif STORY in ("usb_grant_call", "usb_grant_camera"):
+            Car.said(int(STORY == "usb_grant_call"))
+            advance(500)
+            Car.said(3)
+            Car.phone_takes()
+            advance(500)
         else:
             Car.unplug()
             if STORY == "usb_grant_reconnect":
@@ -2670,12 +2699,22 @@ def usb_hidden():
                 Car.connect()
                 advance(700)
         writes = len(Car.written)
+        if STORY in ("usb_expired_staged", "usb_cancelled_staged"):
+            if STORY == "usb_cancelled_staged":
+                advance(6000)
+            place(3)
+            advance(1000)
+            check("stale tile grants cannot rearm fullscreen requests", len(requests) == 1, requests)
+            usb_partial_layout()
+            advance(500)
         place(4)
         advance(1500)
         check("a stale grant leaves stock settings and playback alone",
               not props["requested"] and picture_size() == Car.UNIT and len(Car.written) == writes
               and not Car.says and len(requests) == 1, (props, Car.written[writes:], requests))
         return
+    if STORY == "usb_grant_transition":
+        soon_done.append((now + 50, lambda: Car.said(6)))
     place(4)
     if STORY == "usb_firstdraw":
         advance(600)
@@ -2694,6 +2733,8 @@ def usb_hidden():
 usb_firstdraw = usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
 usb_resize = usb_split_grant = usb_grant_unplug = usb_split_unplug = usb_expired_grant = usb_hidden
 usb_grant_tile = usb_grant_cancel = usb_grant_reconnect = usb_hidden
+usb_grant_call = usb_grant_camera = usb_grant_media = usb_grant_other = usb_grant_stopped = usb_hidden
+usb_expired_staged = usb_cancelled_staged = usb_grant_transition = usb_hidden
 usb_early_hide = usb_slow_native = usb_slow_video = usb_hidden
 
 
@@ -2765,10 +2806,24 @@ def autolaunch():
 
 def autolaunch_no_swap():
     start(before=Car.connect, wait_ms=250)
-    Direct.withhold_swaps = 1
+    Direct.withhold_swaps = int(STORY != "autolaunch_no_sync")
+    if STORY == "autolaunch_stale_render":
+        check("Qt captures tile state during scene synchronization", links["beforeSynchronizing()"][2] == 1)
+        emit("beforeSynchronizing()")
+    if STORY == "autolaunch_stale_swap":
+        emit("afterRendering()")
+        emit("directSwap")
     place(3)
     did = did_reports[-1]
-    advance(500)
+    if STORY == "autolaunch_stale_render":
+        deliver("afterRendering()")
+        emit("frameSwapped()")
+    if STORY == "autolaunch_stale_swap":
+        advance(50)
+        deliver("frameSwapped()")
+        advance(450)
+    else:
+        advance(500)
     check("a previous tile swap cannot shorten a new transition", not requests, requests)
     if STORY == "autolaunch_late_swap":
         emit("frameSwapped()")
@@ -2785,7 +2840,20 @@ def autolaunch_no_swap():
           len(requests) == 1 and 700 <= requests[0] - did <= 750 and not Car.written and not Car.says, requests)
 
 
-autolaunch_late_swap = autolaunch_lost_context = autolaunch_no_swap
+autolaunch_stale_render = autolaunch_no_sync = autolaunch_no_swap
+autolaunch_stale_swap = autolaunch_late_swap = autolaunch_lost_context = autolaunch_no_swap
+
+
+def autolaunch_geometry_churn():
+    global layout
+    Direct.withhold_swaps = 20
+    start(before=Car.connect, wait_ms=100)
+    for i in range(9):
+        layout = (*layout[:5], 500 + i, 3)
+        advance(200)
+    check("secondary position changes preserve the tile fallback and fullscreen retry",
+          len(requests) == 2 and 700 <= requests[0] - shows[0] <= 750 and
+          1000 <= requests[1] - requests[0] <= 1050, requests)
 
 
 def autolaunch_retry():
@@ -9505,6 +9573,14 @@ def diag_superseded_vs_failures():
     Direct.delay_render_until = 0
     advance(120)
 
+    Direct.delay_render_until = now + 450
+    advance(200)
+    Direct.callback_delay = 75
+    advance(250)
+    Direct.callback_delay = .03
+    Direct.delay_render_until = 0
+    advance(120)
+
     full = 768 * 864 * 3 // 2
     Decoder.burst = [(0, full, 0), (0, full, 0), (0, full, 0)]
     advance(200)
@@ -9527,6 +9603,8 @@ def diag_superseded_vs_failures():
           waits["callback_pending"] > 0 and waits["render_pending"] > 0 and
           stats["callback_wait [frame_ready_post -> on_frame]"]["max"] >= 75000 and
           stats["render_wait [window_update -> after_rendering]"]["max"] >= 200000, waits)
+    check("the watchdog drops abandoned waits before timing the next update",
+          stats["render_wait [window_update -> after_rendering]"]["max"] < 300000, stats["render_wait [window_update -> after_rendering]"])
     check("first draw is separated from steady fresh draws and decoder callback wait",
           stats["first_draw_call [gl_draw_enter -> gl_draw_exit]"]["n"] == 1 and
           stats["steady_draw_call [gl_draw_enter -> gl_draw_exit]"]["n"] == runs1[0]["center_frames"]["drawn"] - 1 and

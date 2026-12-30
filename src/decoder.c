@@ -845,7 +845,7 @@ static void publish_batch(omx_buf **batch, u32 count)
   *latest = 0;
   int old = slot_newest;
 #if IPLAYVIEW_DIAG
-  int sup_gl = old >= 0 && slot_gl_state[old] == SLOT_GL_NEW;
+  if (old >= 0 && slot_gl_state[old] == SLOT_GL_NEW) diag_superseded_gl();
   frame_arrive_t[k] = latest_arrive_t;
   frame_dec_out_t[k] = latest_dec_out_t;
   slot_gl_state[k] = SLOT_GL_NEW;
@@ -860,9 +860,6 @@ static void publish_batch(omx_buf **batch, u32 count)
   HANDLE wake = mirror_waiter;
   mirror_waiter = 0;
   sys_lock_leave(&dec_lock);
-#if IPLAYVIEW_DIAG
-  if (sup_gl) diag_superseded_gl();
-#endif
   if (decoder_on_frame) decoder_on_frame();
   if (wake) SetEvent(wake);
 }

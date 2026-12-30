@@ -17,7 +17,9 @@ enum {
 enum {
   DIAG_LAUNCH, DIAG_QT, DIAG_SHELL, DIAG_CLUSTER, DIAG_QML, DIAG_SHOW,
   DIAG_WORKER, DIAG_EVENT_LOOP, DIAG_FIRST_SWAP, DIAG_FULL_REQUEST,
-  DIAG_FULL_VIEW, DIAG_SHUTDOWN, DIAG_EXIT
+  DIAG_FULL_VIEW, DIAG_SHUTDOWN, DIAG_EXIT,
+  DIAG_USB_WAIT, DIAG_USB_CONNECTING, DIAG_USB_EARLY_LIVE, DIAG_USB_NATIVE,
+  DIAG_USB_REQUEST, DIAG_USB_GRANT, DIAG_USB_EXPIRED, DIAG_USB_CANCEL
 };
 
 enum {
@@ -58,8 +60,8 @@ void diag_on_decode_feed(u64 arrive_t, u64 feed_t);
 void diag_on_decode_out(u64 arrive_t, u64 feed_t, u64 dec_out_t);
 void diag_gl_post(void);
 void diag_gl_callback(void);
-void diag_gl_update(void);
-void diag_gl_render(void);
+void begin_render_wait(int *pending);
+int finish_render_wait(int *pending, int rendered);
 void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh);
 void diag_on_mirror_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct);
 
@@ -108,8 +110,13 @@ static inline void diag_on_decode_feed(u64 arrive_t, u64 feed_t) { (void)arrive_
 static inline void diag_on_decode_out(u64 arrive_t, u64 feed_t, u64 dec_out_t) { (void)arrive_t; (void)feed_t; (void)dec_out_t; }
 static inline void diag_gl_post(void) {}
 static inline void diag_gl_callback(void) {}
-static inline void diag_gl_update(void) {}
-static inline void diag_gl_render(void) {}
+static inline void begin_render_wait(int *pending) { __atomic_store_n(pending, 1, __ATOMIC_RELEASE); }
+static inline int finish_render_wait(int *pending, int rendered)
+{
+  if (!rendered) return __atomic_exchange_n(pending, 0, __ATOMIC_ACQ_REL);
+  __atomic_store_n(pending, 0, __ATOMIC_RELEASE);
+  return 0;
+}
 static inline void diag_on_gl_draw(u64 arrive_t, u64 dec_out_t, u64 enter_t, u64 submit_t, u64 exit_t, int is_fresh)
 {
   (void)arrive_t; (void)dec_out_t; (void)enter_t; (void)submit_t; (void)exit_t; (void)is_fresh;

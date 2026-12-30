@@ -559,25 +559,26 @@ void diag_gl_callback(void)
   sys_lock_leave(&diag_lock);
 }
 
-void diag_gl_update(void)
+void begin_render_wait(int *pending)
 {
-  if (!diag_ready) return;
-  u64 now = diag_now();
-  sys_lock_enter(&diag_lock);
-  if (cur.active && !cur.update_t) cur.update_t = now;
-  sys_lock_leave(&diag_lock);
+  if (diag_ready) sys_lock_enter(&diag_lock);
+  __atomic_store_n(pending, 1, __ATOMIC_RELEASE);
+  if (diag_ready) {
+    if (cur.active) cur.update_t = diag_now();
+    sys_lock_leave(&diag_lock);
+  }
 }
 
-void diag_gl_render(void)
+int finish_render_wait(int *pending, int rendered)
 {
-  if (!diag_ready) return;
-  u64 now = diag_now();
-  sys_lock_enter(&diag_lock);
-  if (cur.active) {
-    record_span_locked(M_RENDER_WAIT, cur.update_t, now);
+  if (diag_ready) sys_lock_enter(&diag_lock);
+  int was_pending = __atomic_exchange_n(pending, 0, __ATOMIC_ACQ_REL);
+  if (diag_ready) {
+    if (cur.active && rendered && cur.update_t) record_span_locked(M_RENDER_WAIT, cur.update_t, diag_now());
     cur.update_t = 0;
+    sys_lock_leave(&diag_lock);
   }
-  sys_lock_leave(&diag_lock);
+  return was_pending;
 }
 
 void diag_superseded_gl(void)
@@ -719,7 +720,9 @@ void diag_checkpoint(unsigned stage)
 {
   static const char *const labels[] = {
     "launch", "qt", "shell", "cluster", "qml", "show", "worker", "event_loop",
-    "first_swap", "fullscreen_request", "fullscreen", "shutdown", "exit"
+    "first_swap", "fullscreen_request", "fullscreen", "shutdown", "exit",
+    "usb_wait", "usb_connecting", "usb_early_live", "usb_native",
+    "usb_request", "usb_grant", "usb_expired", "usb_cancel"
   };
   wchar_t path[320];
   if (!g_data_dir) return;

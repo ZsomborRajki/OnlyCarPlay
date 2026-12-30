@@ -29,11 +29,17 @@ Check for `report_complete=1` at the end of the file. The report includes up to 
 - For `reason=restore_failed`, keep the entire `restore_failures` line. More than one step can fail. For example, `thread_read` means the app could not verify the touch thread, while `display_stream` means the stream had not stopped by the deadline.
 - Under `previous startup` and `current startup`, read the stages in file order. The tick values are device uptime in milliseconds, not wall-clock timestamps. The current process normally has no exit marker at export time.
 
+### If factory CarPlay stays open
+
+If the factory video is discolored or stays in the Sensus tile, note whether iPlayView showed a picture first and whether the music kept playing. If needed, reopen iPlayView from the app browser while parked. Export the report before launching the app again if possible.
+
+The startup section records the first occurrence of each stage per process. `usb_wait` means the app became hidden before it saw a connection. `usb_connecting` records connection progress. `usb_early_live` means a brief first picture preceded the handoff. Look for `usb_native`, then `usb_request` and `usb_grant` to see whether native video started, iPlayView asked for fullscreen and Sensus granted it. A recovery can also end with `usb_expired` or `usb_cancel`. These markers describe the handoff and do not diagnose the factory decoder’s colors.
+
 ### Read center display timings
 
 Compare `first_swap` to `fullscreen_request` in the same startup section. The 350 ms minimum starts when the tile appears or finishes a transition. A fresh tile swap and a validated ES 3 context allow the shorter wait. If either is missing, the 700 ms fallback applies. Sensus still decides when to grant fullscreen.
 
-`callback_wait` measures delivery of a queued frame notification to Qt. `render_wait` measures the time from the window update request to the rendering callback. One request can cover multiple decoded frames. `decode_to_enter` measures how old a drawn frame was when drawing began. These distributions can describe different frames, so do not sum their percentiles. Use `first_draw_call` and `steady_draw_call` to distinguish initialization from later draws.
+`callback_wait` measures delivery of a queued frame notification to Qt. `render_wait` measures the time from the window update request to the rendering callback. One request can cover multiple decoded frames. A watchdog retry discards the abandoned wait. Timing resumes with the next frame-driven update. `decode_to_enter` measures how old a drawn frame was when drawing began. These distributions can describe different frames, so do not sum their percentiles. Use `first_draw_call` and `steady_draw_call` to distinguish initialization from later draws.
 
 `gl_superseded` groups replaced frames by whether a callback or render was pending. `before_first_draw` overlaps those counts. A replaced frame can be the expected result of keeping the newest picture when several frames arrive before a render.
 
