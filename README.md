@@ -6,7 +6,7 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 
 ## Features
 
-- **Zero-click launch**: Opening iPlayView automatically expands to full screen (`748 x 856` at up to 60 fps) and starts CarPlay with no extra tap.
+- **Full-screen launch**: Opening iPlayView requests full screen (`748 x 856` at up to 60 fps) and starts CarPlay when Sensus grants it.
 - **Driver display map mirroring**: Automatically mirrors CarPlay onto the 12.3-inch driver cluster display in 1:1 framing with a 38 px bottom trim (safely skipped on 8-inch clusters).
 - **Clean Sensus handoff**: Yields cleanly to the reversing camera, calls, popups, and Home, resuming automatically after camera takeover and restoring stock display, touch, and cluster state on exit.
 - **Bare-metal native binary**: Compiled with Zig's Clang/LLVM at `-O2 -nostdlib` for Windows CE 7 ARMv7 Thumb-2.
@@ -34,16 +34,22 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a standalone USB package as installable on other generations when the repository listing is unavailable. Confirm your unit is IHU 3.2 before using USB installation.
 
-1. Download `iPlayView_v1.2.0.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
+1. Download `iPlayView_v1.2.3.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
-   build/tools/bin/python build.py usb AP
+   build/tools/bin/python build.py usb AS
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.0.vbf`.
-2. Copy `iPlayView_v1.2.0.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+   This creates `build/iplayview/usb/iPlayView_v1.2.3.vbf`.
+2. Copy `iPlayView_v1.2.3.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
-4. Select `iPlayView_v1.2.0.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
+4. Select `iPlayView_v1.2.3.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
+
+## Connect your iPhone
+
+While parked, open **iPlayView** with your iPhone unplugged. If the launcher stays in the tile, tap **Open full screen**. Wait for the USB prompt, then connect your iPhone.
+
+If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. This has been tested in the emulator only. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
 
 ## Start with the car through Homebrew (experimental)
 
