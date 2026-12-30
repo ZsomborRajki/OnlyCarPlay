@@ -18,53 +18,25 @@ STORIES = [
     "boot_wait", "full_rate",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
     "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_probe_failed",
-    "usb_hidden", "usb_tile", "usb_staged", "usb_silent", "usb_denied", "usb_home", "usb_cancel",
-    "usb_connecting_tile", "usb_brief_tile", "usb_grant_stop_during_will",
-    "usb_connecting_home", "usb_manual", "usb_preconnected",
-    "usb_resize", "usb_split_grant", "usb_grant_unplug", "usb_split_unplug", "usb_expired_grant",
-    "usb_grant_tile", "usb_grant_cancel", "usb_grant_reconnect",
-    "usb_camera", "usb_call", "usb_popup", "usb_unplug", "usb_other", "usb_live", "usb_timeout",
-    "usb_early_hide", "usb_idle_hide", "usb_slow_native", "usb_slow_video", "usb_early_unplug",
-    "usb_brief_live", "usb_brief_silent", "usb_brief_cancel", "usb_established",
-    "usb_brief_staged", "usb_brief_partial", "usb_brief_delayed", "usb_brief_home",
-    "usb_black", "usb_black_tile", "usb_black_cancel", "usb_black_stale", "usb_black_stopped",
-    "usb_black_silent_stale", "usb_black_partial_stale",
-    "usb7_wired", "usb7_wired_shutdown", "usb7_black", "usb7_stale", "usb7_dongle", "usb7_dongle_shutdown",
-    "usb7_native_will", "usb7_native_resume", "usb7_prepare_will", "usb7_prepare_resume",
-    "usb7_grant_home", "usb7_grant_hidden", "usb7_grant_cancel", "usb7_split_grant",
-    "usb7_drain_unplug", "usb7_drain_stop", "usb7_drain_repeat", "usb7_drain_owner", "usb7_split_owner",
-    "usb7_dongle_late", "usb7_dongle_expired", "usb7_dongle_cancel", "usb7_dongle_established",
-    "usb7_dongle_silent", "usb7_owner_car", "usb7_owner_call", "usb7_owner_lent", "usb7_owner_late", "usb7_owner_screen",
-    "usb7_held_home", "usb7_held_hidden", "usb7_held_cancel", "usb7_held_unplug", "usb7_held_camera",
-    "usb7_held_call", "usb7_held_stopped", "usb7_held_owner", "usb7_held_timeout", "usb7_held_guard",
-    "usb7_wired_input", "usb_retry_no_key",
-    "usb7_held_input", "usb7_held_client", "usb7_held_settings", "usb7_held_told", "usb7_held_session",
-    "usb7_held_gl", "usb7_held_transition", "usb7_held_screen",
-    "usb_retry_replay", "usb_retry_silent_grant", "usb_retry_current", "usb_retry_wrapped", "usb_retry_loading",
-    "usb7_held_deadline", "usb7_held_split", "usb7_held_recheck", "usb7_held_repeat",
-    "usb7_home", "usb7_camera", "usb7_call", "usb7_unplug", "usb7_cancel", "usb7_other", "usb7_established",
-    "usb_hold", "usb_hold_slow", "usb_hold_lag", "usb_hold_stuck", "usb_hold_session", "usb_hold_repeat",
-    "usb_hold_will", "usb_hold_home", "usb_hold_silent", "usb_hold_hidden", "usb_hold_camera", "usb_hold_call",
-    "usb_hold_cancel", "usb_hold_unplug", "usb_hold_expired", "usb_hold_owner", "usb_hold_page", "usb_hold_empty",
-    "usb_hold_key", "usb_hold_cursor", "usb_hold_sustained", "usb_hold_recheck", "usb_hold_recheck_expired",
-    "usb_hold_early_home", "usb_hold_early_call", "usb_hold_early_camera", "usb_hold_early_7",
+    "usb_preconnected_wired", "usb_preconnected_gap",
+    "usb_native_first", "usb_native_transition", "usb_native_will", "usb_native_after", "usb_native_stream",
+    "usb_native_home", "usb_native_cancel", "usb_native_camera", "usb_native_call", "usb_native_rival",
+    "usb_native_slow", "usb_native_expired", "usb_native_changed", "usb_native_staged", "usb_native_silent",
     "usb_settle", "usb_settle_stage", "usb_settle_input", "usb_settle_preconnected",
     "usb_settle_home", "usb_settle_cancel", "usb_settle_camera", "usb_settle_call", "usb_settle_unplug", "usb_settle_lent",
-    "usb_retry", "usb_retry_lag", "usb_retry_repeat", "usb_retry_native", "usb_retry_silent", "usb_retry_released",
-    "usb_retry_delayed", "usb_retry_short_silent", "usb_retry_short_resume", "usb_retry_short_grant", "usb_retry_early", "usb_retry_recent", "usb_retry_extra",
-    "usb_retry_home", "usb_retry_cancel", "usb_retry_camera", "usb_retry_call", "usb_retry_unplug",
-    "usb_retry_will", "usb_retry_hidden", "usb_retry_partial", "usb_retry_owner", "usb_retry_rival",
-    "usb_retry_identity", "usb_retry_pending", "usb_retry_menu", "usb_retry_stock", "usb_retry_long",
-    "usb_retry_adopt", "usb_retry_stale", "usb_retry_empty",
-    "usb_retry_bounce_exit", "usb_retry_bounce_stock", "usb_retry_bounce_grant", "usb_retry_bounce_resume",
-    "usb_retry_bounce_home", "usb_retry_bounce_cancel", "usb_retry_bounce_camera", "usb_retry_bounce_call",
-    "usb_retry_bounce_unplug", "usb_retry_bounce_rival", "usb_retry_bounce_session", "usb_retry_bounce_expired",
-    "usb_retry_bounce_owner", "usb_retry_bounce_will", "usb_retry_bounce_late", "usb_retry_bounce_early",
-    "usb_retry_bounce_hidden_identity", "usb_retry_bounce_cursor_race",
-    "usb_retry_race_owner", "usb_retry_race_screen", "usb_retry_race_input", "usb_retry_race_menu",
-    "usb_retry_ipc_owner", "usb_retry_ipc_screen", "usb_retry_ipc_input", "usb_retry_ipc_menu",
-    "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other", "usb_grant_stopped",
-    "usb_expired_staged", "usb_cancelled_staged", "usb_grant_transition",
+    "usb_early", "usb_early_stage", "usb_early_manual", "usb_early_stock", "usb_early_second_word",
+    "usb_reassert", "usb_reassert_late", "usb_reassert_camera", "usb_reassert_call", "usb_reassert_menu",
+    "usb_early_hidden", "usb_early_tile", "usb_early_partial", "usb_early_silent", "usb_early_factory",
+    "usb_early_will", "usb_early_shutdown", "usb_early_rival", "usb_early_gl", "usb_early_late",
+    "usb_early_race", "usb_early_blocked", "usb_early_empty_menu", "usb_early_camera_menu",
+    "usb_spontaneous_during_claim", "usb_spontaneous_during_yield",
+    "usb_gap", "usb_gap_spontaneous", "usb_gap_stock", "usb_gap_fast", "usb_gap_repeat",
+    "usb_gap_delayed_stop", "usb_gap_delayed_owner",
+    "usb_gap_home", "usb_gap_cancel", "usb_gap_hidden", "usb_gap_silent", "usb_gap_partial", "usb_gap_will",
+    "usb_gap_timeout", "usb_gap_shutdown", "usb_gap_camera", "usb_gap_call", "usb_gap_popup", "usb_gap_unplug",
+    "usb_gap_factory", "usb_gap_lent", "usb_gap_rival", "usb_gap_gl", "usb_gap_stable",
+    "usb_gap_input", "usb_gap_screen", "usb_gap_client", "usb_gap_settings", "usb_gap_told", "usb_gap_session",
+    "usb_gap_owner_race", "usb_gap_menu_race", "usb_gap_no_key", "usb_gap_touch",
     "allocations", "allocations8", "allocation_failures", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
     "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
@@ -910,7 +882,7 @@ def on_call(_uc, at, _size, _):
         last_error = 183 if files[r] in Car.shared else 0
     elif n == "MapViewOfFile":
         r = Car.shared[files[arg(0)]]
-        if STORY.startswith("usb7_prepare_") and files[arg(0)] == "DIPOQUEUEMEM":
+        if STORY == "usb_early_race" and files[arg(0)] == "DIPOQUEUEMEM":
             Car.opening_ring = True
             return pause("ring preparation", now + 100, then=lambda: r)
     elif n == "UnmapViewOfFile":
@@ -1845,6 +1817,7 @@ class Car:
             total = ((total ^ c.get(off)) * 0x01000193) & 0xFFFFFFFF
         c.put(0x38000 - 4, total ^ (c.SUM * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "other" else 1)
         c.put(c.STATUS, 6)
+        c.put(c.SCREEN + 0x58, 6)
         c.put(c.CLIENT_PTR, c.CLIENT)
         c.put(c.SESSION, 1)
         c.put(c.SCREEN_PTR, c.SCREEN, c.INPUT)
@@ -2741,820 +2714,152 @@ def boot_wait():
           until(lambda: props["live"] == 2 and "at" in drawn, 5000) and len(requests) == 1, props)
 
 
-def usb_partial_layout():
-    global layout
-    layout = (10, 56, 748, 480, 10, 56, 4)
-    emit("notifyDidSetWidgetState()")
+def usb_preconnected_wired():
+    connected(False)
+    check("the preconnected phone starts in fullscreen", until(lambda: props["live"] == 2, 4500), props)
+    advance(3000)
+    check("wired playback stays live with one request and no native takeover",
+          props["live"] == 2 and Decoder.made > 100 and len(Car.asked_phone) == 1 and
+          not Car.asked_menu and not requests, (props, Decoder.made, Car.asked_phone, Car.asked_menu, requests))
 
 
-def usb_takeover():
-    global layout
-    if STORY == "usb_preconnected":
-        start(before=Car.connect, initial_state=4, wait_ms=150)
-    elif STORY == "usb_manual":
-        autolaunch_timeout()
-        requests.clear()
-        emit("fullScreenAsked()")
-        check("the button requests fullscreen", len(requests) == 1, requests)
-        requests.clear()
-        place(4)
-        advance(600)
-    else:
-        if STORY == "usb_firstdraw":
-            Direct.delay_render_until = now + 20000
-        start(initial_state=4, wait_ms=8000)
-    if STORY == "usb_firstdraw":
-        check("waiting before the first draw leaves DiPO alone", props["requested"] and not Car.written and not Car.says)
-        Car.connect()
-    elif STORY != "usb_preconnected":
-        check("fullscreen is waiting for USB", picture_size() == Car.OURS and props["requested"], props)
-        if STORY == "usb_home":
-            place(3)
-        if STORY in ("usb_early_hide", "usb_idle_hide", "usb_early_unplug"):
-            place(2)
-            advance(1800 if STORY == "usb_idle_hide" else 250)
-        Car.connect()
-    if STORY == "usb_live":
-        live()
-        advance(2200)
-    if STORY == "usb_resize":
-        usb_partial_layout()
-        advance(100)
-    if STORY == "usb_silent":
-        layout = LAYOUTS[2]
-    elif STORY == "usb_connecting_tile":
-        Car.said(3)
-        place(3)
-    elif STORY in ("usb_connecting_home", "usb_staged"):
-        place(3)
-    elif STORY not in ("usb_home", "usb_tile", "usb_live", "usb_early_hide", "usb_idle_hide", "usb_early_unplug"):
-        place(2)
-    advance(300)
-    if STORY in ("usb_timeout", "usb_slow_native"):
-        advance(13000 if STORY == "usb_timeout" else 6500)
-    if STORY == "usb_early_unplug":
-        Car.unplug()
-        advance(500)
-        Car.connect()
-        advance(500)
-    if STORY == "usb_slow_video":
-        Car.said(3)
-        advance(1200)
-        check("no fullscreen request while native playback is still starting", not requests, requests)
-        Car.said(6)
-        advance(600)
-    Car.said(3)
-    Car.phone_takes()
-    native_at = now
-    if STORY in ("usb_tile", "usb_live"):
-        place(3)
-    if STORY == "usb_staged":
-        place(2)
-    advance(300)
-    check("the factory page gets time to settle", not requests, requests)
-    return native_at
-
-
-def usb_cancel():
-    usb_takeover()
-    if STORY == "usb_cancel":
-        press(2, 0)
-    elif STORY == "usb_unplug":
-        Car.unplug()
-    interruptions = {"usb_camera": 0, "usb_call": 1, "usb_popup": 5, "usb_other": 6}
-    if STORY in interruptions:
-        Car.said(interruptions[STORY])
-        advance(600)
-        Car.said(3)
-    advance(6000)
-    check("no automatic return after interruption or deliberate exit",
-          not requests and not props["requested"], (requests, props))
-
-
-usb_home = usb_connecting_home = usb_preconnected = usb_live = usb_timeout = usb_cancel
-usb_camera = usb_call = usb_popup = usb_unplug = usb_other = usb_cancel
-usb_idle_hide = usb_early_unplug = usb_cancel
-
-
-def usb_hidden():
-    native_at = usb_takeover()
-    check("USB takeover prompts one fullscreen request after settling",
-          until(lambda: requests, 2000) and requests[0] - native_at >= 700, (requests, props))
-    advance(6000 if STORY == "usb_denied" else 400)
-    check("Sensus owns the stream until fullscreen is granted",
-          len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
-          not Car.says and Car.stream and not Cluster.active(), (requests, props, Car.says))
-    if STORY == "usb_denied":
-        return
-    if STORY == "usb_grant_tile":
-        place(3)
-        advance(1200)
-        check("a grant through the tile does not repeat the fullscreen request", len(requests) == 1, requests)
-    if STORY in ("usb_split_grant", "usb_split_unplug"):
-        usb_partial_layout()
-        advance(1000)
-        check("partial bounds cannot start playback or trigger another request",
-              not props["requested"] and not Car.says and len(requests) == 1, (props, requests))
-    if STORY in ("usb_grant_unplug", "usb_split_unplug", "usb_expired_grant", "usb_grant_cancel",
-                 "usb_grant_reconnect", "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other",
-                 "usb_grant_stopped", "usb_grant_stop_during_will", "usb_expired_staged", "usb_cancelled_staged"):
-        if STORY in ("usb_expired_grant", "usb_expired_staged"):
-            advance(6000)
-        elif STORY in ("usb_grant_cancel", "usb_cancelled_staged"):
-            press(2, 0)
-        elif STORY == "usb_grant_stop_during_will":
-            soon_done.append((now + 50, Car.stop))
-        elif STORY in ("usb_grant_media", "usb_grant_other", "usb_grant_stopped"):
-            if STORY == "usb_grant_stopped":
-                Car.stop()
-            else:
-                Car.said(2 if STORY == "usb_grant_media" else 6)
-            advance(500)
-        elif STORY in ("usb_grant_call", "usb_grant_camera"):
-            Car.said(int(STORY == "usb_grant_call"))
-            advance(500)
-            Car.said(3)
-            Car.phone_takes()
-            advance(500)
-        else:
-            Car.unplug()
-            if STORY == "usb_grant_reconnect":
-                advance(700)
-                Car.connect()
-                advance(700)
-        writes = len(Car.written)
-        if STORY in ("usb_expired_staged", "usb_cancelled_staged"):
-            if STORY == "usb_cancelled_staged":
-                advance(6000)
-            place(3)
-            advance(1000)
-            check("stale tile grants cannot rearm fullscreen requests", len(requests) == 1, requests)
-            usb_partial_layout()
-            advance(500)
-        place(4)
-        advance(1500)
-        check("a stale grant leaves stock settings and playback alone",
-              not props["requested"] and picture_size() == Car.UNIT and len(Car.written) == writes
-              and not Car.says and len(requests) == 1, (props, Car.written[writes:], requests))
-        return
-    if STORY == "usb_grant_transition":
-        soon_done.append((now + 50, lambda: Car.said(6)))
-    place(4)
-    if STORY == "usb_firstdraw":
-        advance(600)
-        check("the grant waits for ES 3 validation", props["requested"] and not Car.written and not Car.says, props)
-        Direct.delay_render_until = 0
-        emit("afterRendering()")
-    expected = (10, 244, 748, 480) if STORY in ("usb_firstdraw", "usb_early_hide") else (10, 56, 748, 856)
-    check("fullscreen playback starts without reopening the app",
-          until(lambda: props["live"] == 2 and "at" in drawn, 6500) and
-          drawn["at"] == place_of(*expected), (props, Car.says, drawn))
-    place(3)
-    advance(2000)
-    check("Home still exits after USB return", len(requests) == 1 and not props["requested"], (requests, props))
-
-
-usb_firstdraw = usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
-usb_resize = usb_split_grant = usb_grant_unplug = usb_split_unplug = usb_expired_grant = usb_hidden
-usb_connecting_tile = usb_grant_stop_during_will = usb_hidden
-usb_grant_tile = usb_grant_cancel = usb_grant_reconnect = usb_hidden
-usb_grant_call = usb_grant_camera = usb_grant_media = usb_grant_other = usb_grant_stopped = usb_hidden
-usb_expired_staged = usb_cancelled_staged = usb_grant_transition = usb_hidden
-usb_early_hide = usb_slow_native = usb_slow_video = usb_hidden
-
-
-def usb_brief_live():
-    global layout
-    connected()
-    live()
-    if STORY == "usb_established":
-        advance(3500)
-    if STORY != "usb_brief_home":
-        Car.said(3)
-    if STORY == "usb_brief_delayed":
-        Car.stop()
-    if STORY == "usb_brief_silent":
-        layout = LAYOUTS[2]
-    elif STORY == "usb_brief_tile":
-        place(3)
-    elif STORY == "usb_brief_home":
-        place(3)
-        advance(13000)
-        check("Home immediately after the first frame keeps the launcher idle",
-              not requests and not props["requested"] and not Car.stream, (props, requests))
-        if diag_enabled:
-            log = Path(real(HOME + r"data\handoff.txt")).read_bytes()
-            check("Home ends the observed first picture without a return request",
-                  b"event=3 from=3 to=0 reason=15\n" in log, log)
-        return
-    else:
-        if STORY == "usb_brief_staged":
-            place(3)
-            advance(500)
-            check("a live tile alone cannot request a return", not requests, requests)
-        elif STORY == "usb_brief_partial":
-            usb_partial_layout()
-            advance(250)
-        place(2)
-    if STORY == "usb_brief_delayed":
-        advance(1800)
-        check("native video is allowed to start after the first picture", not requests, requests)
-        Car.phone_takes()
-    advance(500)
-    check("native takeover releases the app picture before any return",
-          not requests and not props["requested"] and not props["pictureHeight"] and
-          not Cluster.active() and Car.stream and Car.says == [3], (props, requests, Car.says))
-    writes = len(Car.written)
-    if STORY == "usb_brief_cancel":
-        press(2, 0)
-    if STORY in ("usb_brief_cancel", "usb_established"):
-        advance(13000)
-        check("cancel and deliberate factory handoffs keep native playback",
-              not requests and not props["requested"] and len(Car.written) == writes and Car.stream,
-              (props, requests, Car.written[writes:]))
-        if STORY == "usb_established" and diag_enabled:
-            log = Path(real(HOME + r"data\handoff.txt")).read_bytes()
-            check("the trace includes departures that did not start recovery",
-                  b"event=1 from=4 to=2 reason=0\n" in log and b"event=2 from=2 to=0 reason=5\n" in log, log)
-        return
-    check("a brief first picture still permits a single fullscreen request",
-          until(lambda: requests, 2000) and len(requests) == 1 and len(Car.written) == writes and Car.stream,
-          (props, requests, Car.written[writes:]))
-    place(4)
-    check("granted fullscreen resumes playback without a tap",
-          until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 6500), (props, Car.says))
-    if diag_enabled:
-        log = Path(real(HOME + r"data\startup.txt")).read_bytes()
-        check("startup log identifies takeover, request and grant",
-              all(log.count(b"stage=usb_" + stage + b"\n") == 1 for stage in
-                  (b"early_live", b"native", b"request", b"grant")), log)
-    place(3)
-    advance(1800)
-    check("Home remains effective after automatic return", len(requests) == 1 and not props["requested"], props)
-
-
-usb_brief_tile = usb_brief_silent = usb_brief_cancel = usb_established = usb_brief_live
-usb_brief_staged = usb_brief_partial = usb_brief_delayed = usb_brief_home = usb_brief_live
-
-
-def usb_black():
-    global layout
-    connected()
-    if STORY == "usb_black_tile":
-        advance(300)
-        Car.said(3)
-        place(3)
-    else:
-        place(2)
-        advance(300)
-        Car.said(3)
-    advance(2200)
-    check("a CarPlay page without video gets time to start",
-          not requests and not Car.says and not Car.stream and not props["requested"], (requests, props, Car.says))
-    writes = len(Car.written)
-    if STORY == "usb_black_cancel":
-        press(2, 0)
-        advance(13000)
-        check("Cancel stops black tile recovery", not requests and len(Car.written) == writes, (requests, props))
-        return
-    check("a stable native page can recover even if no video arrives",
-          until(lambda: requests, 2000) and len(requests) == 1 and not Car.says and len(Car.written) == writes,
-          (requests, props, Car.written[writes:]))
-    if STORY in ("usb_black_stale", "usb_black_stopped", "usb_black_silent_stale", "usb_black_partial_stale"):
-        if STORY == "usb_black_partial_stale":
-            usb_partial_layout()
-            advance(500)
-        if STORY == "usb_black_stopped":
-            Car.phone_takes()
-            advance(500)
-            Car.stop()
-        else:
-            Car.said(6)
-        if STORY == "usb_black_silent_stale":
-            layout = LAYOUTS[4]
-        else:
-            advance(500)
-            place(4)
-        advance(4000)
-        check("a factory page that closed cannot grant a stale recovery",
-              not props["requested"] and not Car.says and len(Car.written) == writes, (props, Car.says))
-        return
-    place(4)
-    check("a grant starts a fresh playback session after a black native tile",
-          until(lambda: props["pictureHeight"] == 856 and "at" in drawn, 6500) and len(requests) == 1,
-          (props, requests, Car.says))
-    if diag_enabled:
-        log = Path(real(HOME + r"data\handoff.txt")).read_bytes()
-        check("the trace distinguishes native CarPlay without video and a successful return",
-              b"event=3 from=7 to=5 reason=0\n" in log and b"event=4 from=5 to=1 reason=0\n" in log, log)
-
-
-usb_black_tile = usb_black_cancel = usb_black_stale = usb_black_stopped = usb_black
-usb_black_silent_stale = usb_black_partial_stale = usb_black
-
-
-def usb7_depart():
-    global layout
-    layout = LAYOUTS[7]
-    emit("notifyWillSetWidgetState()")
-    emit("notifyDidSetWidgetState()")
-    return now
-
-
-def usb7_native_will():
-    global layout
-    connected()
-    if STORY.startswith("usb7_prepare_"):
-        Car.opening_ring = False
-        check("the worker is opening the USB ring", until(lambda: Car.opening_ring, 1500))
-    emit("notifyWillSetWidgetState()")
-    advance(500)
-    check("a pending USB layout transition defers the first display claim",
-          not Car.says and not Car.get(Car.SCREEN + 0x1C) and not requests, (Car.says, requests))
-    if STORY.endswith("_resume"):
-        emit("notifyDidSetWidgetState()")
-        check("a confirmed unchanged fullscreen layout permits playback",
-              until(lambda: props["pictureHeight"] == 856, 4000) and not requests, props)
-        return
-    Car.said(3)
-    Car.phone_takes()
-    layout = LAYOUTS[7]
-    emit("notifyDidSetWidgetState()")
-    advance(500)
-    check("native activation during Will prompts one request without an app display claim",
-          len(requests) == 1 and not Car.says and not props["requested"] and
-          Car.stream and picture_size() == Car.UNIT, (props, requests, Car.says))
-
-
-usb7_prepare_will = usb7_prepare_resume = usb7_native_resume = usb7_native_will
-
-
-def usb7_return(departed, dongle=False):
-    advance(591 - (now - departed))
-    check("one request precedes the observed layout 7 shutdown",
-          len(requests) == 1 and departed <= requests[0] < departed + 400 and
-          not props["requested"] and not props["pictureHeight"] and not Cluster.active() and
-          picture_size() == Car.UNIT and Car.says == [3], (props, requests, Car.says))
-    if dongle and STORY not in ("usb7_dongle_late", "usb7_owner_late", "usb7_dongle_silent"):
-        check("the confirmed request follows the layout acknowledgement and precedes hiding the window",
-              layout_events[-3:] == ["did", "request", "hide"], layout_events)
-    if STORY.endswith("_shutdown"):
-        host_quit()
-        check("a pending request allows Qt to exit cleanly with Sensus still in control",
-              until(lambda: gui not in threads, 1000) and exit_state.get("rc") == 0 and
-              exit_state["stream"] and exit_state["status"] == 3 and exit_state["owner"] == 3 and
-              len(requests) == 1 and Car.says == [3], exit_state)
-        if diag_enabled:
-            log = Path(real(HOME + r"data\handoff.txt")).read_text()
-            release = "event=10 from=6 to=6 reason=0" if dongle else "event=10 from=6 to=3 reason=3"
-            departure = "event=1 from=4 to=7 reason=0"
-            check("release and layout 7 departure follow the recorded device order",
-                  release in log and departure in log and (log.index(release) < log.index(departure)) == dongle and
-                  re.search(r"event=12 from=0 to=\d+ reason=0\n", log), log)
-            check("diagnostics capture the hidden geometry, request and normal event loop exit",
-                  all(e in log for e in ("event=30 from=4 to=1", "event=31 from=4 to=7 reason=0",
-                        "event=32 from=0 to=0 reason=7", "event=33 from=0 to=0 reason=7",
-                        "event=34 from=0 to=0 reason=7", "event=35 from=1 to=0 reason=7",
-                        "event=3 from=4 to=5 reason=0", "event=36 from=0 to=0 reason=0")), log)
-            run = parse_diag_runs()[1][-1]
-            frames = run["center_frames"]
-            check("session history matches the device frame counts",
-                  (frames["arrived"], frames["decoded"]) == ((4, 4) if dongle else (21, 0)), frames)
-            if dongle:
-                check("the confirmed handoff does not cancel the reconnect wait", "event=45 " not in log, log)
-            if not dongle:
-                check("the wired stream closes before any OMX feed",
-                      run["center_timings_us"]["arrive_to_feed [ring_read -> omx_empty_buf]"]["n"] == 0)
-        return
-    if STORY in ("usb7_wired_input", "usb7_stale", "usb7_grant_home", "usb7_grant_hidden", "usb7_grant_cancel", "usb7_split_owner"):
-        if STORY == "usb7_wired_input":
-            Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
-        elif STORY == "usb7_stale":
-            Car.said(6)
-        elif STORY == "usb7_grant_cancel":
-            press(2, 0)
-        elif STORY == "usb7_split_owner":
-            usb_partial_layout()
-            Car.put(Car.SCREEN + 0x1C, 1)
-        else:
-            place(3 if STORY == "usb7_grant_home" else 2)
-        advance(400)
-        writes = len(Car.written)
-        place(4)
-        advance(1500)
-        check("a stale layout 7 grant leaves the factory display alone",
-              not props["requested"] and len(Car.written) == writes and len(requests) == 1, (props, requests))
-        return
-    if STORY == "usb7_split_grant":
-        usb_partial_layout()
-        advance(400)
-        check("partial layout 4 keeps the layout 7 request pending",
-              not props["requested"] and len(requests) == 1, (props, requests))
-    writes = len(Car.written)
-    place(4)
-    if STORY in ("usb7_drain_unplug", "usb7_drain_stop", "usb7_drain_repeat", "usb7_drain_owner"):
-        writes = len(Car.written)
-        check("a grant during decoder shutdown waits before starting a new session",
-              props["stopping"] and not props["requested"] and len(requests) == 1, (props, requests))
-        if STORY == "usb7_drain_unplug":
-            Car.unplug()
-        elif STORY == "usb7_drain_stop":
-            Car.stop()
-        elif STORY == "usb7_drain_owner":
-            Car.put(Car.SCREEN + 0x1C, 2)
-        else:
-            usb7_depart()
-        advance(2000)
-        check("the grant is rechecked after shutdown and cannot start another recovery",
-              len(Car.written) == writes and not props["requested"] and len(requests) == 1, (props, requests))
-        return
-    check("a matching grant starts fullscreen video",
-          until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 6500), (props, Car.says))
-    if dongle:
-        check("the grant adopts the existing native stream without another display claim",
-              not props["reconnecting"] and Car.says == [3] and
-              not any(a in (Car.ASK, Car.STATUS, Car.SCREEN + 0x1C, Car.STREAM) for a, _ in Car.written[writes:]),
-              (props, Car.says, Car.written[writes:]))
-    Car.said(3)
-    usb7_depart()
-    advance(6000)
-    check("a second departure cannot repeat recovery", len(requests) == 1 and not props["requested"], requests)
-    if dongle and diag_enabled:
-        log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        check("native recovery rechecks layout after the grant and resumes within the original deadline",
-              re.search(r"event=4 from=5 to=1 reason=0.*event=42 .*event=43 from=4 to=3 reason=1.*"
-                        r"event=44 from=\d{1,4} to=856 reason=0", log, re.S) and "event=45 " not in log, log)
-
-
-def usb7_wired():
-    connected()
-    Decoder.transition_delay = 1100
-    deadline = now + 2500
-    while len(Car.sent) < 21 and now < deadline:
-        advance(5)
-    Decoder.transition_delay = 0
-    check("the wired stream reaches 21 arrivals while OMX is still opening",
-          len(Car.sent) == 21 and not Decoder.given and not Decoder.made and props["requested"], props)
-    Car.said(3)
-    if STORY == "usb7_black":
-        Car.stop()
-    usb7_return(usb7_depart())
-
-
-usb7_wired_input = usb7_wired_shutdown = usb7_black = usb7_stale = usb7_wired
-usb7_grant_home = usb7_grant_hidden = usb7_grant_cancel = usb7_split_grant = usb7_wired
-usb7_drain_unplug = usb7_drain_stop = usb7_drain_repeat = usb7_wired
-usb7_drain_owner = usb7_split_owner = usb7_wired
-
-
-def usb7_dongle():
-    global layout
-    connected()
-    if STORY != "usb7_dongle_established":
-        Car.first_burst = 4
-    live()
-    advance(4500 if STORY == "usb7_dongle_established" else 1800)
-    Car.car_takes(0)
-    check("the car takes ownership while iPlayView is still fullscreen",
-          until(lambda: picture_size() == Car.UNIT, 500) and props["layoutState"] == 4 and
-          not requests and Car.says == [3], props)
-    released = now
-    advance(3200 if STORY == "usb7_dongle_expired" else 2188)
-    if STORY == "usb7_dongle_cancel":
-        press(2, 0)
-    writes = len(Car.written)
-    if STORY == "usb7_dongle_late":
-        departed = usb7_depart()
-        advance(225)
-        check("layout 7 alone does not request fullscreen", not requests, requests)
-    if STORY == "usb7_owner_car":
-        Car.grant_delay = 2000
-    Car.said(3)
-    if STORY.startswith("usb7_owner_"):
-        Car.put(Car.SCREEN + 0x1C, {"usb7_owner_call": 2, "usb7_owner_lent": 1}.get(STORY, 0))
-        if STORY == "usb7_owner_screen":
-            Car.put(Car.SCREEN_PTR, 0)
-        departed = usb7_depart()
-        advance(200)
-        check("a native page without a phone-owned screen cannot request fullscreen", not requests, requests)
-        if STORY != "usb7_owner_car":
-            Car.put(Car.SCREEN_PTR, Car.SCREEN)
-            Car.put(Car.SCREEN + 0x1C, 3)
-            Car.phone_takes()
-        if STORY != "usb7_owner_late":
-            advance(1000)
-            check("protected and missing screens cancel recovery", not requests, requests)
-            return
-    else:
-        if STORY in ("usb7_held_deadline", "usb7_held_repeat"):
-            Car.picture_delay = 15000
-        Car.phone_takes()
-    if STORY == "usb7_dongle_silent":
-        layout = LAYOUTS[7]
-        departed = now
-    elif STORY != "usb7_dongle_late" and not STORY.startswith("usb7_owner_"):
-        departed = usb7_depart()
-    if STORY in ("usb7_dongle_expired", "usb7_dongle_cancel", "usb7_dongle_established"):
-        advance(6000)
-        check("prior owner loss cannot revive cancelled, expired or established playback",
-              not requests and len(Car.written) == writes and Car.stream, (props, requests))
-        return
-    if STORY.startswith("usb7_held_"):
-        usb7_held_grant(released, writes)
-    else:
-        usb7_return(departed, True)
-
-
-usb7_dongle_shutdown = usb7_dongle_late = usb7_dongle_expired = usb7_dongle_cancel = usb7_dongle_established = usb7_dongle
-usb7_dongle_silent = usb7_owner_car = usb7_owner_call = usb7_owner_lent = usb7_owner_late = usb7_owner_screen = usb7_dongle
-usb7_held_home = usb7_held_hidden = usb7_held_cancel = usb7_held_unplug = usb7_held_camera = usb7_dongle
-usb7_held_call = usb7_held_stopped = usb7_held_owner = usb7_held_timeout = usb7_held_guard = usb7_dongle
-usb7_held_input = usb7_held_client = usb7_held_settings = usb7_held_told = usb7_dongle
-usb7_held_session = usb7_held_gl = usb7_held_transition = usb7_held_screen = usb7_dongle
-usb7_held_deadline = usb7_held_split = usb7_held_recheck = usb7_held_repeat = usb7_dongle
-
-
-def usb7_held_grant(released, writes):
-    advance(600)
-    check("the parked request leaves the native display and touch alone",
-          now_is("requested", "pictureHeight", "reconnecting") == (0, 0, 0) and
-          len(requests) == 1 and len(Car.written) == writes and Car.stream and not Cluster.active(),
-          (props, requests, Car.written[writes:]))
-    pointers = {
-        "usb7_held_client": Car.CLIENT_PTR, "usb7_held_input": Car.INPUT_PTR, "usb7_held_screen": Car.SCREEN_PTR,
-        "usb7_held_settings": Car.CLIENT + 0x3C, "usb7_held_told": Car.CLIENT + 0x2C,
-        "usb7_held_transition": Car.INPUT_PTR,
-    }
-    if STORY in pointers:
-        ptr = pointers[STORY]
-        old = Car.get(ptr)
-        Car.mem[old + 0x400:old + 0x600] = Car.mem[old:old + 0x200]
-        if STORY == "usb7_held_transition":
-            usb_partial_layout()
-        Car.put(ptr, old + 0x400)
-        advance(300)
-        if STORY == "usb7_held_transition":
-            Car.put(ptr, old)
-    elif STORY == "usb7_held_session":
-        Car.put(Car.SESSION, 3)
-    elif STORY == "usb7_held_gl":
-        lose_context()
-        Direct.delay_render_until = now + 800
-    elif STORY == "usb7_held_timeout":
-        advance(4800)
-    elif STORY == "usb7_held_guard":
-        put(HOME + "data\\full-try")
-    elif STORY in ("usb7_held_home", "usb7_held_hidden"):
-        place(3 if STORY == "usb7_held_home" else 2)
-    elif STORY == "usb7_held_cancel":
-        press(2, 0)
-    elif STORY == "usb7_held_unplug":
-        Car.unplug()
-    elif STORY in ("usb7_held_camera", "usb7_held_call"):
-        Car.said(int(STORY == "usb7_held_call"))
-    elif STORY == "usb7_held_stopped":
-        Car.stop()
-    elif STORY == "usb7_held_owner":
-        Car.put(Car.SCREEN + 0x1C, 1)
-    elif STORY == "usb7_held_split":
-        usb_partial_layout()
-        advance(500)
-        check("a partial grant leaves playback off", not props["requested"] and len(Car.written) == writes, props)
-    place(4)
-    if STORY == "usb7_held_split":
-        check("the completed grant adopts the stream once",
-              until(lambda: props["pictureHeight"] == 856, 1000) and len(requests) == 1 and Car.says == [3], props)
-        return
-    if STORY == "usb7_held_gl":
-        advance(100)
-        check("the grant waits for graphics without touching native state", props["requested"] and len(Car.written) == writes)
-        Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
-        advance(400)
-        Car.put(Car.INPUT_PTR, Car.INPUT)
-    if STORY == "usb7_held_recheck":
-        Car.stop()
-    if STORY in ("usb7_held_deadline", "usb7_held_repeat"):
-        advance(450)
-        check("the grant waits for real video", props["reconnecting"] and not props["pictureHeight"], props)
-        if STORY == "usb7_held_repeat":
-            usb7_depart()
-        else:
-            advance(9700 - (now - released))
-            check("the original wait remains active before its deadline", props["reconnecting"], props)
-        advance(900)
-        check("a repeated departure or the original deadline ends the wait without another claim",
-              not props["requested"] and not props["reconnecting"] and len(requests) == 1 and
-              Car.says == [3] and Car.stream, (props, requests, Car.says))
-        return
-    advance(1500)
-    check("a stale grant or guard failure cannot restart the display",
-          not props["requested"] and not props["reconnecting"] and len(requests) == 1 and
-          len(Car.written) == writes and Car.says == [3], (props, requests, Car.written[writes:], Car.says))
-
-
-def usb_hold():
-    global layout
-    connected()
-    Car.first_burst = 4
-    live()
-    advance(1800)
-    check("the adapter sends four startup pictures about 61 ms apart",
-          len(Car.sent) == Decoder.made == 4 and all(60 <= b - a <= 62 for a, b in zip(Car.sent_at, Car.sent_at[1:])))
+def usb_preconnected_gap():
     owner = Car.SCREEN + 0x1C
-    Car.put(owner, 0)
-    if STORY == "usb_hold_lag":
-        def delayed_stop(address):
-            if address == Car.STREAM:
-                Car.on_read = None
-                soon_done.append((now + 12, Car.stop))
-        Car.on_read = delayed_stop
-    elif STORY != "usb_hold_stuck":
-        Car.stop()
-    if STORY == "usb_hold_stuck":
-        advance(1200)
-        check("an unconfirmed release fails closed without reconnecting",
-              now_is("live", "requested", "reconnecting") == (-6, 0, 0) and Car.stream and Car.says == [3], props)
-        return
-    check("the old session yields touch, display and cluster while retaining fullscreen intent",
-          until(lambda: props["reconnecting"] and not props["pictureHeight"] and
-                not Cluster.active() and picture_size() == Car.UNIT, 600) and
-          now_is("requested", "stopping", "layoutState") == (1, 0, 4), props)
-    released = now
-    writes = len(Car.written)
-    press(3, 1)
-    press(9, 1)
-    advance(6500 if STORY == "usb_hold_slow" else 900)
-    check("waiting does not write, export, touch or ask for another display",
-          now_is("requested", "reconnecting", "live", "pictureHeight") == (1, 1, 0, 0) and not requests and
-          not Car.fingers and not usb_scans and len(Car.written) == writes and Car.says == [3], props)
-    if STORY == "usb_hold_will":
-        advance(1500 - (now - released))
+    Car.first_burst = 4
+    start(before=Car.connect, initial_state=2, wait_ms=2500)
+    check("the hidden app leaves the connected adapter alone",
+          Car.get(Car.SESSION) == 4 and Car.get(owner) == 0 and not Car.written and not requests, props)
+    place(4)
+    press(2, 1)
+    check("Show CarPlay starts the adapter splash", until(lambda: props["live"] == 2, 4500), props)
+    advance(600)
+    check("the first request decoded only the splash",
+          len(Car.sent) == Decoder.made == 4 and len(Car.asked_phone) == 1, (Car.sent_at, Decoder.made))
+    Car.car_takes(0)
+    Car.phone_sends = False
+    advance(1534)
+    check("the app holds the gap without asking again",
+          props["requested"] and props["reconnecting"] and Car.get(owner) == 3 and not Car.stream and
+          len(Car.asked_phone) == 1 and not requests, (props, Car.get(owner), Car.asked_phone, requests))
+    Car.phone_sends = True
+    Car.phone_takes()
+    advance(2000)
+    check("the phone stream is adopted without a factory trigger or another request",
+          props["live"] == 2 and Decoder.made > 4 and len(Car.asked_phone) == 1 and
+          not Car.asked_menu and not requests, (props, Decoder.made, Car.asked_phone, Car.asked_menu, requests))
+
+
+def usb_native_first():
+    global layout
+    kind = STORY.removeprefix("usb_native_")
+    connected()
+    owner = Car.SCREEN + 0x1C
+    if kind == "transition":
+        Car.put(Car.SESSION, 3)
+        advance(120)
+        check("the temporary owner precedes session four", Car.get(owner) == 3)
+        Car.put(Car.SESSION, 4)
+        Car.put(Car.INPUT + 0x40, 0)
+    else:
+        advance(350)
+    check("the app holds only the temporary owner before the native menu opens",
+          Car.get(Car.SESSION) == 4 and Car.get(owner) == 3 and not Car.asked_phone and not Car.says, props)
+    Car.mem[Car.ASK_NOT] = 0
+    if kind == "will":
         emit("notifyWillSetWidgetState()")
-        Car.said(3)
+        advance(20)
+    if kind == "after":
+        place(7)
+    Car.said(3)
+    if kind == "stream":
         Car.phone_takes()
-        advance(688)
-        check("a replacement during Will stays untouched until the layout is known",
-              len(Car.written) == writes and not requests and Car.says == [3])
+    elif kind == "changed":
+        advance(100)
+        Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
+    elif kind == "silent":
+        Car.answers = False
+    elif kind == "staged":
+        def camera_after_stage(address):
+            if Car.get(Car.STATUS) == 6:
+                Car.on_read = None
+                Car.said(0)
+        Car.on_read = camera_after_stage
+    if kind in ("home", "cancel", "camera", "call", "rival"):
+        usb_interruption(kind)
+        if kind in ("camera", "call", "rival"):
+            place(7)
+    elif kind in ("slow", "expired"):
+        emit("notifyWillSetWidgetState()")
+        advance(644 if kind == "slow" else 1700)
+        check("the native handback waits for the destination layout", not Car.says and not Car.asked_phone)
         layout = LAYOUTS[7]
         emit("notifyDidSetWidgetState()")
-        usb7_return(now, True)
-        return
-    if STORY.startswith("usb_hold_early_"):
-        Car.picture_delay = 2000
-        if STORY != "usb_hold_early_home":
-            Car.put(owner, 3)
-            Car.said(3)
-        Car.phone_takes()
-        advance(600)
-        check("the native stream has started but no fresh picture is available",
-              now_is("live", "reconnecting", "pictureHeight") == (1, 1, 0) and len(Car.sent) == 4, props)
-        if STORY == "usb_hold_early_7":
-            Car.picture_delay = 200
-            usb7_return(usb7_depart(), True)
-            return
-        if STORY == "usb_hold_early_home":
-            place(3)
-        else:
-            Car.put(Car.STATUS, int(STORY == "usb_hold_early_call"))
-            Car.put(owner, 2)
-        advance(1000)
-        check("Home or a cover before the first picture leaves native playback untouched",
-              now_is("live", "requested", "reconnecting", "pictureHeight") == (0, 0, 0, 0) and
-              Car.stream and not requests and Car.says == [3] and
-              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
-        return
-    if STORY.startswith("usb_hold_recheck"):
-        def drop_stream(address):
-            if address == Car.STATUS:
-                Car.on_read = None
-                Car.mem[Car.STREAM] = 0
-        Car.put(owner, 3)
-        Car.mem[Car.STREAM] = 1
-        Car.on_read = drop_stream
-        advance(450)
-        check("a transient stream flag clears before confirmation and the original wait continues",
-              not Car.on_read and now_is("reconnecting", "requested", "pictureHeight") == (1, 1, 0) and
-              len(Car.written) == writes and Car.says == [3], props)
-    if STORY == "usb_hold_home":
-        place(3)
-    elif STORY == "usb_hold_hidden":
-        place(2)
-    elif STORY == "usb_hold_silent":
-        layout = LAYOUTS[3]
-    elif STORY == "usb_hold_cancel":
-        press(2, 0)
-    elif STORY == "usb_hold_unplug":
-        Car.unplug()
-    elif STORY in ("usb_hold_camera", "usb_hold_call"):
-        Car.said(int(STORY == "usb_hold_call"))
-    elif STORY in ("usb_hold_expired", "usb_hold_owner", "usb_hold_page", "usb_hold_empty", "usb_hold_recheck_expired"):
-        if STORY == "usb_hold_owner":
-            Car.mem[Car.STREAM] = 1
-        elif STORY in ("usb_hold_page", "usb_hold_empty"):
-            Car.put(Car.STATUS, 3)
-            Car.put(owner, 3)
-            Car.mem[Car.STREAM] = int(STORY == "usb_hold_empty")
-        advance(9700 - (now - released))
-        check("waiting remains active just before the original deadline",
-              props["reconnecting"] and not props["pictureHeight"] and Car.says == [3], props)
-        advance(700)
-        check("missing video cannot extend the original deadline",
-              not props["requested"] and not props["reconnecting"] and Car.says == [3], props)
-        Car.mem[Car.STREAM] = 0
-    elif STORY == "usb_hold_session":
-        Car.put(Car.SESSION, 2)
-        Car.put(Car.SCREEN_PTR, 0, 0)
-        advance(500)
-        check("session two can rebuild its display and input without triggering a claim",
-              props["reconnecting"] and len(Car.written) == writes and Car.says == [3], props)
-        Car.put(Car.SCREEN_PTR, Car.SCREEN, Car.INPUT)
-        Car.put(Car.SESSION, 4)
-        check("a new ready session receives one display request",
-              until(lambda: props["pictureHeight"] == 856, 1100) and
-              Car.says == [3, 3] and not requests and not props["reconnecting"], props)
-        place(3)
-        advance(1000)
-        check("Home releases a restarted session", not Car.stream and not props["requested"])
-        return
+    elif kind != "after":
+        place(7)
+    advance(2500)
+    check("the app hands back stock size without a hidden claim or fullscreen request",
+          not props["requested"] and not Decoder.given and not requests and picture_size() == Car.UNIT and
+          not any(a in (Car.ASK, Car.ASK_KIND, Car.ASK_NOT) for a, _ in Car.written), props)
+    if kind in ("first", "transition", "slow", "will", "after", "stream"):
+        check("the native page receives exactly one stream without restarting an existing one",
+              Car.stream and Car.get(Car.STATUS) == 3 and Car.get(owner) == 3 and
+              len(Car.asked_phone) == int(kind != "stream") and Car.says == ([3] if kind in ("first", "transition", "slow") else []),
+              (Car.stream, Car.get(Car.STATUS), Car.get(owner), Car.asked_phone, Car.says))
     else:
-        if STORY == "usb_hold_repeat":
-            Car.first_burst = 4
-        if STORY == "usb_hold_key":
-            Car.picture_delay = 0
-            Car.put(owner, 3)
-        if STORY == "usb_hold_cursor":
-            Car.plays = False
-            cursor = u32(Car.DATA + 8)
-        Car.said(3)
-        Car.phone_takes()
-        if STORY == "usb_hold_cursor":
-            advance(325)
-            check("native adoption leaves the shared reader cursor and buffered pictures intact",
-                  u32(Car.DATA + 8) == cursor and u32(Car.DATA + 12) > 0 and not Car.played)
-            Car.plays = True
-            Car.play()
-        check("a fresh phone stream resumes before the recorded takeover without a second claim",
-              until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 500) and
-              Decoder.made > 4 and not props["reconnecting"] and not requests and Car.says == [3] and
-              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
-        if STORY == "usb_hold_sustained":
-            advance(5000)
-            shown = drawn["n"]
-            advance(1000)
-            check("confirmed full-height playback keeps draining the ring after the native reader stalls",
-                  shown >= 250 and drawn["n"] - shown >= 50 and not Car.lost and
-                  now_is("live", "pictureHeight") == (2, 856) and Car.says == [3],
-                  (shown, drawn["n"], Car.lost, Car.says))
-        if STORY == "usb_hold_repeat":
-            advance(4500)
-            Car.car_takes(0)
-            advance(900)
-            check("a second short stream cannot rearm recovery",
-                  not props["requested"] and not props["reconnecting"] and not requests and Car.says == [3], props)
-        else:
-            place(3)
-            advance(1000)
-            check("Home releases the replacement exactly once",
-                  not props["requested"] and not requests and not Car.stream and
-                  Car.says == [3, 6] and picture_size() == Car.UNIT and not Cluster.active(), props)
-        if diag_enabled and STORY != "usb_hold_recheck":
-            log = Path(real(HOME + r"data\handoff.txt")).read_text()
-            check("hold, replacement, layout confirmation, adoption and fresh video occur once in order",
-                  re.findall(r"event=(4\d) ", log) == ["40", "41", "42", "43", "44"] and
-                  ("event=11 " in log) == (STORY == "usb_hold_lag"), log)
-            if STORY == "usb_hold_key":
-                check("the trace reports buffered video from the release position",
-                      re.search(r"event=57 from=0 to=[1-9]\d* reason=1\n", log), log)
-        return
-    if STORY != "usb_hold_silent":
-        advance(400)
-    writes = len(Car.written)
-    Car.put(Car.SESSION, 4)
-    Car.said(3)
-    Car.phone_takes()
-    advance(1300)
-    check("a cancelled, expired or displaced hold never takes over a later native stream",
-          now_is("requested", "reconnecting", "pictureHeight") == (0, 0, 0) and
-          not requests and len(Car.written) == writes and Car.says == [3] and Car.stream, (props, requests))
+        check("an interrupted or unanswered handback preserves the current screen",
+              not Car.stream and not Car.says and not Car.asked_phone and
+              not Car.on_read and Car.get(Car.STATUS) == {"camera": 0, "staged": 0, "call": 1}.get(kind, 3),
+              (Car.stream, Car.says, Car.asked_phone, Car.get(Car.STATUS)))
+    if diag_enabled and kind in ("first", "transition", "slow", "silent", "stream"):
+        host_quit()
+        advance(1500)
+        log = Path(real(HOME + r"data\handoff.txt")).read_text()
+        expected = [] if kind == "stream" else ["0" if kind == "silent" else "1"]
+        check("the trace records the factory notification result only when attempted",
+              re.findall(r"event=64 from=4 to=7 reason=(\d+)", log) == expected, log)
 
 
-usb_hold_slow = usb_hold_lag = usb_hold_stuck = usb_hold_session = usb_hold_repeat = usb_hold
-usb_hold_will = usb_hold_home = usb_hold_silent = usb_hold_hidden = usb_hold_camera = usb_hold_call = usb_hold
-usb_hold_cancel = usb_hold_unplug = usb_hold_expired = usb_hold_owner = usb_hold_page = usb_hold_empty = usb_hold
-usb_hold_key = usb_hold_cursor = usb_hold_sustained = usb_hold_recheck = usb_hold_recheck_expired = usb_hold
-usb_hold_early_home = usb_hold_early_call = usb_hold_early_camera = usb_hold_early_7 = usb_hold
+usb_native_transition = usb_native_will = usb_native_after = usb_native_stream = usb_native_first
+usb_native_home = usb_native_cancel = usb_native_camera = usb_native_call = usb_native_rival = usb_native_first
+usb_native_slow = usb_native_expired = usb_native_changed = usb_native_staged = usb_native_silent = usb_native_first
 
 
 def usb_interruption(kind):
-    if kind == "home":
-        place(3)
+    global layout
+    if kind in ("home", "tile", "hidden", "factory"):
+        place({"home": 3, "tile": 3, "hidden": 2, "factory": 7}[kind])
+    elif kind == "silent":
+        layout = LAYOUTS[7]
+    elif kind == "partial":
+        layout = (10, 56, 748, 480, 10, 56, 4)
+        emit("notifyDidSetWidgetState()")
+    elif kind == "will":
+        emit("notifyWillSetWidgetState()")
+    elif kind == "shutdown":
+        host_quit()
     elif kind == "cancel":
         press(2, 0)
+    elif kind == "gl":
+        Direct.delay_render_until = now + 20000
+        emit("sceneGraphInvalidated()")
+    elif kind == "rival":
+        running.append("Lysview.exe")
     elif kind == "unplug":
         Car.unplug()
+    elif kind == "lent":
+        Car.put(Car.SCREEN + 0x1C, 1)
     else:
-        assert kind in ("camera", "call")
-        Car.said(int(kind == "call"))
+        Car.said({"camera": 0, "call": 1, "popup": 5}[kind])
+
+
+def usb_spontaneous():
+    before = len(Car.asked_menu)
+    Car.phone_takes()
+    if len(Car.asked_menu) != before:
+        place(7)
+        Car.said(3)
+        return False
+    return True
 
 
 def usb_settle():
@@ -3579,18 +2884,22 @@ def usb_settle():
         Car.put(Car.INPUT_PTR, Car.INPUT)
         ready = now
     elif STORY != "usb_settle":
-        if STORY == "usb_settle_lent":
-            Car.put(Car.SCREEN + 0x1C, 1)
-        else:
-            usb_interruption(STORY.split("_")[-1])
+        kind = STORY.split("_")[-1]
+        usb_interruption(kind)
         advance(1800)
         check("an interrupted connection cannot make a late request",
-              not Car.says and not Car.asked_phone and not requests and not props["pictureHeight"], props)
+              not Car.says and not Car.asked_phone and not requests and not props["pictureHeight"] and
+              Car.get(Car.SCREEN + 0x1C) == (2 if kind in ("camera", "call") else int(kind == "lent")), props)
+        return
+    if STORY in ("usb_settle_stage", "usb_settle_input"):
+        advance(1800)
+        check("an identity change invalidates the request even if the original identity reappears",
+              not Car.says and not Car.asked_phone and not requests and not props["requested"], props)
         return
     advance(ready + 999 - now)
     check("a new stage four phone keeps full height without opening the display during stabilization",
           picture_size() == Car.OURS and told() == Car.OURS[:4] and not Car.says and not Car.asked_phone and
-          not Car.get(Car.SCREEN + 0x1C) and "DIPOQUEUEMEM" not in files.values(), props)
+          Car.get(Car.SCREEN + 0x1C) == 3 and "DIPOQUEUEMEM" in files.values(), props)
     check("one request follows a full second of stable phone identity",
           until(lambda: Car.asked_phone, 150) and 1000 <= Car.asked_phone[0] - ready < 1150, Car.asked_phone)
     live()
@@ -3601,461 +2910,332 @@ usb_settle_stage = usb_settle_input = usb_settle_preconnected = usb_settle
 usb_settle_home = usb_settle_cancel = usb_settle_camera = usb_settle_call = usb_settle_unplug = usb_settle_lent = usb_settle
 
 
-def usb_after_bounce(kind, loss, writes):
-    global layout
-    owner = Car.SCREEN + 0x1C
-    Car.grant_delay = 20000
-    advance(loss + 949 - now)
-    check("the four-picture adapter gets a longer quiet period", len(Car.written) == writes and Car.says == [3])
-    check("the single retry still precedes the adapter takeover",
-          until(lambda: len(Car.asked_phone) == 2, 350) and 950 <= Car.asked_phone[1] - loss < 1250,
-          Car.asked_phone)
-    advance(Car.asked_phone[1] + 50 - now)
-    check("the retry acknowledges the request without a stream",
-          not Car.stream and Car.get(owner) == 3 and Car.says == [3, 3] and Decoder.made == 4)
-    writes = len(Car.written)
-    Car.car_takes(0)
-    if kind == "cursor_race":
-        def enqueue_first_after_owner_snapshot(address):
-            if address == Car.STATUS:
-                Car.on_read = None
-                Car.put(owner, 3)
-                Car.stream, Car.mem[Car.STREAM], Car.player = True, 1, "waits"
-                units = settings(748, 480) + [b"\x25" + b"\x44" * 200]
-                payload = b"".join(struct.pack(">I", len(unit)) + unit for unit in units)
-                assert Car.write(struct.pack("<Q", 0), payload) == 0
-        Car.on_read = enqueue_first_after_owner_snapshot
-        check("the native reader gets the replacement keyframe", until(lambda: Car.played == 1, 150))
-        check("the replacement keyframe remains available to resume after polling the release",
-              until(lambda: now_is("live", "pictureHeight") == (2, 480), 850), props)
-        return
-    if kind == "owner":
-        def change_owner(address):
-            if address == Car.CLIENT + 0x160:
-                Car.on_read = None
-                Car.put(owner, 3)
-        Car.on_read = change_owner
-    if kind == "will":
-        emit("notifyWillSetWidgetState()")
-    advance(loss + 1534 - now)
-    check("an unstarted retry yields immediately and waits without touch or display ownership",
-          now_is("live", "requested", "reconnecting", "pictureHeight") == (0, 1, 1, 0) and
-          not Cluster.active() and Car.says == [3, 3] and not requests and not Car.stream and
-          not any(a != Car.TOLD + 0x18 for a, _ in Car.written[writes:]), (props, Car.written[writes:]))
-    if kind in ("owner", "will"):
-        check("a changed owner or pending layout blocks even the size restore",
-              Car.on_read is None and len(Car.written) == writes, Car.written[writes:])
-        if kind == "will":
-            place(4)
-            advance(320)
-            check("deferred cleanup restores stock after Will ends under the same idle car owner", told() == Car.UNIT[:4], told())
-        return
-    if kind == "hidden_identity":
-        place(7)
-        changed_input = Car.INPUT + 0x100
-        Car.mem[changed_input:changed_input + 0x80] = Car.mem[Car.INPUT:Car.INPUT + 0x80]
-        Car.put(Car.INPUT_PTR, changed_input)
-        advance(320)
-        Car.put(owner, 3)
-        Car.said(3)
-        Car.phone_takes()
-        advance(120)
-        check("a different DiPO input cannot trigger a layout 7 grant", not requests, requests)
-        return
-    check("the quiet car-owned display returns to stock size", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
-    writes = len(Car.written)
-    if kind in ("home", "cancel", "camera", "call", "unplug", "session", "expired", "rival"):
-        if kind == "session":
-            Car.put(Car.SESSION, 2)
-            Car.put(Car.INPUT_PTR, 0)
-            advance(100)
-            Car.put(Car.INPUT_PTR, Car.INPUT)
-            Car.put(Car.SESSION, 4)
-        elif kind == "expired":
-            advance(loss + 9700 - now)
-            check("the original hold is still running", props["reconnecting"], props)
-        elif kind == "rival":
-            running.append("Lysview.exe")
-        else:
-            usb_interruption(kind)
-        advance(600)
-        Car.put(Car.SESSION, 4)
-        Car.put(owner, 3)
-        Car.said(3)
-        Car.phone_takes()
-        advance(1700)
-        check("an interrupted or expired retry cannot claim a later replacement",
-              not props["requested"] and not requests and Car.stream and Car.says == [3, 3] and
-              len(Car.written) == writes and Decoder.made == 4, (props, Car.written[writes:]))
-        return
-    Car.put(owner, 3)
-    if kind == "early":
-        Car.picture_delay = 715
-        Car.phone_takes()
-    advance(loss + 1611 - now)
-    if kind != "resume":
-        emit("notifyWillSetWidgetState()")
-    advance(loss + 1699 - now)
-    Car.picture_delay = {"resume": 0, "late": 700}.get(kind, 550)
-    if kind == "stock":
-        Car.size = told()[:2]
-        check("the factory negotiates stock height from the restored offer", Car.size == Car.UNIT[:2], Car.size)
-    if kind == "grant":
-        Car.first_burst = 1
-    if kind != "early":
-        Car.phone_takes()
-    if kind == "resume":
-        check("a stream that returns in stable fullscreen is adopted without a new display request",
-              until(lambda: now_is("live", "pictureHeight") == (2, 856), 500) and
-              Car.says == [3, 3] and not requests and
-              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
-        return
-    advance(loss + 1883 - now)
-    emit("notifyWillSetWidgetState()")
-    advance(loss + 2216 - now)
-    Car.said(3)
-    advance(loss + 2255 - now)
-    first = int(kind != "late")
-    check("the native reader gets the very first replacement keyframe during Will",
-          len(Car.sent) == 4 + first and Car.played == first and Decoder.made == 4 and len(Car.written) == writes,
-          (len(Car.sent), Car.played, Decoder.made, Car.written[writes:]))
-    layout = LAYOUTS[7]
-    emit("notifyDidSetWidgetState()")
-    advance(loss + 2852 - now)
-    check("layout 7 requests one grant and leaves the replacement and its input intact",
-          len(requests) == 1 and loss + 2255 <= requests[0] < loss + 2655 and
-          not props["requested"] and not props["pictureHeight"] and len(Car.written) == writes and
-          Car.stream and Car.says == [3, 3] and Decoder.made == 4, (props, Car.written[writes:]))
-    if kind == "grant":
-        place(4)
-        check("a confirmed grant adopts the retained keyframe without another request",
-              until(lambda: now_is("live", "pictureHeight") == (2, 856), 600) and Decoder.made == 5 and
-              len(requests) == 1 and Car.says == [3, 3] and
-              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
-        return
-    if kind == "stock":
-        check("the native player keeps reading its own size", Car.player in ("waits", "reads") and
-              len(Car.sent) - 4 - Car.played < 2 and not Car.lost, (Car.player, len(Car.sent), Car.played))
-    host_quit()
-    check("host shutdown leaves the factory display running without a late stop",
-          until(lambda: gui not in threads, 1200) and exit_state.get("rc") == 0 and
-          exit_state["stream"] and exit_state["owner"] == exit_state["status"] == 3 and
-          len(Car.written) == writes and Car.says == [3, 3] and len(requests) == 1, exit_state)
-    if diag_enabled:
-        log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        height = 480 if kind == "stock" else 856
-        size = f"event=60 from=748 to={height} reason=1\n" if first else "event=60 from=0 to=0 reason=0\n"
-        check("the trace separates an acknowledged retry, a silent return and passive data",
-              re.findall(r"event=(55|58|59|44|60) ", log) == ["55", "58", "59", "60"] and
-              re.search(r"event=59 from=\d+ to=0 reason=0\n", log) and
-              re.search(r"event=57 from=2 to=\d+ reason=1\n", log) and
-              ("event=57 from=2 to=0 reason=1\n" in log) == (not first) and
-              log.index("event=57 from=2 ") < log.index(size), log)
-
-
-def usb_retry():
-    global layout
-    kind = STORY.removeprefix("usb_retry_")
-    if kind in ("short_resume", "short_grant"):
-        kind = "short_silent"
-    start(initial_state=4, wait_ms=19213)
-    burst, claim_ms, quiet_ms = {
-        "delayed": (4, 3400, 1898),
-        "short_silent": (4, 3400, 1898),
-        "early": (4, 2700, 1898),
-        "recent": (4, 3400, 1400),
-        "extra": (5, 3400, 1898),
-    }.get(kind, (12 if kind == "long" else 4, 5237, None))
-    if kind.startswith("bounce_"):
-        Car.grant_delay = 200
-        claim_ms, quiet_ms = 4777, 3427
-    Car.first_burst = burst
-    picture_delay = Car.picture_delay
-    if quiet_ms:
-        Car.picture_delay = claim_ms - quiet_ms - Car.grant_delay - (burst - 1) * 61
+def usb_firstdraw():
+    Direct.delay_render_until = now + 20000
+    start(initial_state=4, wait_ms=2500)
     Car.connect()
-    Car.put(Car.SESSION, 4)
+    advance(600)
+    check("no guard or display change before the first full render",
+          props["requested"] and not Car.written and not Car.says and "DIPOQUEUEMEM" not in files.values())
+    check("a phone taking the unprepared display still opens the native menu", not usb_spontaneous())
+    advance(800)
+    check("the native page stays open without an automatic return",
+          now_is("layoutState", "requested") == (7, 0) and not requests and not Car.says, props)
+
+
+def usb_early():
+    kind = STORY.removeprefix("usb_early_")
+    if kind == "manual":
+        autolaunch_timeout()
+        requests.clear()
+        emit("fullScreenAsked()")
+        check("the button requests fullscreen", len(requests) == 1, requests)
+        requests.clear()
+        place(4)
+        advance(600)
+        Car.connect()
+    elif kind == "late":
+        start(initial_state=4, wait_ms=19400)
+        Car.connect()
+    else:
+        connected()
+    owner = Car.SCREEN + 0x1C
+    if kind == "stage":
+        Car.put(Car.SESSION, 3)
     if kind == "stock":
         Car.size = (748, 480)
-    live((10, 244, 748, 480) if kind == "stock" else (10, 56, 748, 856))
-    advance(Car.asked_phone[0] + claim_ms - now)
-    quiet = now - Car.sent_at[-1]
-    check("the initial adapter video has stalled before the car takes ownership",
-          len(Car.sent) == Decoder.made == burst and
-          (abs(quiet - quiet_ms) < 20 if quiet_ms else quiet > 3000),
-          (Car.sent_at, quiet))
-    Car.picture_delay = picture_delay
-    loss = now
-    owner = Car.SCREEN + 0x1C
-    Car.put(owner, 0)
-    if kind == "lag":
-        def delayed_stop(address):
-            if address == Car.STREAM:
-                Car.on_read = None
-                soon_done.append((now + 12, Car.stop))
-        Car.on_read = delayed_stop
-    else:
-        Car.stop()
-    advance(300)
-    check("the first claim is fully released before any retry",
-          props["reconnecting"] and not props["pictureHeight"] and not Cluster.active() and
-          picture_size() == Car.UNIT and Car.says == [3] and not Car.stream, props)
-    writes = len(Car.written)
-    if kind.startswith("bounce_"):
-        usb_after_bounce(kind.removeprefix("bounce_"), loss, writes)
-        return
-    if kind == "adopt":
-        Car.said(3)
-        Car.phone_takes()
-        advance(1700)
-        check("a native stream wins over the early retry and supplies the next picture",
-              now_is("live", "pictureHeight") == (2, 856) and Car.says == [3] and not requests and
-              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
-        return
-    if kind.startswith(("race_", "ipc_")):
-        checks = []
-        ipc = kind.startswith("ipc_")
-
-        def change():
-            if kind.endswith("_owner"):
-                Car.put(owner, 2)
-            elif kind.endswith("_screen"):
-                Car.put(Car.SCREEN_PTR, Car.SCREEN + 0x400)
-            elif kind.endswith("_input"):
-                Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
-            else:
-                Car.put(Car.SCREEN + 0x58, 0)
-
-        def change_before_claim(address):
-            if address != Car.STATUS or len(Car.written) == writes:
-                return
-            checks.append(now)
-            if ipc and Car.mem[Car.ASK]:
-                Car.on_read = None
-                soon_done.append((now + 1, change))
-            elif not ipc and len(checks) == 3:
-                Car.on_read = None
-                change()
-
-        Car.on_read = change_before_claim
-        advance(1800)
-        check("a protected or replaced display cannot receive a retry through the IPC queue",
-              Car.on_read is None and Car.says == [3] and not requests and len(Car.asked_phone) == 1 and
-              (not kind.endswith("_owner") or Car.get(owner) == 2) and
-              (ipc or not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:])),
-              (checks, Car.says, Car.written[writes:]))
-        if diag_enabled:
-            log = Path(real(HOME + r"data\handoff.txt")).read_text()
-            check("the trace distinguishes a refused retry from a new claim",
-                  re.findall(r"event=(55|58|44) ", log) == ["55", "58"] and
-                  re.search(r"event=58 from=\d+ to=0 reason=1\n", log), log)
-        return
-    if kind in ("home", "cancel", "camera", "call", "unplug"):
+    advance(80 if kind == "stage" else 330)
+    check("the ring is ready and the phone is recorded before its first word",
+          Car.get(owner) == 3 and "DIPOQUEUEMEM" in files.values() and not Car.says and not Car.asked_phone and
+          not Car.mem[Car.ASK] and not Decoder.given, props)
+    if kind == "stage":
+        advance(240)
+    if kind == "second_word":
+        Car.put(owner, 0)
+        advance(9)
+        check("the phone can report car ownership again while connecting", Car.get(owner) == 3)
+    if kind in ("hidden", "tile", "partial", "silent", "factory", "will", "shutdown", "rival", "gl"):
         usb_interruption(kind)
-    elif kind == "will":
-        emit("notifyWillSetWidgetState()")
-    elif kind == "hidden":
-        layout = LAYOUTS[3]
-    elif kind == "partial":
-        usb_partial_layout()
-    elif kind == "owner":
-        Car.put(owner, 1)
-    elif kind == "rival":
-        running.append("Lysview.exe")
-    elif kind == "identity":
-        Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
-        advance(100)
-        Car.put(Car.INPUT_PTR, Car.INPUT)
-    elif kind == "pending":
-        Car.mem[Car.ASK] = 1
-    elif kind == "menu":
-        Car.put(Car.SCREEN + 0x58, 0)
-    elif kind == "stale":
-        def changed_before_resize(address):
-            if address == Car.CLIENT + 0x160:
-                Car.on_read = None
-                Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
-        Car.on_read = changed_before_resize
-    grant = kind in ("replay", "silent_grant", "current", "wrapped", "loading", "no_key")
-    if not grant and kind not in ("usb_retry", "delayed", "short_silent", "lag", "repeat", "silent", "native", "released", "empty"):
-        advance(1300)
-        if kind == "will":
-            emit("notifyDidSetWidgetState()")
-        advance(1200)
-        check("only a stable, safe, full-height adapter restart can retry",
-              Car.says == [3] and not requests and len(Car.written) == writes and not Car.stream,
-              (props, Car.says, Car.written[writes:]))
-        if kind == "stale":
-            check("the input changed between the safety check and resize", Car.on_read is None)
-        if diag_enabled and kind in ("menu", "pending"):
-            place(3)
-            advance(400)
-            log = Path(real(HOME + r"data\handoff.txt")).read_text()
-            check("a pending display or protected menu blocks the retry once",
-                  len(re.findall(r"event=56 from=\d+ to=4 reason=3\n", log)) == 1 and "event=55 " not in log, log)
-        return
-    if kind in ("repeat", "released", "loading", "no_key"):
-        Car.first_burst = 4
-    elif kind == "current":
-        Car.first_burst = 100
-    elif kind in ("silent", "silent_grant", "short_silent"):
-        Car.phone_sends = False
-    elif kind == "empty":
-        Car.picture_delay = 20000
-    advance(loss + 499 - now)
-    check("a stopped display gets time to settle", len(Car.written) == writes and Car.says == [3])
-    advance(loss + 1578 - now)
-    check("the same session gets a single verified early request before the first Will",
-          len(Car.asked_phone) == 2 and 500 <= Car.asked_phone[1] - loss < 1250 and
-          Car.says == [3, 3] and not requests and props["layoutState"] == 4, (Car.asked_phone, props))
-    if kind == "empty":
-        advance(13000)
-        check("an empty stream cannot extend the hold or trigger a third attempt",
-              not props["requested"] and not Car.stream and not requests and Car.says == [3, 3, 6], props)
-        return
-    if kind not in ("silent", "silent_grant", "short_silent"):
-        check("new full-height video arrives before the recorded takeover",
-              now_is("live", "pictureHeight") == (2, 856) and Decoder.made > 4, props)
-    if grant or kind in ("repeat", "silent", "short_silent", "native"):
-        if kind == "short_silent":
-            advance(loss + 1702 - now)
-            check("the retry remains silent until the factory takeover",
-                  not Car.stream and Decoder.made == 4 and not requests, props)
-            Car.put(owner, 3)
-            advance(loss + 1759 - now)
-            writes = len(Car.written)
-            emit("notifyWillSetWidgetState()")
-            advance(loss + 1866 - now)
-            Car.phone_sends = True
-            if STORY in ("usb_retry_short_resume", "usb_retry_short_grant"):
-                Car.first_burst = 1
-                Car.picture_delay = 10
-            Car.phone_takes()
-            advance(loss + 2030 - now)
-            emit("notifyWillSetWidgetState()")
-            advance(loss + 2309 - now)
-            check("Will protects the first factory frame even without an observed owner change",
-                  Car.played == 1 and Decoder.made == 4 and len(Car.written) == writes,
-                  (Car.played, Decoder.made, Car.written[writes:]))
-            if STORY == "usb_retry_short_resume":
-                emit("notifyDidSetWidgetState()")
-                check("an unchanged fullscreen layout permits the same retry to play",
-                      until(lambda: now_is("live", "pictureHeight") == (2, 856), 2500) and
-                      Car.says == [3, 3] and not requests, props)
-                return
-            Car.said(3)
-            advance(loss + 2419 - now)
-        else:
-            emit("notifyWillSetWidgetState()")
-            if kind == "replay":
-                Car.car_takes(0)
-            advance(284)
-            emit("notifyWillSetWidgetState()")
-            advance(200)
-            Car.phone_sends = True
-            Car.said(3)
-            Car.phone_takes()
-            advance(248)
-        takeover = now
-        layout = LAYOUTS[7]
-        emit("notifyDidSetWidgetState()")
-        advance(loss + 2986 - now if kind == "short_silent" else 590)
-        check("a forced layout 7 still gets one return request within the recorded shutdown window",
-              len(requests) == 1 and takeover <= requests[0] < takeover + 390 and
-              not props["requested"] and not props["pictureHeight"] and Car.stream and Car.says == [3, 3],
-              (props, requests, Car.says))
-        if kind == "short_silent":
-            check("a factory handoff without a sampled car owner leaves both geometries and input alone",
-                  len(Car.written) == writes, Car.written[writes:])
-        if grant or STORY == "usb_retry_short_grant":
-            advance(139)
-            writes, made = len(Car.written), Decoder.made
-            place(4)
-            if kind in ("wrapped", "loading", "no_key"):
-                advance(500)
-                check("an overwritten or stalled retry key cannot revive the loading picture",
-                      not props["pictureHeight"] and Decoder.made == made and len(Car.written) == writes, props)
-                if kind == "no_key":
-                    advance(7500)
-                    check("an exhausted grant leaves the factory stream and input alone",
-                          not props["requested"] and not props["reconnecting"] and Car.stream and
-                          len(Car.written) == writes and Car.says == [3, 3], (props, Car.written[writes:]))
-                    return
-                units = settings(748, 856) + [b"\x25\xb8" + b"\xa5" * 800]
-                assert not Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
-            check("the grant adopts fresh video without another display claim",
-                  until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 2000) and
-                  Decoder.made > made and Car.says == [3, 3] and len(requests) == 1 and
-                  not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
+        advance(2300 if kind == "rival" else 700)
+        check("leaving before a request releases the temporary owner and sizes",
+              not Car.get(owner) and picture_size() == Car.UNIT and not Car.says and not Car.asked_phone and not requests,
+              (props, Car.get(owner), Car.says))
+        if kind == "shutdown":
+            check("shutdown does not wait for an unrequested stream", exit_state.get("rc") == 0, exit_state)
             return
-        host_quit()
-        check("the factory stream remains in control through a clean host exit",
-              until(lambda: gui not in threads, 1200) and exit_state.get("rc") == 0 and
-              exit_state["stream"] and exit_state["owner"] == exit_state["status"] == 3 and
-              len(Car.asked_phone) == 2 and Car.says == [3, 3] and len(requests) == 1, exit_state)
+        if kind == "will":
+            place(7)
+        check("factory takeover is available again", not usb_spontaneous())
+        advance(1500)
+        check("no hidden recovery follows factory takeover",
+              not requests and not props["requested"] and not props["pictureHeight"] and not Car.says, props)
         return
-    if kind == "released":
-        Car.car_takes(0)
-        advance(5000)
-        check("a second loading burst cannot start a third claim",
-              not props["requested"] and not requests and Car.says == [3, 3], (props, Car.says))
-        return
-    advance(3000)
-    check("continuous playback survives the fallback deadline", props["live"] == 2 and not requests)
+    Car.picture_delay = 0
+    check("the first spontaneous word cannot trigger the native page", usb_spontaneous())
+    check("the first keyframe reaches the decoder without asking the phone",
+          until(lambda: props["live"] == 2 and "at" in drawn, 800) and Decoder.given[0] == Car.sent[0] and
+          not Car.asked_menu and not requests and not Car.asked_phone and Car.says == [3] and
+          not any(a in (Car.ASK, Car.ASK_KIND, Car.ASK_NOT) for a, _ in Car.written) and
+          props["pictureHeight"] == Car.size[1], (props, Car.says, Car.asked_phone))
+    if kind != "stock":
+        check("the first unsolicited stream starts touch input", tap())
     place(3)
-    advance(1500)
-    check("Home restores both sizes and stops the replacement exactly once",
-          Car.says == [3, 3, 6] and not Car.stream and not props["requested"] and
-          picture_size() == Car.UNIT and told() == Car.UNIT[:4], (Car.says, props))
+    advance(1200)
+    check("Home releases an adopted stream exactly once", not Car.stream and not Car.get(owner) and
+          not props["requested"] and Car.says == [3, 6] and picture_size() == Car.UNIT and not requests, props)
     if diag_enabled:
         log = Path(real(HOME + r"data\handoff.txt")).read_text()
-        check("the trace shows a confirmed release and a single accepted retry before fresh video",
-              re.findall(r"event=(53|54|55|56|58|44) ", log) == ["53", "54", "55", "58", "44"] and
-              re.search(r"event=54 from=4 to=\d+ reason=1\n", log) and
-              re.search(r"event=58 from=\d+ to=1 reason=0\n", log) and log.index("event=12 ") < log.index("event=55 ") and
-              ("event=11 " in log) == (kind == "lag"), log)
+        check("diagnostics distinguish adoption from a request",
+              "event=61 " in log and "event=63 from=4 to=6 reason=1" in log and "event=39 " not in log, log)
 
 
-usb_retry_replay = usb_retry_silent_grant = usb_retry_current = usb_retry_wrapped = usb_retry_loading = usb_retry_no_key = usb_retry
-usb_retry_lag = usb_retry_repeat = usb_retry_native = usb_retry_silent = usb_retry_released = usb_retry
-usb_retry_delayed = usb_retry_short_silent = usb_retry_short_resume = usb_retry_short_grant = usb_retry_early = usb_retry_recent = usb_retry_extra = usb_retry
-usb_retry_home = usb_retry_cancel = usb_retry_camera = usb_retry_call = usb_retry_unplug = usb_retry
-usb_retry_will = usb_retry_hidden = usb_retry_partial = usb_retry_owner = usb_retry_rival = usb_retry
-usb_retry_identity = usb_retry_pending = usb_retry_menu = usb_retry_stock = usb_retry_long = usb_retry
-usb_retry_adopt = usb_retry_stale = usb_retry_empty = usb_retry
-usb_retry_bounce_exit = usb_retry_bounce_stock = usb_retry_bounce_grant = usb_retry_bounce_resume = usb_retry
-usb_retry_bounce_home = usb_retry_bounce_cancel = usb_retry_bounce_camera = usb_retry_bounce_call = usb_retry
-usb_retry_bounce_unplug = usb_retry_bounce_rival = usb_retry_bounce_session = usb_retry_bounce_expired = usb_retry
-usb_retry_bounce_owner = usb_retry_bounce_will = usb_retry_bounce_late = usb_retry_bounce_early = usb_retry
-usb_retry_bounce_hidden_identity = usb_retry_bounce_cursor_race = usb_retry
-usb_retry_race_owner = usb_retry_race_screen = usb_retry_race_input = usb_retry_race_menu = usb_retry
-usb_retry_ipc_owner = usb_retry_ipc_screen = usb_retry_ipc_input = usb_retry_ipc_menu = usb_retry
+usb_early_stage = usb_early_manual = usb_early_stock = usb_early_second_word = usb_early
+usb_early_hidden = usb_early_tile = usb_early_partial = usb_early_silent = usb_early_factory = usb_early
+usb_early_will = usb_early_shutdown = usb_early_rival = usb_early_gl = usb_early_late = usb_early
 
 
-def usb7_home():
+def usb_early_race():
+    kind = STORY.removeprefix("usb_early_")
     connected()
-    if STORY == "usb7_established":
-        live()
-        advance(2200)
-        Car.said(3)
-    usb7_depart()
-    if STORY == "usb7_home":
+    owner = Car.SCREEN + 0x1C
+    if kind == "race":
+        check("ring setup is in progress", until(lambda: getattr(Car, "opening_ring", False), 500))
+        emit("notifyWillSetWidgetState()")
+    elif kind == "blocked":
+        Car.blocked_write = owner
+    else:
+        Car.put(Car.SCREEN + 0x58, 0)
+        if kind == "camera_menu":
+            Car.said(0)
+    advance(600)
+    check("no blind owner write through a transition or protected menu",
+          (owner, 4) not in Car.written and not Car.says and not Car.asked_phone and not requests, props)
+    if kind == "empty_menu":
+        Car.put(Car.SCREEN + 0x58, 6)
+        check("a stale camera value clearing before the wired ask permits one normal start",
+              until(lambda: props["live"] == 2, 3000) and len(Car.asked_phone) == 1 and not Car.asked_menu, props)
+    else:
+        advance(1600)
+        check("a blocked owner, pending layout or camera cannot start playback",
+              not Car.says and not Car.asked_phone and not props["pictureHeight"] and not requests, props)
+
+
+usb_early_blocked = usb_early_empty_menu = usb_early_camera_menu = usb_early_race
+
+
+def usb_spontaneous_during_claim():
+    connected()
+    Car.picture_delay = 0
+
+    def begin_before_notification(address):
+        if Car.mem[Car.ASK] == 1:
+            Car.on_read = None
+            Car.phone_takes()
+
+    Car.on_read = begin_before_notification
+    advance(3000)
+    check("a spontaneous start overtakes the prepared ask without another phone request",
+          not Car.on_read and not Car.mem[Car.ASK] and not Car.asked_phone and not Car.asked_menu and
+          not requests and Car.says == [3], (Car.says, Car.asked_phone, Car.asked_menu))
+    check("the original keyframe survives the concurrent start",
+          props["live"] == 2 and Decoder.made and Decoder.given[0] == Car.sent[0] and tap(), props)
+
+
+def usb_spontaneous_during_yield():
+    connected()
+    owner = Car.SCREEN + 0x1C
+    check("a temporary owner precedes Cancel",
+          until(lambda: Car.get(owner) == 3, 500) and not Car.asked_phone and not Car.says, props)
+    reads = 0
+    writes = len(Car.written)
+
+    def begin_during_owner_check(address):
+        nonlocal reads
+        if address == owner:
+            reads += 1
+            if reads == 2:
+                Car.on_read = None
+                Car.phone_takes()
+
+    Car.on_read = begin_during_owner_check
+    press(2, 0)
+    advance(1800)
+    check("Cancel never overwrites a stream that begins during the final owner check",
+          not Car.on_read and Car.stream and Car.get(owner) == 3 and not props["requested"] and
+          (owner, 4) not in Car.written[writes:] and not Car.asked_phone and not Car.asked_menu and
+          not requests and not Decoder.given, (props, Car.get(owner), Car.written[writes:]))
+
+
+def usb_reassert():
+    kind = STORY.removeprefix("usb_reassert_")
+    connected()
+    if kind == "late":
+        Car.grant_delay = 2400
+    check("the direct phone is asked once", until(lambda: Car.asked_phone, 1500) and Car.says == [3])
+    owner = Car.SCREEN + 0x1C
+    advance(Car.asked_phone[0] + (2100 if kind == "late" else 44) - now)
+    before = len(Car.written)
+    Car.put(owner, 0)
+    if kind in ("camera", "call"):
+        Car.said(int(kind == "call"))
+    if kind == "menu":
+        Car.put(Car.SCREEN + 0x58, 1)
+    advance(12)
+    if kind != "usb_reassert":
+        check("an interruption or an expired answer interval prevents reassertion",
+              (owner, 4) not in Car.written[before:] and Car.get(owner) != 3 and Car.says == [3], Car.written[before:])
+        return
+    check("the phone owner returns promptly without another ask",
+          Car.get(owner) == 3 and Car.written[before:] == [(owner, 4)] and Car.says == [3], Car.written[before:])
+    check("ordinary wired playback starts and Sensus stays on the app",
+          until(lambda: props["live"] == 2, 1200) and len(Car.asked_phone) == 1 and not Car.asked_menu and
+          not requests and Car.says == [3], props)
+
+
+usb_reassert_late = usb_reassert_camera = usb_reassert_call = usb_reassert_menu = usb_reassert
+
+
+def usb_gap():
+    kind = STORY.removeprefix("usb_gap_")
+    connected()
+    if kind != "stable":
+        Car.first_burst = 4
+    if kind == "spontaneous":
+        advance(420)
+        check("the adapter starts the splash stream", usb_spontaneous())
+    live()
+    if kind == "stable":
+        advance(3500)
+        Car.car_takes(0)
+        advance(600)
+        check("a sustained picture ends protection before a later owner release",
+              not props["requested"] and not props["reconnecting"] and not requests and not Car.get(Car.SCREEN + 0x1C), props)
+        return
+    advance(3500)
+    check("the emulator reaches the silent adapter loading screen",
+          len(Car.sent) == Decoder.made == 4 and 180 <= Car.sent_at[-1] - Car.sent_at[0] <= 186 and
+          now - Car.sent_at[-1] > 3000, (Car.sent_at, now))
+    owner = Car.SCREEN + 0x1C
+    before = len(Car.written)
+    loss = now
+    if kind == "delayed_owner":
+        Car.stop()
+        soon_done.append((now + 75, lambda: Car.put(owner, 0)))
+    else:
+        Car.put(owner, 0)
+    if kind == "delayed_stop":
+        soon_done.append((now + 75, Car.stop))
+    elif kind in ("owner_race", "menu_race"):
+        Car.stop()
+
+        def change_during_validation(address):
+            if address == Car.ASK:
+                Car.on_read = None
+                if kind == "owner_race":
+                    Car.put(owner, 2)
+                else:
+                    Car.said(1)
+
+        Car.on_read = change_during_validation
+        advance(700)
+        check("a rival owner or call just before the write wins",
+              not Car.on_read and Car.get(owner) == 2 and (owner, 4) not in Car.written[before:] and
+              not requests and Car.says == [3], (props, Car.written[before:]))
+        return
+    elif kind != "delayed_owner":
+        Car.stop()
+    check("the same source is protected before its next stream",
+          until(lambda: props["reconnecting"] and not props["pictureHeight"] and
+                Car.get(owner) == 3 and not Cluster.active(), 600) and
+          now_is("requested", "stopping", "layoutState") == (1, 0, 4) and Car.says == [3],
+          (props, Car.get(owner), Car.says))
+    writes = len(Car.written)
+    count = int(kind != "spontaneous")
+    check("neither loader teardown nor protection asked for video again",
+          len(Car.asked_phone) == count and not any(a in (Car.ASK, Car.STATUS) for a, _ in Car.written[before:]))
+    if kind in ("input", "screen", "client", "settings", "told", "session"):
+        addr = {"input": Car.INPUT_PTR, "screen": Car.SCREEN_PTR, "client": Car.CLIENT_PTR,
+                "settings": Car.CLIENT + 0x3C, "told": Car.CLIENT + 0x2C, "session": Car.SESSION}[kind]
+        if kind != "session":
+            Car.mem[Car.get(addr) + 0x400:Car.get(addr) + 0x600] = Car.mem[Car.get(addr):Car.get(addr) + 0x200]
+        Car.put(addr, 3 if kind == "session" else Car.get(addr) + 0x400)
+        advance(1000)
+        check("a replacement identity cancels the guard without claiming its screen",
+              not props["requested"] and not props["reconnecting"] and not requests and Car.says == [3] and
+              not any(a in (Car.ASK, Car.STATUS, owner, owner + 0x400) for a, _ in Car.written[writes:]), Car.written[writes:])
+        return
+    if kind in ("home", "cancel", "hidden", "silent", "partial", "will", "timeout", "shutdown",
+                "camera", "call", "popup", "unplug", "factory", "lent", "rival", "gl"):
+        if kind != "timeout":
+            usb_interruption(kind)
+        advance(5300 if kind == "timeout" else 2300 if kind == "rival" else 700)
+        check("the idle marker is withdrawn while another owner's screen stays intact",
+              Car.get(owner) == (2 if kind in ("camera", "call") else int(kind == "lent")) and
+              not requests and Car.says == [3] and len(Car.asked_phone) == count and picture_size() == Car.UNIT,
+              (props, Car.get(owner), Car.says))
+        if kind == "shutdown":
+            check("the process exits cleanly while waiting for the real stream", exit_state.get("rc") == 0, exit_state)
+            return
+        check("a cancelled wait never requests fullscreen or resumes on a timer",
+              not props["requested"] and not props["reconnecting"] and not props["pictureHeight"], props)
+        if kind in ("home", "hidden", "timeout", "factory"):
+            check("factory CarPlay can use the next phone stream", not usb_spontaneous())
+            advance(1500)
+            check("the native page stays on screen", not requests and Car.says == [3] and not props["requested"], props)
+        return
+    advance(loss + (450 if kind == "fast" else 1534) - now)
+    check("no scheduled claim follows a silent splash", len(Car.asked_phone) == count and Car.says == [3] and
+          not requests and Car.get(owner) == 3 and not props["pictureHeight"], props)
+    if kind == "touch":
+        Car.put(Car.INPUT + 0x38, 0)
+    if kind == "stock":
+        Car.size = (748, 480)
+    if kind == "repeat":
+        Car.first_burst = 4
+    if kind != "fast":
+        Car.phone_sends = False
+        check("the second phone word never requests the factory page", usb_spontaneous())
+        advance(165)
+        Car.phone_sends = True
+    Car.picture_delay = 0 if kind != "no_key" else 20000
+    check("the adapter starts the real stream under the same owner", usb_spontaneous())
+    if kind == "no_key":
+        advance(13500)
+        check("missing keyframes time out without another ask",
+              not props["requested"] and len(Car.asked_phone) == count and not requests and not Car.stream, props)
+        return
+    check("the first real keyframe reaches the decoder with no fresh claim",
+          until(lambda: props["pictureHeight"] == Car.size[1] and props["live"] == 2, 750) and
+          len(Decoder.given) > 4 and Decoder.given[4] == Car.sent[4] and not props["reconnecting"] and
+          not requests and not Car.asked_menu and len(Car.asked_phone) == count and
+          Car.says == ([3, 3] if kind == "touch" else [3]) and
+          not any(a in (Car.ASK, owner, Car.ASK_KIND, Car.ASK_NOT) for a, _ in Car.written[writes:]),
+          (props, Car.says, Car.written[writes:]))
+    if kind == "repeat":
+        advance(2000)
+        Car.car_takes(0)
+        advance(900)
+        check("a second loading sequence cannot extend protection",
+              not props["requested"] and not props["reconnecting"] and not requests and Car.says == [3], props)
+    else:
+        if kind == "usb_gap":
+            check("touch is active on the real stream", tap())
+            advance(4500)
+            check("the new stream keeps draining without loss", not Car.lost and Decoder.made > 200, Decoder.made)
         place(3)
-    elif STORY == "usb7_cancel":
-        press(2, 0)
-    elif STORY == "usb7_unplug":
-        Car.unplug()
-    elif STORY in ("usb7_camera", "usb7_call"):
-        Car.said(int(STORY == "usb7_call"))
-    advance(500 if STORY == "usb7_other" else 310)
-    Car.said(3)
-    Car.phone_takes()
-    advance(6000)
-    check("layout 7 cannot override an interruption, late page or deliberate handoff",
-          not requests and not props["requested"], (props, requests))
+        advance(1200)
+        check("Home releases the real stream and restores stock sizing",
+              not props["requested"] and not requests and not Car.stream and not Car.get(owner) and
+              Car.says[-1] == 6 and picture_size() == Car.UNIT and not Cluster.active(), props)
 
 
-usb7_camera = usb7_call = usb7_unplug = usb7_cancel = usb7_other = usb7_established = usb7_home
+usb_gap_spontaneous = usb_gap_stock = usb_gap_fast = usb_gap_repeat = usb_gap
+usb_gap_delayed_stop = usb_gap_delayed_owner = usb_gap
+usb_gap_home = usb_gap_cancel = usb_gap_hidden = usb_gap_silent = usb_gap_partial = usb_gap_will = usb_gap
+usb_gap_timeout = usb_gap_shutdown = usb_gap_camera = usb_gap_call = usb_gap_popup = usb_gap_unplug = usb_gap
+usb_gap_factory = usb_gap_lent = usb_gap_rival = usb_gap_gl = usb_gap_stable = usb_gap
+usb_gap_input = usb_gap_screen = usb_gap_client = usb_gap_settings = usb_gap_told = usb_gap_session = usb_gap
+usb_gap_owner_race = usb_gap_menu_race = usb_gap_no_key = usb_gap_touch = usb_gap
 
 
 def full_rate():
@@ -5467,9 +4647,12 @@ def unplugcluster():
 
 
 def unpluginput():
-    connected_settling()
     if STORY == "unplugprevious":
+        connected()
         Car.put(Car.STATUS, 3)
+        advance(1000)
+    else:
+        connected_settling()
     if STORY == "unplugpending":
         check("claim awaiting grant", until(lambda: Car.asked_phone, 1200) and not Car.stream)
     else:
@@ -5949,7 +5132,7 @@ def refill():
             if len(calls) >= 4:
                 break
         check("a transient rejection gets exactly three retries on the same buffer",
-              len(calls) == 4 and len(set(calls)) == 1)
+              len(calls) >= 4 and len(set(calls[:4])) == 1 and calls.count(calls[0]) == 4, calls)
         send(*config, key)
         advance(50)
         send(*config, key)
@@ -10806,12 +9989,8 @@ def diag_usb_poll():
     advance(1800)
     Car.car_takes(0)
     check("the short opening switches to reconnecting", until(lambda: props["reconnecting"], 800))
-    Car.put(Car.SESSION, 2)
     Car.put(Car.SCREEN_PTR, 0, 0)
     advance(200)
-    Car.put(Car.SCREEN_PTR, Car.SCREEN, Car.INPUT)
-    advance(200)
-    place(3)
     host_quit()
     advance(1500)
     log = Path(real(HOME + r"data\handoff.txt")).read_text()
@@ -10826,7 +10005,9 @@ def diag_usb_poll():
           len(sources) < 10 and all(a != b for a, b in zip(sources, sources[1:])), sources)
     check("the trace distinguishes absent screens and changing identities from car ownership",
           ("3", "1", "1") in owners and ("4294967295", "0", "1") in owners and
-          log.count("event=52 from=0 to=1 reason=1") == 2, log)
+          log.count("event=52 from=0 to=1 reason=1") == 1, log)
+    check("diagnostics distinguish the opening, the gap and the yield on lost identity",
+          re.findall(r"event=(6[123]) from=4 to=6 reason=(\d+)", log) == [("61", "1"), ("61", "3"), ("62", "3")], log)
 
 
 def diag_export_handoff_retry():
