@@ -89,12 +89,11 @@ static void give_up(int for_good)
   publish(0);
 }
 
-static void failed(int points)
+static void failed(int for_good)
 {
-  failures += points;
-  if (failures < MOST_FAILURES) return;
-  mark(OFF, APP_VERSION);
-  give_up(1);
+  if ((failures += 2) < MOST_FAILURES) return;
+  if (for_good) mark(OFF, APP_VERSION);
+  give_up(for_good);
 }
 
 static int make_room(void)
@@ -155,13 +154,13 @@ void map_poll(u32 now)
 {
   static u32 looked, silenced;
   inside_counters is;
-  int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 1;
+  int phone = carplay_link == CARPLAY_LINK_PHONE, idle = carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 2;
   if (!phone) publish(0);
   if (!there && (off || display <= 0) && into_at && silenced != into_at &&
       dipo_write_u32(INSIDE(into_at, on), 0)) silenced = into_at;
   if (off || !display || (carplay_link <= 0 && !there)) return;
   u32 pause = (told_at && !phone) || dipo_st.session == 2 ? 100 : map_stream ? 250 : phone ? 1000 : 500;
-  if (phone == phone_was && now - looked < pause) return;
+  if (phone == phone_was && now - looked < pause && (armed || !carplay_requested())) return;
   looked = now;
   if (display < 0) {
     if (trying) mark(TRY, 0);
@@ -186,7 +185,7 @@ void map_poll(u32 now)
   }
 
   if (is.infos != was.infos && (!told_at || (int)(now - told_at) > 5000)) {
-    if (told_at && !held) failed(2);
+    if (told_at && !held) failed(0);
     told_at = now | 1;
     told_came = was.came;
     if (!off) mark(TRY, crashes ? "2" : "1");
@@ -197,7 +196,7 @@ void map_poll(u32 now)
   } else {
     if (told_at && (held || (int)(now - told_at) > HELD_MS)) {
       told_at = 0;
-      if (is.came == told_came) failed(2);
+      if (is.came == told_came) failed(0);
       else if (++drops >= MOST_FAILURES) give_up(0);
     }
     held = 0;
@@ -220,8 +219,7 @@ void map_gone(void)
   publish(0);
   there = told = armed = phone_was = 0;
   if (off < 0) off = 0;
-  if (told_at) failed(2);
-  else if (unseen && (failures += 2) >= MOST_FAILURES) give_up(0);
+  if (told_at || unseen) failed(told_at != 0);
   told_at = held = stale = 0;
 }
 
