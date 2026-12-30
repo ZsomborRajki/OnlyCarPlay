@@ -12,6 +12,7 @@ extern int into_has_map;
 
 int into_ready(u32 now);
 u32 into_room(u32 bytes);
+u32 into_mail(void);
 void into_gone(void);
 
 #ifdef __cplusplus

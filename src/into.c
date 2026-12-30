@@ -1,6 +1,7 @@
 #include "app.h"
 #include "dipo.h"
 #include "into.h"
+#include "pinch_live.h"
 #include "../third_party/carplay-core/core/inside.h"
 
 typedef struct { u32 at, words; } part;
@@ -74,7 +75,7 @@ static int known(int i)
 
 static u32 server_now(u32 *hook)
 {
-  u32 client = dipo_u32(dipo_bld->client), server = 0;
+  u32 client = dipo_st.client ? dipo_st.client : dipo_u32(dipo_bld->client), server = 0;
   return client && dipo_read(client, &server, 4) && server && dipo_read(server + SERVER_COPY, hook, 12) && hook[0] && hook[2] ? server : 0;
 }
 static void attach(void)
@@ -100,7 +101,7 @@ static const u8 SCREEN[SCREEN_BYTES] = { 0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01,  ON
 
 static int install(void)
 {
-  u32 hook[3] = { 0 }, server = server_now(hook), client = dipo_u32(dipo_bld->client), theirs = 0;
+  u32 hook[3] = { 0 }, server = server_now(hook), client = dipo_st.client ? dipo_st.client : dipo_u32(dipo_bld->client), theirs = 0;
   if (!server) return 0;
   for (which = 0; which < LIBRARIES; which++) {
     lib = hook[0] - LIBRARY[which].at.copy;
@@ -123,17 +124,20 @@ static int install(void)
   HANDLE core = sys_load_dll("coredll.dll"), ws = sys_load_dll("ws2.dll");
   BOOL (*flush)(HANDLE, const void *, DWORD) = sys_sym(core, "FlushInstructionCache");
   static const struct { int net; const char *name; } DOES_NAME[DOES] = { { 0, "CreateThread" }, { 0, "WaitForSingleObject" }, { 0, "CloseHandle" }, { 1, "accept" }, { 1, "recv" }, { 1, "closesocket" }, { 1, "ioctlsocket" }, { 1, "select" }, { 0, "GetTickCount" }, { 0, "Sleep" }, { 0, "ReadProcessMemory" } };
-  void (*const HOOK[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
+  void (*const HOOK[HOOKS])(void) = { inside_info, inside_session, inside_setup, pinch_report_hook, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
   u32 from = (u32)inside_begin & ~1u;
   u32 code = ((u32)inside_end & ~1u) - from, data = (sizeof(inside) + 15) & ~15u, front = (data + code + 4095) & ~4095u;
-  u8 *mine = ihu_alloc(front), *back = ihu_alloc(front);
+  u32 total = front + PINCH_MAIL_BYTES;
+  u8 *mine = ihu_alloc(total), *back = ihu_alloc(total);
   inside *p = (inside *)(void *)mine;
+  pinch_mail *mail = (pinch_mail *)(void *)(mine + front);
+  for (u32 i = 0; i < PINCH_MAIL_BYTES; i++) mine[front + i] = 0;
   int is = INTO_CLOSED;
   if (!flush || !mine || !back) goto end;
   for (int i = 0; i < DOES; i++) if (!(p->does[i] = (u32)sys_sym(DOES_NAME[i].net ? ws : core, DOES_NAME[i].name))) goto end;
-  u32 at = into_room(front);
+  u32 at = into_room(total);
   if (!at) goto end;
-  p->magic = INSIDE_MAGIC; p->bytes = front; p->lib = lib; p->at = LIBRARY[which].at; p->input = dipo_bld->input;
+  p->magic = INSIDE_MAGIC; p->bytes = total; p->lib = lib; p->at = LIBRARY[which].at; p->input = dipo_bld->input;
   p->reader = at + (u32)__builtin_offsetof(inside, thunk[HOOK_READER]);
   for (int i = 0; i < HOOKS; i++) {
     p->thunk[i][0] = 0xE59FC000; p->thunk[i][1] = 0xE59FF000; p->thunk[i][2] = at;
@@ -142,8 +146,9 @@ static int install(void)
   p->listener = p->conn = ~0u;
   memcpy(p->screen, SCREEN, sizeof SCREEN);
   memcpy(mine + data, (const void *)from, code);
-  if (!dipo_write(at, mine, front) || !dipo_read(at, back, front) || memcmp(mine, back, front)) goto end;
-  flush(dipo_process(), (void *)at, front);
+  mail->magic = PINCH_MAIL_MAGIC;
+  if (!dipo_write(at, mine, total) || !dipo_read(at, back, total) || memcmp(mine, back, total)) goto end;
+  flush(dipo_process(), (void *)at, total);
   into_at = at;
   is = 1;
 end:
@@ -163,5 +168,12 @@ int into_ready(u32 now)
   int is = install();
   if (is < 0) refused = is;
   return is;
+}
+u32 into_mail(void)
+{
+  u32 bytes = 0, magic = 0;
+  if (!into_at || !dipo_read(into_at + (u32)__builtin_offsetof(inside, bytes), &bytes, 4)) return 0;
+  if (bytes < PINCH_MAIL_BYTES || !dipo_read(into_at + bytes - PINCH_MAIL_BYTES, &magic, 4)) return 0;
+  return magic == PINCH_MAIL_MAGIC ? into_at + bytes - PINCH_MAIL_BYTES : 0;
 }
 void into_gone(void) { into_at = 0; refused = 0; }

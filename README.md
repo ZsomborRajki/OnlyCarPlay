@@ -18,6 +18,10 @@ The Homebrew build disables performance monitoring, graphics probes and experime
 
 This branch leaves the driver display under Volvo control when no separate map is available. The center screen stays on the hardware decoder. **There is no live iPhone map source in this build.** The independent player currently receives H.264 video only in the ARM tests. See [driver map status and verification](docs/driver-map.md) for the setup, limits and remaining work on [#95](https://github.com/ZsomborRajki/iPlayView/issues/95).
 
+## Pinch-to-zoom development
+
+The ARM emulator exercises native two-contact reports for [#96](https://github.com/ZsomborRajki/iPlayView/issues/96). The packaged app offers two contacts through the injected CarPlay library code when the phone connects at the USB prompt, and the library's report hook delivers them on its own thread. This happens automatically, with no switch or two-finger Home gesture. Parked IHU verification is still required. See [touch support and parked verification](docs/pinch.md).
+
 ## Features
 
 - **Full-screen launch**: Opening iPlayView requests full screen (`748 x 856` at up to 60 fps) and starts CarPlay when Sensus grants it.

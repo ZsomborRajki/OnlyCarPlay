@@ -73,6 +73,7 @@ int carplay_requested(void);
 int carplay_stopping(void);
 int carplay_is_connecting(void);
 int carplay_is_showing(void);
+int carplay_touch_ready(void);
 void carplay_set_wanted(int on);
 void carplay_set_layout_pending(int covered, int changing);
 void carplay_set_layout(int full_view, int tile_or_hidden);
