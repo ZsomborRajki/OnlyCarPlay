@@ -17,6 +17,7 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 STORIES = [
     "boot_wait", "full_rate",
     "usb_hidden", "usb_tile", "usb_staged", "usb_silent", "usb_denied", "usb_home", "usb_cancel",
+    "usb_connecting_tile", "usb_brief_tile", "usb_grant_stop_during_will",
     "usb_connecting_home", "usb_manual", "usb_preconnected",
     "usb_resize", "usb_split_grant", "usb_grant_unplug", "usb_split_unplug", "usb_expired_grant",
     "usb_grant_tile", "usb_grant_cancel", "usb_grant_reconnect",
@@ -88,7 +89,7 @@ STORIES = [
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clustercamerastart",
-    "clusterstaged", "clustermixed", "clusterquery", "clustershortmap", "clusterbadquery",
+    "clusterstaged", "clustermixed", "clusteruncached", "clusterquery", "clustershortmap", "clusterbadquery",
     "clustercadence", "clusteridentical",
     "clusterfresh", "clusterstatic", "clusterresize", "clustercommit", "clustercommitstop", "clustercommitstuck", "clustercommitlate", "clusterprecommit", "clusterblx",
     "clustercamerablx", "clustercovercommit",
@@ -109,7 +110,7 @@ STORIES = [
     "popupunread",
     "glhome", "glcamera",
     "glcontextwait", "glfirstdraw", "glfirstloss", "glrevalidate", "glreclaim", "usb_firstdraw", "glqueryloss",
-    "glvertices", "glwarmup", "glwarmup_full", "glwarmup_retry", "glwarmup_loss",
+    "glvertices", "glwarmup", "glwarmup_full", "glwarmup_retry", "glwarmup_loss", "glwarmup_cancel",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck",
     "unsorted_input_error", "reorder_short_output", "reorder_offset_output",
@@ -151,7 +152,7 @@ STORIES.extend(DIRECT_STORIES)
 
 DIAG_STORIES = [
     "diag_export",
-    "diag_export_error", "diag_export_retry",
+    "diag_export_error", "diag_export_retry", "diag_export_handoff_retry",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",
@@ -425,7 +426,7 @@ qpc_fail_until = 0
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(
     r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)"
-    + (r"|diag\.txt|handoff\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
+    + (r"|diag\.txt|handoff(?:\.next)?\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
     + (r"|graphics\.txt" if graphics_enabled else r"")
     + r"))?"
     + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled and (STORY == "graphics" or STORY in MISSING_RENDERER) else r"")
@@ -615,7 +616,7 @@ class Cluster:
     dtd_opens, dtd_open_failures = 0, 0
     fail_second_pixmap = False
     restore_failures = 0
-    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed", "clusterquery")
+    patterned = STORY in ("clustercrop", "clustercropstock", "clusterstaged", "clustermixed", "clusteruncached", "clusterquery")
     allocations, row_copies = {}, Counter()
     nocache = set()
     pause_flip = False
@@ -981,6 +982,8 @@ def on_call(_uc, at, _size, _):
         data = bytes(uc.mem_read(arg(1), arg(2)))
         if files[arg(0)].name.endswith("startup.txt") and startup_faults[:1] in (["short"], ["write"]):
             data = data[:7] if startup_faults.pop(0) == "short" else b""
+        if STORY == "diag_export_handoff_retry" and files[arg(0)].name.endswith("handoff.txt"):
+            data = data[:7]
         files[arg(0)].write(data)
         w32(arg(3), len(data))
         r = int(bool(data))
@@ -1115,7 +1118,7 @@ def on_call(_uc, at, _size, _):
             buf = (base_a + 31) & ~15
             if STORY == "clusterstaged" and not Cluster.buffers:
                 buf += 4
-            if STORY in ("clusterstaged", "clustermixed") and Cluster.buffers:
+            if STORY == "clusteruncached" or (STORY in ("clusterstaged", "clustermixed") and Cluster.buffers):
                 Cluster.nocache.add(buf)
             Cluster.allocations[buf] = base_a
             uc.mem_write(buf - 8, b"\xA5" * 8)
@@ -2610,11 +2613,15 @@ def usb_takeover():
         Car.connect()
     if STORY == "usb_live":
         live()
+        advance(2200)
     if STORY == "usb_resize":
         usb_partial_layout()
         advance(100)
     if STORY == "usb_silent":
         layout = LAYOUTS[2]
+    elif STORY == "usb_connecting_tile":
+        Car.said(3)
+        place(3)
     elif STORY in ("usb_connecting_home", "usb_staged"):
         place(3)
     elif STORY not in ("usb_home", "usb_tile", "usb_live", "usb_early_hide", "usb_idle_hide", "usb_early_unplug"):
@@ -2687,11 +2694,13 @@ def usb_hidden():
               not props["requested"] and not Car.says and len(requests) == 1, (props, requests))
     if STORY in ("usb_grant_unplug", "usb_split_unplug", "usb_expired_grant", "usb_grant_cancel",
                  "usb_grant_reconnect", "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other",
-                 "usb_grant_stopped", "usb_expired_staged", "usb_cancelled_staged"):
+                 "usb_grant_stopped", "usb_grant_stop_during_will", "usb_expired_staged", "usb_cancelled_staged"):
         if STORY in ("usb_expired_grant", "usb_expired_staged"):
             advance(6000)
         elif STORY in ("usb_grant_cancel", "usb_cancelled_staged"):
             press(2, 0)
+        elif STORY == "usb_grant_stop_during_will":
+            soon_done.append((now + 50, Car.stop))
         elif STORY in ("usb_grant_media", "usb_grant_other", "usb_grant_stopped"):
             if STORY == "usb_grant_stopped":
                 Car.stop()
@@ -2744,6 +2753,7 @@ def usb_hidden():
 
 usb_firstdraw = usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
 usb_resize = usb_split_grant = usb_grant_unplug = usb_split_unplug = usb_expired_grant = usb_hidden
+usb_connecting_tile = usb_grant_stop_during_will = usb_hidden
 usb_grant_tile = usb_grant_cancel = usb_grant_reconnect = usb_hidden
 usb_grant_call = usb_grant_camera = usb_grant_media = usb_grant_other = usb_grant_stopped = usb_hidden
 usb_expired_staged = usb_cancelled_staged = usb_grant_transition = usb_hidden
@@ -2762,6 +2772,8 @@ def usb_brief_live():
         Car.stop()
     if STORY == "usb_brief_silent":
         layout = LAYOUTS[2]
+    elif STORY == "usb_brief_tile":
+        place(3)
     elif STORY == "usb_brief_home":
         place(3)
         advance(13000)
@@ -2818,7 +2830,7 @@ def usb_brief_live():
     check("Home remains effective after automatic return", len(requests) == 1 and not props["requested"], props)
 
 
-usb_brief_silent = usb_brief_cancel = usb_established = usb_brief_live
+usb_brief_tile = usb_brief_silent = usb_brief_cancel = usb_established = usb_brief_live
 usb_brief_staged = usb_brief_partial = usb_brief_delayed = usb_brief_home = usb_brief_live
 
 
@@ -5693,10 +5705,11 @@ def clustercrop():
         check("mirror pixels match the 1:1 NV12 crop", uc.mem_read(buf, len(expected)) == expected)
         check("mirror stores stay within the mapped image",
               uc.mem_read(buf - 8, 8) == uc.mem_read(buf + len(expected), 8) == b"\xA5" * 8)
+
     def direct_path(i):
         if not direct_bgra_enabled or STORY == "clusterquery":
             return False
-        if i == 1 and STORY in ("clusterstaged", "clustermixed"):
+        if STORY == "clusteruncached" or (i == 1 and STORY in ("clusterstaged", "clustermixed")):
             return uncached_bgra
         return STORY != "clusterstaged"
 
@@ -5725,7 +5738,7 @@ def clustercrop():
         for i in range(2):
             probe = runs[-1][f"cluster_buffer_{i}"]
             unaligned = STORY == "clusterstaged" and i == 0
-            nocache = STORY in ("clusterstaged", "clustermixed") and i == 1
+            nocache = STORY == "clusteruncached" or (STORY in ("clusterstaged", "clustermixed") and i == 1)
             partial = STORY == "clusterquery" and i == 0
             check(f"buffer {i} reports its own direct eligibility and mapping without addresses", probe == {
                 "probes": 1, "enabled": direct_bgra_enabled, "writable": 1,
@@ -5737,7 +5750,7 @@ def clustercrop():
             }, probe)
 
 
-clustercropstock = clusterstaged = clustermixed = clusterquery = clustercrop
+clustercropstock = clusterstaged = clustermixed = clusteruncached = clusterquery = clustercrop
 
 
 def clustershortmap():
@@ -7631,6 +7644,22 @@ def glwarmup_full():
           and not Direct.images and not Direct.syncs and not Direct.reads, gl_calls)
 
 
+def glwarmup_cancel():
+    start()
+    gl_calls.clear()
+    place(4)
+    press(2, 0)
+    advance(600)
+    check("cancelling before the prompt renders skips preparation", not gl_calls and not props["requested"])
+    press(2, 1)
+    emit("notifyWillSetWidgetState()")
+    emit("afterRendering()")
+    check("a pending layout transition suppresses preparation", not gl_calls)
+    emit("notifyDidSetWidgetState()")
+    advance(600)
+    check("a stable manual request prepares the shaders", gl_calls.count("glLinkProgram") == 2)
+
+
 def glfirstdraw():
     Direct.delay_render_until = now + 5000
     start()
@@ -8191,6 +8220,8 @@ def direct_probe_loss():
     Direct.gl_error = 0x0502
     place(4)
     advance(600)
+    check("a prior GL error defers compilation to the first video frame",
+          props["requested"] and gl_calls.count("glLinkProgram") == 2 * graphics_enabled)
     Car.connect()
     check("initial GL setup loses the context", until(lambda: Direct.context_losses, 3000))
     advance(300)
@@ -9596,11 +9627,32 @@ def check_diag_run_schema(run, label):
             check(f"{label}: valid quantiles for {metric}", ok, st)
 
 
+def diag_export_handoff_retry():
+    history = b"handoff vprevious launch=10 tick_ms=20 event=1 from=4 to=2 reason=0\n"
+    primary = HOME + r"data\handoff.txt"
+    pending = HOME + r"data\handoff.next.txt"
+    put(primary, b"handoff")
+    put(pending, history + b"handoff_complete=1\n")
+    put(r"\UH12\keep", b"test")
+    start()
+    place(4)
+    advance(600)
+    press(9, 1)
+    advance(400)
+    report = Path(real(r"\UH12\iPlayView-performance.txt")).read_bytes()
+    check("an interrupted replacement restores the last complete handoff trace",
+          history in report and b"handoff_complete" not in report)
+    check("repeated short writes preserve the complete recovery copy",
+          Path(real(primary)).read_bytes() == b"handoff" and
+          Path(real(pending)).read_bytes() == history + b"handoff_complete=1\n")
+
+
 def diag_export():
     startup = HOME + r"data\startup.txt"
     prior = b"=== iPlayView startup vprevious ===\ntick_ms=300 stage=show\n"
     history = b"handoff vprevious launch=10 tick_ms=20 event=1 from=4 to=2 reason=0\n"
-    put(HOME + r"data\handoff.txt", history * 120 + b"handoff vpartial")
+    put(HOME + r"data\handoff.txt", history * ((8192 - 16) // len(history)) + b"handoff vpartial")
+    put(HOME + r"data\handoff.next.txt", b"handoff vincomplete\nhandoff_comp")
     put(startup, prior + b"tick_ms=303 stage=inter")
     for mount in ("UH", "UH0other", "UH12", "UH13"):
         put("\\" + mount + "\\keep", b"test")
@@ -9638,8 +9690,10 @@ def diag_export():
           log in out.read_bytes() and out.read_bytes().endswith(b"report_complete=1\n") and
           not Path(real(r"\UH13\iPlayView-performance.txt")).exists())
     original = out.read_bytes()
+    check("the report records one successful fullscreen shader preparation",
+          len(re.findall(rb" event=20 from=0 to=\d+ reason=1\n", original)) == 1)
     check("earlier handoffs survive launch and incomplete trailing writes",
-          history in original and b"handoff vpartial" not in original)
+          history in original and b"handoff vpartial" not in original and b"handoff vincomplete" not in original)
     Car.connect()
     live()
     press(9, 1)

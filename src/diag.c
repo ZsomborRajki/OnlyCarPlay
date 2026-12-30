@@ -163,9 +163,10 @@ typedef struct {
 typedef BOOL (*qpc_fn)(u64 *);
 
 static sys_lock diag_lock, clock_lock, flush_lock;
-static char handoffs[HANDOFF_CAP];
+static const char handoff_end[] = "handoff_complete=1\n";
+static char handoffs[HANDOFF_CAP + sizeof handoff_end - 1];
 static u32 handoff_len, launch_tick;
-static int handoff_dirty;
+static int handoff_dirty, handoff_pending;
 static const char handoff_header[] = "handoff v";
 static char startup[STARTUP_CAP], previous[STARTUP_CAP];
 static u32 startup_len, startup_written, previous_len, milestones;
@@ -358,8 +359,16 @@ void diag_init(void)
   launch_tick = GetTickCount();
   if (g_data_dir) {
     wchar_t path[320];
-    wsprintfW(path, L"%shandoff.txt", g_data_dir);
-    handoff_len = read_log(path, handoffs, sizeof handoffs, handoff_header, 0);
+    wsprintfW(path, L"%shandoff.next.txt", g_data_dir);
+    u32 len = read_log(path, handoffs, sizeof handoffs, handoff_header, 0);
+    u32 trailer = sizeof handoff_end - 1;
+    if (len > trailer && !memcmp(handoffs + len - trailer, handoff_end, trailer)) {
+      handoff_len = len - trailer;
+      handoff_pending = handoff_dirty = 1;
+    } else {
+      wsprintfW(path, L"%shandoff.txt", g_data_dir);
+      handoff_len = read_log(path, handoffs, HANDOFF_CAP, handoff_header, 0);
+    }
   }
   diag_checkpoint(DIAG_LAUNCH);
   HANDLE core = sys_load_dll("coredll.dll");
@@ -761,9 +770,18 @@ void diag_handoff(unsigned event, unsigned from, unsigned to, unsigned reason)
 static void save_handoffs(void)
 {
   if (!handoff_dirty) return;
-  wchar_t path[320];
+  wchar_t path[320], next[320];
+  wsprintfW(next, L"%shandoff.next.txt", g_data_dir);
+  if (!handoff_pending) {
+    u32 trailer = sizeof handoff_end - 1;
+    memcpy(handoffs + handoff_len, handoff_end, trailer);
+    if (!sys_write_file(next, handoffs, handoff_len + trailer)) return;
+    handoff_pending = 1;
+  }
   wsprintfW(path, L"%shandoff.txt", g_data_dir);
-  if (sys_write_file(path, handoffs, handoff_len)) handoff_dirty = 0;
+  if (!sys_write_file(path, handoffs, handoff_len)) return;
+  handoff_pending = handoff_dirty = 0;
+  DeleteFileW(next);
 }
 
 void diag_checkpoint(unsigned stage)

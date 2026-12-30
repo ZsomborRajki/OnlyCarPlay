@@ -26,6 +26,8 @@ if DIAG:
         VERSION += "-nomirror"
     elif (OUT / "nv12-pipelined").read_text() == "1":
         VERSION += "-pipelined"
+    elif (OUT / "uncached-bgra").read_text() == "1":
+        VERSION += "-uncached"
 elif GRAPHICS:
     VERSION += "-graphics"
 EXE = APP["ViewProcess"]

@@ -86,8 +86,8 @@ enum {
   USB_EXPIRED, USB_CANCELLED, USB_NATIVE_LOST, USB_STALE, USB_REOPENED, USB_HOME
 };
 enum { USB_DEPARTURE = 1, USB_DECISION, USB_RECOVERY, USB_GRANT };
-int carplay_usb_return_state(int hidden);
-int carplay_usb_grant_valid(void);
+int carplay_usb_return_state(int hidden, int *native_page);
+int carplay_usb_grant_valid(int stream_required);
 void carplay_touch_press(u32 point);
 int carplay_can_reset(void);
 int carplay_resetting(void);

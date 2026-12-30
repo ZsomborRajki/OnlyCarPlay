@@ -88,7 +88,7 @@ int carplay_camera_return_ready(void)
   return (sess == 3 || sess == 4) && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
 }
 
-int carplay_usb_return_state(int hidden)
+int carplay_usb_return_state(int hidden, int *native_page)
 {
   if (ending || carplay_link <= 0 || carplay_live < 0) return -USB_UNAVAILABLE;
   if (carplay_busy) return -USB_BUSY;
@@ -102,6 +102,7 @@ int carplay_usb_return_state(int hidden)
   if (!dipo_status_available(status)) return -USB_PROTECTED;
   if (session > 4) return -USB_UNAVAILABLE;
   if (session <= 1) return hidden && watch == USB_WATCH_PROMPT ? USB_RETURN_WAITING : -USB_DISCONNECTED;
+  if (native_page) *native_page = status == SAID_CARPLAY;
   if (in_full && watch == USB_WATCH_PICTURE) return USB_RETURN_EARLY_LIVE;
   if (session < 3 || status != SAID_CARPLAY) return USB_RETURN_CONNECTING;
   u8 stream;
@@ -109,11 +110,15 @@ int carplay_usb_return_state(int hidden)
   return stream ? USB_RETURN_NATIVE : USB_RETURN_PAGE;
 }
 
-int carplay_usb_grant_valid(void)
+int carplay_usb_grant_valid(int stream_required)
 {
   if (!usb_watch || ending || carplay_busy || carplay_link != CARPLAY_LINK_PHONE || carplay_live < 0) return 0;
   u32 session = dipo_u32(DIPO_SESSION);
-  return (session == 3 || session == 4) && dipo_status_available(dipo_u32(DIPO_STATUS));
+  if (session != 3 && session != 4) return 0;
+  u32 status = dipo_u32(DIPO_STATUS);
+  if (!dipo_status_available(status)) return 0;
+  u8 stream;
+  return !stream_required || status != SAID_CARPLAY || (dipo_read(DIPO_STREAM, &stream, 1) && stream);
 }
 
 static void mark_restore_failed(void)

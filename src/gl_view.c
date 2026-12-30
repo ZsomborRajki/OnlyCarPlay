@@ -386,7 +386,7 @@ static int prepare_programs(void)
 static void warmup_programs(void)
 {
   if (program_state != PROGRAMS_COLD || !__atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) ||
-      !carplay_is_connecting() || drain_errors()) return;
+      !carplay_is_connecting() || !egl_api.get_context() || drain_errors()) return;
 #if IPLAYVIEW_DIAG
   u32 start = GetTickCount();
 #endif
