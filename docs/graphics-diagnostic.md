@@ -4,13 +4,11 @@ Homebrew installs v1.2.6 with diagnostics disabled. Build the performance packag
 
 ## Check the return from the reversing camera
 
-Use `iPlayView_v1.2.6-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
+Use `iPlayView_v1.2.6-map-dev-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
 
 If the camera picture is still visible after leaving Reverse, press Home once to dismiss it. Note whether iPlayView returns with fresh video and working touch, the factory page appears, or the picture stays black. If iPlayView returns, check that a separate Home press during playback exits normally. If the factory page appears, note whether audio continues and whether reopening iPlayView restores video.
 
 Save the `session`, `handoff` and startup lines for the affected launch. Keep a separate report for each connection type. Record whether the phone was already connected when iPlayView opened and whether the stream was 748 × 856 or 748 × 480.
-
-The optional `-perf-uncached` build permits direct conversion for otherwise eligible buffers with protection 0x204. Compare `cluster_bgra`, `mirror_convert`, flip intervals and center latency with `-perf` using the same phone, changing content and resolution for about 90 seconds per build. A higher direct count alone does not demonstrate a speedup.
 
 ## Collect playback data
 
@@ -92,7 +90,9 @@ Compare `first_swap` to `fullscreen_request` in the same startup section. The 35
 
 ### Understand the driver display results
 
-`cluster_bgra` counts successful flips. `direct` uses the destination buffer directly and `staged` copies converted rows. Check `cluster_buffer_0` and `cluster_buffer_1` separately. Each records the number of probes and the **latest** result for that buffer. Both counters can be zero if the mirror never started. A missing buffer line means that buffer was never checked during the session.
+Expect `map=off (no source)` on the IHU until a live map provider is available. The emulator supplies one for matched diagnostic runs. Check `map_decode` for software decoder cost, `map_convert` for pixel conversion and `map_flip_interval` for the cadence of successful updates. `map=off (load)` indicates that center playback took priority.
+
+`cluster_bgra` counts successful flips. `direct` uses the destination buffer directly and `staged` copies converted rows. Check `cluster_buffer_0` and `cluster_buffer_1` separately. Each records the number of probes and the **latest** result for that buffer. Both counters can be zero if no map was drawn. A missing buffer line means that buffer was never checked during the session.
 
 With `enabled=1`, a zero in any of these fields explains why the direct path was unavailable.
 
@@ -109,7 +109,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-For a separate graphics investigation, build `iPlayView_v1.2.6-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-graphics` and the last reads `report_complete=1`.
+For a separate graphics investigation, build `iPlayView_v1.2.6-map-dev-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-map-dev-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -124,8 +124,8 @@ For a separate graphics investigation, build `iPlayView_v1.2.6-graphics.vbf` loc
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CG
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb CH
+IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CG
+IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb CH
 ```
 
 Run the emulator tests for the selected package, then rebuild and check the normal configuration.
@@ -133,7 +133,7 @@ Run the emulator tests for the selected package, then rebuild and check the norm
 ```sh
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_unit.py
-IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb CF
+build/tools/bin/python build.py usb CF
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_unit.py
 build/tools/bin/python tests/test_speed.py

@@ -778,7 +778,7 @@ def omx_state(d, new):
 
 
 profile = None
-if STORY.startswith("allocation") or STORY in ("backlog_boundary", "map_loss"):
+if STORY.startswith("allocation") or STORY in ("backlog_boundary", "map_loss", "frame_delay", "frame_delay8"):
     from allocation_profile import AllocationProfile
     profile = AllocationProfile()
 
@@ -10437,6 +10437,7 @@ def frame_delay():
                      gap=percentiles(b - a for a, b in zip(times, times[1:])),
                      skipped=120 - len(shown), decoded=len(ready))
         print(mode, json.dumps(stats))
+        profile.report(1, mode)
         check(mode + " stays within frame age, draw interval and skip limits",
               stats["age"][0] <= median and stats["age"][1] <= p95 and stats["gap"][1] <= gap
               and stats["skipped"] <= skipped and stats["out_draw"][1] < 1, stats)
