@@ -113,8 +113,7 @@ def render_icon(side, share):
 
 def package():
     exe = build_binary()
-    if PKG.exists():
-        shutil.rmtree(PKG)
+    shutil.rmtree(PKG, ignore_errors=True)
     (PKG / "qml").mkdir(parents=True)
     qml = (APP / "qml" / "main.qml").read_bytes()
     (PKG / "qml" / "main.qml").write_bytes(qml.replace(b"@APP_VERSION@", CONF["VersionName"].encode("ascii")))
@@ -136,17 +135,11 @@ def package():
 
 def build_usb(letters):
     out = OUT / "usb"
-    if out.exists():
-        shutil.rmtree(out)
+    shutil.rmtree(out, ignore_errors=True)
     subprocess.check_call([
         sys.executable, HERE / "ihu" / "vbf.py", "pack", PKG, out,
         "--sw-version", letters, "--app-version", CONF["VersionName"],
     ])
-    vbf = next(out.glob("*.vbf"))
-    target = out / f"{CONF['ApplicationName']}_v{CONF['VersionName']}.vbf"
-    if vbf != target:
-        vbf.rename(target)
-        print(f"renamed {vbf.name} -> {target.name}")
 
 
 if __name__ == "__main__":

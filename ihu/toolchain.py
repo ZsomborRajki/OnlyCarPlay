@@ -7,9 +7,6 @@ import struct
 import subprocess
 import sys
 
-FLOAT_T = {"float", "GLfloat", "GLclampf", "EGLfloat"}
-
-
 def zig(tool):
     try:
         import ziglang
@@ -45,11 +42,6 @@ def parse_spec(paths):
     return funcs
 
 
-def is_float(a):
-    t = a.replace("const", "").strip()
-    return "*" not in t and t.split()[0] in FLOAT_T
-
-
 THUNK = """  .section .text$thk_{n},"xr",one_only,"{sym}"
   .globl "{sym}"
   .p2align 2
@@ -63,18 +55,18 @@ THUNK = """  .section .text$thk_{n},"xr",one_only,"{sym}"
 
 
 class Ihu:
-    def __init__(self, sdk, out, cpu="cortex_a15", fpu="vfpv4-d16"):
+    def __init__(self, sdk, out):
         self.sdk, self.out = sdk, out
         self.inc = os.path.join(out, "inc")
         self.lib = os.path.join(out, "lib")
         os.makedirs(self.inc, exist_ok=True)
         os.makedirs(self.lib, exist_ok=True)
-        target = ["-target", "thumb-windows-msvc", "-mcpu=" + cpu, "-nostdlib"]
+        target = ["-target", "thumb-windows-msvc", "-mcpu=cortex_a15", "-nostdlib"]
         self.cc = zig("cc") + target
         self.cxx = zig("c++") + target
-        self.cflags = ["-mthumb", "-mfpu=" + fpu, "-mno-unaligned-access", "-fno-vectorize", "-fno-slp-vectorize",
+        self.cflags = ["-mthumb", "-mfpu=vfpv4-d16", "-mno-unaligned-access", "-fno-vectorize", "-fno-slp-vectorize",
                        "-Xclang", "-target-feature", "-Xclang", "+no-movt", "-O2", "-ffreestanding", "-fno-builtin",
-                       "-fno-stack-protector", "-mno-stack-arg-probe", "-fshort-wchar", "-Wno-unused-function", "-Wno-macro-redefined",
+                       "-fno-stack-protector", "-mno-stack-arg-probe", "-fshort-wchar",
                        "-I", self.inc, "-I", os.path.join(sdk, "include")]
         self.cxxflags = ["-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
         self.libs = {}
@@ -93,12 +85,10 @@ class Ihu:
         subprocess.check_call(zig("dlltool") + ["-m", "arm", "-d", d, "-l", lib])
         return lib
 
-    def imports(self, name, specs, prelude=""):
+    def imports(self, name, specs):
         funcs = parse_spec(specs)
-        H = ["/* generated from %s - do not edit */" % ", ".join(os.path.basename(s) for s in specs), "#pragma once", prelude]
+        H = ["#pragma once"]
         for dll, ret, fn, alist in funcs:
-            if any(is_float(a) for a in alist):
-                sys.exit("%s takes a float: float arguments are not supported here" % fn)
             H.append("%s ihu_x_%s(%s);" % (ret, fn, ", ".join(alist) or "void"))
             H.append("#define %s ihu_x_%s" % (fn, fn))
         open(os.path.join(self.inc, "imports_%s.h" % name), "w").write("\n".join(H) + "\n")

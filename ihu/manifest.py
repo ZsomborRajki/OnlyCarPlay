@@ -29,17 +29,15 @@ def write_manifest(c, out):
          'ApplicationName         = "%s"' % name,
          'ViewProcessName         = "%s"' % exe,
          "QtVersionRequirement    = 511",
-         "ApplicationCategory     = %s" % c.get("Category", "3"),
-         "AudioOutputPriority     = %s" % c.get("AudioPriority", "1"),
+         "ApplicationCategory     = %s" % c["Category"],
+         "AudioOutputPriority     = %s" % c["AudioPriority"],
          "ApplicationVersion      = %s" % c["Version"],
-         "UseApplicationMemory    = %s" % c.get("MemoryKB", "10240"),
+         "UseApplicationMemory    = %s" % c["MemoryKB"],
          'IconPath                = "app_pane.png"',
          'IconPathOTA             = "icon.png"',
          'IconPathMinimized       = "mini.png"',
-         "EnableMaximizedTile     = %s" % c.get("MaximizedTile", "1"),
-         'LegacyName              = "%s"' % name]
-    L += ['ServiceProcessName%d\t\t= "%s"' % (i, c["ServiceProcess%d" % i]) for i in range(1, 5) if "ServiceProcess%d" % i in c]
-    L.append("")
+         "EnableMaximizedTile     = %s" % c["MaximizedTile"],
+         'LegacyName              = "%s"' % name, ""]
     for lang in NAME_LANGS:
         L += ["[ApplicationName%s]" % lang, 'ApplicationName                       = "%s"' % name]
     L.append("")

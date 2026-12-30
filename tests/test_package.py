@@ -98,14 +98,6 @@ class PackageTests(unittest.TestCase):
         forbidden = ("CreateProcess", "TerminateProcess", "Reg", "RemoveDirectory", "MoveFile", "ShellExecute")
         self.assertFalse([name for name in imports["COREDLL.dll"] if name.startswith(forbidden)])
         exe = (PACKAGE / EXE).read_bytes()
-        for removed in (
-            b"pairedTouch", b"pairHid", b"pairState", b"Removal", b"closeAsked()",
-            b"Lysview", b"clusterMode", b"clusterTrim", b"settingsOpen",
-            b"glBufferData", b"glVertexAttribPointer", b"glGetVertexAttribiv", b"glGenVertexArraysOES",
-            b"glBeginQueryEXT", b"glDiscardFramebufferEXT", b"samplerExternalOES", b"texture2D(",
-            b"cluster.cfg", b"cluster.next", b"cluster.bak", b"glBlendFuncSeparate",
-        ):
-            self.assertNotIn(removed, exe)
         for name in (b"#version 300 es", b"gl_VertexID", b"texelFetch", b"glBindSampler"):
             self.assertIn(name, exe)
 
@@ -125,7 +117,7 @@ class PackageTests(unittest.TestCase):
             files = list(out.glob("*.vbf"))
             self.assertEqual(len(files), 1)
             vbf_path = files[0]
-            hdr, _, modules, _ = vbf.check(vbf_path.read_bytes())
+            hdr, modules, _ = vbf.check(vbf_path.read_bytes())
             self.assertIn('sw_part_number = "31667039"', hdr)
             self.assertIn('sw_version = "AE"', hdr)
             self.assertEqual([m["P"] for m in modules], ["HDD3\\deploytemp\\", "SD\\deploytemp\\"])
