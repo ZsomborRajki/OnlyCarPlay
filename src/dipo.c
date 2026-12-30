@@ -773,7 +773,7 @@ static int classify_geom(const u32 *v, int n)
   return full;
 }
 
-int dipo_apply_sizes(int on, int allow_now, int recheck)
+static int apply_sizes(int on, int allow_now, int recheck, int retiring_retry)
 {
   u32 cur[6], told_blk[6], next_g[4], rate = FRAME_RATE;
   if (!dipo_st.settings) return DIPO_SIZE_ERR;
@@ -810,6 +810,7 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
     int confirmed = confirm_touch_state(thread);
     if (confirmed != 1) return confirmed;
   }
+  if (retiring_retry && (!dipo_retry_available() || !carplay_is_connecting())) return DIPO_SIZE_RETRY;
   int ok = 1;
   if (update_told) {
     dipo_resized = 1;
@@ -828,6 +829,11 @@ int dipo_apply_sizes(int on, int allow_now, int recheck)
   }
   if (!ok) return DIPO_SIZE_ERR;
   return on ? (visible_full ? 2 : 1) : 0;
+}
+
+int dipo_apply_sizes(int on, int allow_now, int recheck)
+{
+  return apply_sizes(on, allow_now, recheck, 0);
 }
 
 static int write_rect_have(saved_rect *r, u32 addr, const u32 *cur, const u32 *rect)
@@ -1088,6 +1094,21 @@ static int retry_state_valid(int prepared)
 }
 
 int dipo_retry_available(void) { return retry_state_valid(0); }
+
+int dipo_retire_retry(void)
+{
+  if (!dipo_taken || !dipo_release_pending || dipo_own_status || unanswered_start || dipo_owned_input ||
+      !pending_start.restored || pending_start.confirmed || pending_start.screen != dipo_st.screen ||
+      pending_start.input != dipo_st.input || pending_start.session != dipo_st.session ||
+      dipo_prev_status != SAID_OTHER ||
+      !((dipo_st.owner == OWNER_CAR && !dipo_st.stream) ||
+        (dipo_st.owner == OWNER_PHONE && dipo_st.status == SAID_CARPLAY))) return 0;
+  dipo_taken = dipo_release_pending = 0;
+  finish_start(1);
+  return 1;
+}
+
+int dipo_restore_retry_size(void) { return apply_sizes(0, 0, 0, 1); }
 
 int dipo_resume_display(int (*allow)(void), int retry)
 {

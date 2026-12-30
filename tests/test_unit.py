@@ -51,11 +51,16 @@ STORIES = [
     "usb_settle", "usb_settle_stage", "usb_settle_input", "usb_settle_preconnected",
     "usb_settle_home", "usb_settle_cancel", "usb_settle_camera", "usb_settle_call", "usb_settle_unplug", "usb_settle_lent",
     "usb_retry", "usb_retry_lag", "usb_retry_repeat", "usb_retry_native", "usb_retry_silent", "usb_retry_released",
-    "usb_retry_delayed", "usb_retry_short_silent", "usb_retry_early", "usb_retry_recent", "usb_retry_extra",
+    "usb_retry_delayed", "usb_retry_short_silent", "usb_retry_short_resume", "usb_retry_short_grant", "usb_retry_early", "usb_retry_recent", "usb_retry_extra",
     "usb_retry_home", "usb_retry_cancel", "usb_retry_camera", "usb_retry_call", "usb_retry_unplug",
     "usb_retry_will", "usb_retry_hidden", "usb_retry_partial", "usb_retry_owner", "usb_retry_rival",
     "usb_retry_identity", "usb_retry_pending", "usb_retry_menu", "usb_retry_stock", "usb_retry_long",
     "usb_retry_adopt", "usb_retry_stale", "usb_retry_empty",
+    "usb_retry_bounce_exit", "usb_retry_bounce_stock", "usb_retry_bounce_grant", "usb_retry_bounce_resume",
+    "usb_retry_bounce_home", "usb_retry_bounce_cancel", "usb_retry_bounce_camera", "usb_retry_bounce_call",
+    "usb_retry_bounce_unplug", "usb_retry_bounce_rival", "usb_retry_bounce_session", "usb_retry_bounce_expired",
+    "usb_retry_bounce_owner", "usb_retry_bounce_will", "usb_retry_bounce_late", "usb_retry_bounce_early",
+    "usb_retry_bounce_hidden_identity", "usb_retry_bounce_cursor_race",
     "usb_retry_race_owner", "usb_retry_race_screen", "usb_retry_race_input", "usb_retry_race_menu",
     "usb_retry_ipc_owner", "usb_retry_ipc_screen", "usb_retry_ipc_input", "usb_retry_ipc_menu",
     "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other", "usb_grant_stopped",
@@ -3596,9 +3601,163 @@ usb_settle_stage = usb_settle_input = usb_settle_preconnected = usb_settle
 usb_settle_home = usb_settle_cancel = usb_settle_camera = usb_settle_call = usb_settle_unplug = usb_settle_lent = usb_settle
 
 
+def usb_after_bounce(kind, loss, writes):
+    global layout
+    owner = Car.SCREEN + 0x1C
+    Car.grant_delay = 20000
+    advance(loss + 949 - now)
+    check("the four-picture adapter gets a longer quiet period", len(Car.written) == writes and Car.says == [3])
+    check("the single retry still precedes the adapter takeover",
+          until(lambda: len(Car.asked_phone) == 2, 350) and 950 <= Car.asked_phone[1] - loss < 1250,
+          Car.asked_phone)
+    advance(Car.asked_phone[1] + 50 - now)
+    check("the retry acknowledges the request without a stream",
+          not Car.stream and Car.get(owner) == 3 and Car.says == [3, 3] and Decoder.made == 4)
+    writes = len(Car.written)
+    Car.car_takes(0)
+    if kind == "cursor_race":
+        def enqueue_first_after_owner_snapshot(address):
+            if address == Car.STATUS:
+                Car.on_read = None
+                Car.put(owner, 3)
+                Car.stream, Car.mem[Car.STREAM], Car.player = True, 1, "waits"
+                units = settings(748, 480) + [b"\x25" + b"\x44" * 200]
+                payload = b"".join(struct.pack(">I", len(unit)) + unit for unit in units)
+                assert Car.write(struct.pack("<Q", 0), payload) == 0
+        Car.on_read = enqueue_first_after_owner_snapshot
+        check("the native reader gets the replacement keyframe", until(lambda: Car.played == 1, 150))
+        check("the replacement keyframe remains available to resume after polling the release",
+              until(lambda: now_is("live", "pictureHeight") == (2, 480), 850), props)
+        return
+    if kind == "owner":
+        def change_owner(address):
+            if address == Car.CLIENT + 0x160:
+                Car.on_read = None
+                Car.put(owner, 3)
+        Car.on_read = change_owner
+    if kind == "will":
+        emit("notifyWillSetWidgetState()")
+    advance(loss + 1534 - now)
+    check("an unstarted retry yields immediately and waits without touch or display ownership",
+          now_is("live", "requested", "reconnecting", "pictureHeight") == (0, 1, 1, 0) and
+          not Cluster.active() and Car.says == [3, 3] and not requests and not Car.stream and
+          not any(a != Car.TOLD + 0x18 for a, _ in Car.written[writes:]), (props, Car.written[writes:]))
+    if kind in ("owner", "will"):
+        check("a changed owner or pending layout blocks even the size restore",
+              Car.on_read is None and len(Car.written) == writes, Car.written[writes:])
+        if kind == "will":
+            place(4)
+            advance(320)
+            check("deferred cleanup restores stock after Will ends under the same idle car owner", told() == Car.UNIT[:4], told())
+        return
+    if kind == "hidden_identity":
+        place(7)
+        changed_input = Car.INPUT + 0x100
+        Car.mem[changed_input:changed_input + 0x80] = Car.mem[Car.INPUT:Car.INPUT + 0x80]
+        Car.put(Car.INPUT_PTR, changed_input)
+        advance(320)
+        Car.put(owner, 3)
+        Car.said(3)
+        Car.phone_takes()
+        advance(120)
+        check("a different DiPO input cannot trigger a layout 7 grant", not requests, requests)
+        return
+    check("the quiet car-owned display returns to stock size", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    writes = len(Car.written)
+    if kind in ("home", "cancel", "camera", "call", "unplug", "session", "expired", "rival"):
+        if kind == "session":
+            Car.put(Car.SESSION, 2)
+            Car.put(Car.INPUT_PTR, 0)
+            advance(100)
+            Car.put(Car.INPUT_PTR, Car.INPUT)
+            Car.put(Car.SESSION, 4)
+        elif kind == "expired":
+            advance(loss + 9700 - now)
+            check("the original hold is still running", props["reconnecting"], props)
+        elif kind == "rival":
+            running.append("Lysview.exe")
+        else:
+            usb_interruption(kind)
+        advance(600)
+        Car.put(Car.SESSION, 4)
+        Car.put(owner, 3)
+        Car.said(3)
+        Car.phone_takes()
+        advance(1700)
+        check("an interrupted or expired retry cannot claim a later replacement",
+              not props["requested"] and not requests and Car.stream and Car.says == [3, 3] and
+              len(Car.written) == writes and Decoder.made == 4, (props, Car.written[writes:]))
+        return
+    Car.put(owner, 3)
+    if kind == "early":
+        Car.picture_delay = 715
+        Car.phone_takes()
+    advance(loss + 1611 - now)
+    if kind != "resume":
+        emit("notifyWillSetWidgetState()")
+    advance(loss + 1699 - now)
+    Car.picture_delay = {"resume": 0, "late": 700}.get(kind, 550)
+    if kind == "stock":
+        Car.size = told()[:2]
+        check("the factory negotiates stock height from the restored offer", Car.size == Car.UNIT[:2], Car.size)
+    if kind == "grant":
+        Car.first_burst = 1
+    if kind != "early":
+        Car.phone_takes()
+    if kind == "resume":
+        check("a stream that returns in stable fullscreen is adopted without a new display request",
+              until(lambda: now_is("live", "pictureHeight") == (2, 856), 500) and
+              Car.says == [3, 3] and not requests and
+              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
+        return
+    advance(loss + 1883 - now)
+    emit("notifyWillSetWidgetState()")
+    advance(loss + 2216 - now)
+    Car.said(3)
+    advance(loss + 2255 - now)
+    first = int(kind != "late")
+    check("the native reader gets the very first replacement keyframe during Will",
+          len(Car.sent) == 4 + first and Car.played == first and Decoder.made == 4 and len(Car.written) == writes,
+          (len(Car.sent), Car.played, Decoder.made, Car.written[writes:]))
+    layout = LAYOUTS[7]
+    emit("notifyDidSetWidgetState()")
+    advance(loss + 2852 - now)
+    check("layout 7 requests one grant and leaves the replacement and its input intact",
+          len(requests) == 1 and loss + 2255 <= requests[0] < loss + 2655 and
+          not props["requested"] and not props["pictureHeight"] and len(Car.written) == writes and
+          Car.stream and Car.says == [3, 3] and Decoder.made == 4, (props, Car.written[writes:]))
+    if kind == "grant":
+        place(4)
+        check("a confirmed grant adopts the retained keyframe without another request",
+              until(lambda: now_is("live", "pictureHeight") == (2, 856), 600) and Decoder.made == 5 and
+              len(requests) == 1 and Car.says == [3, 3] and
+              not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
+        return
+    if kind == "stock":
+        check("the native player keeps reading its own size", Car.player in ("waits", "reads") and
+              len(Car.sent) - 4 - Car.played < 2 and not Car.lost, (Car.player, len(Car.sent), Car.played))
+    host_quit()
+    check("host shutdown leaves the factory display running without a late stop",
+          until(lambda: gui not in threads, 1200) and exit_state.get("rc") == 0 and
+          exit_state["stream"] and exit_state["owner"] == exit_state["status"] == 3 and
+          len(Car.written) == writes and Car.says == [3, 3] and len(requests) == 1, exit_state)
+    if diag_enabled:
+        log = Path(real(HOME + r"data\handoff.txt")).read_text()
+        height = 480 if kind == "stock" else 856
+        size = f"event=60 from=748 to={height} reason=1\n" if first else "event=60 from=0 to=0 reason=0\n"
+        check("the trace separates an acknowledged retry, a silent return and passive data",
+              re.findall(r"event=(55|58|59|44|60) ", log) == ["55", "58", "59", "60"] and
+              re.search(r"event=59 from=\d+ to=0 reason=0\n", log) and
+              re.search(r"event=57 from=2 to=\d+ reason=1\n", log) and
+              ("event=57 from=2 to=0 reason=1\n" in log) == (not first) and
+              log.index("event=57 from=2 ") < log.index(size), log)
+
+
 def usb_retry():
     global layout
     kind = STORY.removeprefix("usb_retry_")
+    if kind in ("short_resume", "short_grant"):
+        kind = "short_silent"
     start(initial_state=4, wait_ms=19213)
     burst, claim_ms, quiet_ms = {
         "delayed": (4, 3400, 1898),
@@ -3607,6 +3766,9 @@ def usb_retry():
         "recent": (4, 3400, 1400),
         "extra": (5, 3400, 1898),
     }.get(kind, (12 if kind == "long" else 4, 5237, None))
+    if kind.startswith("bounce_"):
+        Car.grant_delay = 200
+        claim_ms, quiet_ms = 4777, 3427
     Car.first_burst = burst
     picture_delay = Car.picture_delay
     if quiet_ms:
@@ -3639,6 +3801,9 @@ def usb_retry():
           props["reconnecting"] and not props["pictureHeight"] and not Cluster.active() and
           picture_size() == Car.UNIT and Car.says == [3] and not Car.stream, props)
     writes = len(Car.written)
+    if kind.startswith("bounce_"):
+        usb_after_bounce(kind.removeprefix("bounce_"), loss, writes)
+        return
     if kind == "adopt":
         Car.said(3)
         Car.phone_takes()
@@ -3758,13 +3923,26 @@ def usb_retry():
                   not Car.stream and Decoder.made == 4 and not requests, props)
             Car.put(owner, 3)
             advance(loss + 1759 - now)
+            writes = len(Car.written)
             emit("notifyWillSetWidgetState()")
             advance(loss + 1866 - now)
             Car.phone_sends = True
+            if STORY in ("usb_retry_short_resume", "usb_retry_short_grant"):
+                Car.first_burst = 1
+                Car.picture_delay = 10
             Car.phone_takes()
             advance(loss + 2030 - now)
             emit("notifyWillSetWidgetState()")
             advance(loss + 2309 - now)
+            check("Will protects the first factory frame even without an observed owner change",
+                  Car.played == 1 and Decoder.made == 4 and len(Car.written) == writes,
+                  (Car.played, Decoder.made, Car.written[writes:]))
+            if STORY == "usb_retry_short_resume":
+                emit("notifyDidSetWidgetState()")
+                check("an unchanged fullscreen layout permits the same retry to play",
+                      until(lambda: now_is("live", "pictureHeight") == (2, 856), 2500) and
+                      Car.says == [3, 3] and not requests, props)
+                return
             Car.said(3)
             advance(loss + 2419 - now)
         else:
@@ -3786,7 +3964,10 @@ def usb_retry():
               len(requests) == 1 and takeover <= requests[0] < takeover + 390 and
               not props["requested"] and not props["pictureHeight"] and Car.stream and Car.says == [3, 3],
               (props, requests, Car.says))
-        if grant:
+        if kind == "short_silent":
+            check("a factory handoff without a sampled car owner leaves both geometries and input alone",
+                  len(Car.written) == writes, Car.written[writes:])
+        if grant or STORY == "usb_retry_short_grant":
             advance(139)
             writes, made = len(Car.written), Decoder.made
             place(4)
@@ -3837,11 +4018,16 @@ def usb_retry():
 
 usb_retry_replay = usb_retry_silent_grant = usb_retry_current = usb_retry_wrapped = usb_retry_loading = usb_retry_no_key = usb_retry
 usb_retry_lag = usb_retry_repeat = usb_retry_native = usb_retry_silent = usb_retry_released = usb_retry
-usb_retry_delayed = usb_retry_short_silent = usb_retry_early = usb_retry_recent = usb_retry_extra = usb_retry
+usb_retry_delayed = usb_retry_short_silent = usb_retry_short_resume = usb_retry_short_grant = usb_retry_early = usb_retry_recent = usb_retry_extra = usb_retry
 usb_retry_home = usb_retry_cancel = usb_retry_camera = usb_retry_call = usb_retry_unplug = usb_retry
 usb_retry_will = usb_retry_hidden = usb_retry_partial = usb_retry_owner = usb_retry_rival = usb_retry
 usb_retry_identity = usb_retry_pending = usb_retry_menu = usb_retry_stock = usb_retry_long = usb_retry
 usb_retry_adopt = usb_retry_stale = usb_retry_empty = usb_retry
+usb_retry_bounce_exit = usb_retry_bounce_stock = usb_retry_bounce_grant = usb_retry_bounce_resume = usb_retry
+usb_retry_bounce_home = usb_retry_bounce_cancel = usb_retry_bounce_camera = usb_retry_bounce_call = usb_retry
+usb_retry_bounce_unplug = usb_retry_bounce_rival = usb_retry_bounce_session = usb_retry_bounce_expired = usb_retry
+usb_retry_bounce_owner = usb_retry_bounce_will = usb_retry_bounce_late = usb_retry_bounce_early = usb_retry
+usb_retry_bounce_hidden_identity = usb_retry_bounce_cursor_race = usb_retry
 usb_retry_race_owner = usb_retry_race_screen = usb_retry_race_input = usb_retry_race_menu = usb_retry
 usb_retry_ipc_owner = usb_retry_ipc_screen = usb_retry_ipc_input = usb_retry_ipc_menu = usb_retry
 
