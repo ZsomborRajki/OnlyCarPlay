@@ -163,6 +163,7 @@ inline void *operator new(unsigned int, void *p) { return p; }
 extern const QMetaObject *const qobject_meta_import __asm__("__imp_?staticMetaObject@QObject@@2UQMetaObject@@B");
 
 class Shell;
-Shell *shell_create(QQuickView *view);
+Shell *shell_create(QQuickView *view, bool by_unit);
+void shell_confirm_start(void);
 bool shell_attach_qml(Shell *shell);
 bool shell_use_plain_surface(void);

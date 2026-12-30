@@ -73,6 +73,7 @@ int dipo_read(u32 addr, void *dst, u32 n);
 u32 dipo_u32(u32 addr);
 HANDLE dipo_process(void);
 int dipo_write(u32 addr, const void *src, u32 n);
+int dipo_write_u32(u32 addr, u32 v);
 int dipo_status_available(u32 s);
 int dipo_check_status(u32 expected, int recheck);
 int dipo_poll(int refused, int recheck);

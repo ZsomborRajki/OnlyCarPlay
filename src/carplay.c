@@ -152,6 +152,12 @@ __attribute__((noinline)) static void track_camera(u32 now)
   __sync_bool_compare_and_swap(&camera_back, before, state);
 }
 
+int carplay_covered(void)
+{
+  u32 status;
+  return carplay_busy || (dipo_read(DIPO_STATUS, &status, 4) && !dipo_status_available(status));
+}
+
 int carplay_camera_over(void)
 {
   return camera_back == CAMERA_OVER && !wanted && !carplay_busy && carplay_live >= 0 && GetTickCount() - camera_at >= CAMERA_CLEAR_MS;

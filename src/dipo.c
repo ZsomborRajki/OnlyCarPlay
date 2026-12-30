@@ -118,7 +118,7 @@ int dipo_write(u32 addr, const void *src, u32 n)
   return ok;
 }
 
-static int dipo_write_u32(u32 addr, u32 v)
+int dipo_write_u32(u32 addr, u32 v)
 {
   return dipo_write(addr, &v, 4);
 }

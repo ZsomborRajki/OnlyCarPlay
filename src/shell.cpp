@@ -74,16 +74,26 @@ bool shell_use_plain_surface(void)
   return plain_surface;
 }
 
+static wchar_t start_marker[300];
+static u32 start_marked_at;
+
+void shell_confirm_start(void)
+{
+  if (start_marked_at) DeleteFileW(start_marker);
+  start_marked_at = 0;
+}
+
 class Shell : public QObject {
 public:
   QQuickView *const view;
 
-  Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
+  Shell(QQuickView *v, QIVIBuiltInSystemUI *ui, bool by_unit, bool blocked)
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       idle_beats(0), slow_beat(false),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
-      auto_launch(true), manual_full(false), auto_full_expired(false),
-      rearm_on_open(false), tile_generation(0), synced_generation(0), swapped_generation(0),
+      auto_launch(!blocked), manual_full(false), auto_full_expired(false),
+      rearm_on_open(false), unattended(by_unit && !blocked), bar_ready_at(GetTickCount() + BAR_START_MS),
+      tile_generation(0), synced_generation(0), swapped_generation(0),
       render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), auto_full_tries(0),
@@ -283,6 +293,9 @@ private:
     AUTO_FULL_RETRY_MS = 1000,
     AUTO_FULL_TIMEOUT_MS = 5000,
     AUTO_FULL_MAX_TRIES = 4,
+    BAR_START_MS = 3000,
+    BAR_READY_MS = 500,
+    START_WELL_MS = 120000,
     IDLE_BEATS = 10
   };
   bool fullView() const
@@ -374,6 +387,32 @@ private:
     if (carplay_requested()) view->quickWindow()->update();
   }
 
+  bool markStart()
+  {
+    if (!unattended) return true;
+    unattended = false;
+    start_marked_at = GetTickCount() | 1u;
+    return sys_write_file(start_marker, "1", 1);
+  }
+
+  void openFromBar()
+  {
+    u32 now = GetTickCount();
+    if (changing || carplay_busy || last.layoutState != 2 || carplay_link != CARPLAY_LINK_PHONE || carplay_live < 0) {
+      if ((int)(now + BAR_READY_MS - bar_ready_at) > 0) bar_ready_at = now + BAR_READY_MS;
+      return;
+    }
+    if ((int)(now - bar_ready_at) < 0) return;
+    if (carplay_covered()) {
+      bar_ready_at = now + BAR_READY_MS;
+      return;
+    }
+    syncLayout();
+    if (!unattended || !markStart()) return;
+    rearm_on_open = true;
+    sendFullScreenRequest(GetTickCount());
+  }
+
   void tryAutoLaunch()
   {
     if (covered || carplay_busy) {
@@ -401,6 +440,10 @@ private:
     if (carplay_link == 0 || carplay_stopping()) {
       expireFullScreenRequest();
       syncLaunching();
+      return;
+    }
+    if (last.layoutState >= 3 && !markStart()) {
+      clearAutoFull(false);
       return;
     }
     if (last.layoutState == 3) {
@@ -435,6 +478,7 @@ private:
   {
     unsigned prev = last.layoutState;
     last = l;
+    if (prev >= 2 && prev <= 4 && l.layoutState != prev && !carplay_busy) unattended = false;
     carplay_set_layout(fullView(), l.layoutState);
     if (l.layoutState == 2) {
       auto_launch = false;
@@ -557,10 +601,12 @@ private:
         if (last.layoutState == 2) sendFullScreenRequest(GetTickCount());
       }
     }
+    if (unattended) openFromBar();
     tryAutoLaunch();
     if (shown_key != pictureKey()) syncPicture();
     if (!slow_beat && beats++ % 8u) return;
     paceBeat();
+    if (start_marked_at && (int)(GetTickCount() - start_marked_at) >= START_WELL_MS) shell_confirm_start();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();
@@ -604,7 +650,8 @@ private:
   int watch_timer, watch_ticks, beat_timer, idle_beats;
   bool slow_beat;
   bool changing, window_visible, loaded, awaiting_frame;
-  bool auto_launch, manual_full, auto_full_expired, rearm_on_open;
+  bool auto_launch, manual_full, auto_full_expired, rearm_on_open, unattended;
+  u32 bar_ready_at;
   unsigned tile_generation, synced_generation, swapped_generation;
   int render_pending;
   u8 render_beats;
@@ -666,11 +713,14 @@ static bool load_ivi(void)
   return true;
 }
 
-Shell *shell_create(QQuickView *view)
+Shell *shell_create(QQuickView *view, bool by_unit)
 {
   QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
   shell_meta.d.superdata = qobject_meta_import;
-  Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui);
+  wsprintfW(start_marker, L"%sstart-try", g_data_dir);
+  bool blocked = by_unit && GetFileAttributesW(start_marker) != INVALID_FILE_ATTRIBUTES;
+  if (blocked) DeleteFileW(start_marker);
+  Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui, by_unit, blocked);
   active_shell = s;
   if (connect_sig(view->object(), "2beforeSynchronizing()", s, "1onSync()", Qt::DirectConnection))
     connect_sig(view->object(), "2frameSwapped()", s, "1onSwapSignal()", Qt::DirectConnection);
