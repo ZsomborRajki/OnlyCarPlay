@@ -121,6 +121,7 @@ static int vx, vy, vw, vh;
 static int gl_inited, gl_closed, gl_visible;
 static _Atomic int gl_ready;
 static direct_prog_t direct_progs[2];
+static enum { PROGRAMS_COLD, PROGRAMS_RETRY, PROGRAMS_READY } program_state;
 static int direct_order = -1;
 static int direct_looks;
 static u32 direct_cur_gen;
@@ -233,6 +234,7 @@ void gl_view_invalidate(void)
   sys_lock_enter(&draw_lock);
   gl_view_state = 0;
   gl_ready = 0;
+  program_state = PROGRAMS_COLD;
   memset(direct_progs, 0, sizeof direct_progs);
   int ok = destroy_direct_syncs_locked(), remaining = 0;
   for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
@@ -357,6 +359,41 @@ static int drain_errors(void)
     }
   }
   return 8;
+}
+
+static int prepare_programs(void)
+{
+  if (program_state == PROGRAMS_READY) return 1;
+  program_state = PROGRAMS_RETRY;
+  for (int i = 0; i < 2; i++) {
+    if (direct_order >= 0 && direct_order != i) continue;
+    int ok = build_program(&direct_progs[i], i);
+    if (drain_errors() || !ok) {
+      if (gl_ready > 0) {
+        for (int j = 0; j <= i; j++) {
+          if (direct_progs[j].id) glDeleteProgram(direct_progs[j].id);
+        }
+        memset(direct_progs, 0, sizeof direct_progs);
+        drain_errors();
+      }
+      return 0;
+    }
+  }
+  program_state = PROGRAMS_READY;
+  return 1;
+}
+
+static void warmup_programs(void)
+{
+  if (program_state != PROGRAMS_COLD || !__atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) ||
+      !carplay_is_connecting() || !egl_api.get_context() || drain_errors()) return;
+#if IPLAYVIEW_DIAG
+  u32 start = GetTickCount();
+#endif
+  prepare_programs();
+#if IPLAYVIEW_DIAG
+  diag_handoff(DIAG_GL_WARMUP, 0, GetTickCount() - start, program_state == PROGRAMS_READY);
+#endif
 }
 
 static void *make_egl_image(void *dpy, u32 addr, int stride, int total_rows)
@@ -754,7 +791,12 @@ static void draw_locked(void)
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
-  if (gl_ready <= 0 || w <= 0 || h <= 0 || !carplay_is_showing()) return;
+  if (gl_ready <= 0) return;
+  if (w <= 0 || h <= 0) {
+    warmup_programs();
+    return;
+  }
+  if (!carplay_is_showing()) return;
   if (!decoder_take_gl(&fw, &fh, &image)) return;
   if (fw != w || fh != h) {
     diag_skip_gl_size();
@@ -769,17 +811,7 @@ static void draw_locked(void)
   int gpu_slot = -1, fatal = 0;
   qt_state qt = {0};
   if (drain_errors() < 0) goto release;
-  for (int i = 0; i < 2; i++) {
-    if (direct_order >= 0 && direct_order != i) continue;
-    if (!direct_progs[i].id) {
-      int ok = build_program(&direct_progs[i], i);
-      if (drain_errors() || !ok) {
-        fatal = 1;
-        goto release;
-      }
-    }
-  }
-  if (!save_qt(&qt)) {
+  if (!prepare_programs() || !save_qt(&qt)) {
     fatal = 1;
     goto release;
   }

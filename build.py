@@ -23,11 +23,16 @@ CONF = manifest.read_conf(APP / "app.conf")
 DIAG = os.environ.get("IPLAYVIEW_DIAG") == "1"
 NO_MIRROR = DIAG and os.environ.get("IPLAYVIEW_DIAG_NO_MIRROR") == "1"
 PIPELINED = os.environ.get("IPLAYVIEW_NV12_PIPELINED") == "1"
+UNCACHED = os.environ.get("IPLAYVIEW_UNCACHED_BGRA") == "1"
+if UNCACHED and (not DIAG or NO_MIRROR or PIPELINED or os.environ.get("IPLAYVIEW_DIRECT_BGRA") != "1"):
+    raise ValueError("Uncached BGRA requires the standard performance build with direct BGRA enabled")
 GRAPHICS_DIAG = not DIAG and os.environ.get("IPLAYVIEW_GRAPHICS_DIAG") == "1"
 if DIAG:
     CONF["VersionName"] += "-perf-nomirror" if NO_MIRROR else "-perf"
     if PIPELINED and not NO_MIRROR:
         CONF["VersionName"] += "-pipelined"
+    if UNCACHED:
+        CONF["VersionName"] += "-uncached"
 elif GRAPHICS_DIAG:
     CONF["VersionName"] += "-graphics"
 
@@ -63,6 +68,8 @@ def build_binary():
             flags.append("-D" + option + "=1")
     if GRAPHICS_DIAG:
         flags.append("-DIPLAYVIEW_GRAPHICS_DIAG=1")
+    if UNCACHED:
+        flags.append("-DIPLAYVIEW_UNCACHED_BGRA=1")
     if NO_MIRROR:
         flags.append("-DIPLAYVIEW_DIAG_NO_MIRROR=1")
     objdir = OUT / "obj"
@@ -110,6 +117,7 @@ def package():
         render_icon(side, share).save(PKG / (name + ".png"))
     shutil.copy(exe, PKG)
     (OUT / "crop-check").write_text("1" if os.environ.get("IPLAYVIEW_CROP_CHECK") == "1" else "0")
+    (OUT / "uncached-bgra").write_text("1" if UNCACHED else "0")
     (OUT / "direct-bgra").write_text("1" if os.environ.get("IPLAYVIEW_DIRECT_BGRA") == "1" else "0")
     (OUT / "connect-marker").write_text("1" if os.environ.get("IPLAYVIEW_CONNECT_MARKER") == "1" else "0")
     (OUT / "graphics-diag").write_text("1" if GRAPHICS_DIAG else "0")
