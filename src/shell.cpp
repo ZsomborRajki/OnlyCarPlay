@@ -389,7 +389,7 @@ private:
     int fault = carplay_fault();
     if (!fault) fault_at = 0;
     else if (!fault_at) fault_at = GetTickCount() | 1u;
-    else if (!reopened_at && GetTickCount() - fault_at >= FAULT_MS && wish && window_visible && !changing && !carplay_busy) {
+    else if (!reopened_at && GetTickCount() - fault_at >= FAULT_MS && wish && window_visible && !changing && !carplay_covered()) {
       reopened_at = GetTickCount() | 1u;
       start_marked_at = 0;
       reopen_refused = 1;

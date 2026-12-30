@@ -81,6 +81,7 @@ int carplay_touch_ready(void);
 void carplay_set_wanted(int on);
 void carplay_set_layout_pending(int covered, int changing);
 void carplay_set_layout(int full_view, unsigned layout);
+int carplay_covered(void);
 int carplay_camera_over(void);
 int carplay_take_camera_return(void);
 int carplay_lends(int full_phone);

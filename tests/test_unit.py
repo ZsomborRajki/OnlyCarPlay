@@ -18,7 +18,7 @@ OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
 STORIES = [
     "boot_wait", "full_rate",
-    "reopen_decoder", "reopen_picture", "reopen_context", "reopen_cluster", "reopen_bar", "reopen_camera", "reopen_home",
+    "reopen_decoder", "reopen_picture", "reopen_context", "reopen_cluster", "reopen_bar", "reopen_camera", "reopen_camera_late", "reopen_home",
     "reopen_limit", "reopen_even_tick", "reopen_garbled", "reopen_hangs", "reopen_refused", "reopen_missing", "reopen_full_disk",
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
     "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing",
@@ -5277,7 +5277,9 @@ def reopen_decoder():
     check("a decoder that does not stop is known", until(lambda: now_is("live", "car", "requested", "fault") == (-6, -1, 0, 2), 9000) and
           not Arbiter.closed, props)
     how = {"reopen_bar": 2}.get(STORY, 3)
-    if STORY == "reopen_camera":
+    if STORY.startswith("reopen_camera"):
+        if STORY == "reopen_camera_late":
+            advance(2960)
         Car.menu(0)
         advance(30000)
         check("the camera is not disturbed", props["covered"] and not Arbiter.closed, props)
@@ -5297,7 +5299,7 @@ def reopen_decoder():
     check("two good minutes clear the mark", not start_mark() and props["live"] == 2, props)
 
 
-reopen_bar = reopen_camera = reopen_home = reopen_decoder
+reopen_bar = reopen_camera = reopen_camera_late = reopen_home = reopen_decoder
 
 
 def reopen_picture():
