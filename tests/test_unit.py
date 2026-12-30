@@ -95,7 +95,7 @@ STORIES = [
     "popupshort", "popupwrap", "popupstop", "popupcamera", "popupunplug", "popupguard",
     "popupunread",
     "glhome", "glcamera",
-    "glcontextwait", "glfirstdraw", "glqueryloss",
+    "glcontextwait", "glfirstdraw", "glfirstloss", "glrevalidate", "glreclaim", "usb_firstdraw", "glqueryloss",
     "glvertices",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck",
@@ -407,7 +407,8 @@ MAY_WRITE = re.compile(
     + (r"|diag\.txt" if diag_enabled else r"")
     + (r"|graphics\.txt" if graphics_enabled else r"")
     + r"))?"
-    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled else r""),
+    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled else r"")
+    + (r"|\\UH[0-9]+\\iPlayView-performance\.txt" if graphics_enabled and diag_enabled else r""),
     re.I,
 )
 
@@ -2365,6 +2366,8 @@ def graphics():
         for mount in ("UH", "UH0other", "UH12", "UH13"):
             put("\\" + mount + "\\keep", b"test")
         put("\\UH1", b"regular file")
+    if STORY == "graphics" and diag_enabled:
+        put(HOME + r"data\diag.txt", b"=== iPlayView diag previous ===\n")
     if STORY == "graphics_fence_retry":
         Direct.destroy_sync_failures = 1
     if STORY in ("graphics_error", "graphics_lost"):
@@ -2387,7 +2390,11 @@ def graphics():
         check("one retry after thread creation failure", Graphics.attempts == 2)
     raw = Path(real(path)).read_bytes()
     check("report ends with completion marker", raw.endswith(b"report_complete=1\n"))
-    check("bounded report before phone connection", len(raw) <= 32768 and raw.startswith(b"iPlayView=1.2.2-graphics\n")
+    sys.path.insert(0, str(OUT.parents[1]))
+    from ihu import manifest
+    version = manifest.read_conf(OUT.parents[1] / "app" / "app.conf")["VersionName"]
+    version += "-graphics-perf" if diag_enabled else "-graphics"
+    check("bounded report before phone connection", len(raw) <= 32768 and raw.startswith(f"iPlayView={version}\n".encode())
           and not Car.written and not Car.says and not Direct.reads and not Direct.finishes)
     report = dict(line.split("=", 1) for line in raw.decode("ascii").splitlines())
     calls = Graphics.calls
@@ -2433,7 +2440,7 @@ def graphics():
               and report["EGL_CLIENT_APIS"] == "(unavailable)" and report["pixels.nv12_rgba"] == "passed"
               and not calls["glGetStringi"] and not calls["glFenceSync"])
     elif STORY == "graphics_lost":
-        check("GL calls stop on context loss", report["context"] == "lost" and calls["glGetString"] == 4
+        check("GL calls stop on context loss", report["context"] == "lost" and calls["glGetString"] == 1
               and not calls["glGetIntegerv"] and not calls["glCreateShader"] and not calls["eglCreateSyncKHR"])
     elif STORY == "graphics_error":
         check("inventory survives prior GL errors without probing", report["GL_EXTENSIONS"] == Graphics.gl
@@ -2464,6 +2471,8 @@ def graphics():
               and report["native_pixmap.NV12_import"] == "untested" and calls["glReadPixels"] == calls["glDeleteProgram"] == 2
               and calls["glDeleteShader"] == 4 and calls["glDeleteTextures"] == 5
               and all(calls[n] == 1 for n in ("glDeleteVertexArrays", "glDeleteSync", "eglClientWaitSyncKHR", "eglDestroySyncKHR")))
+        if diag_enabled:
+            check("startup exports prior session", Path(real(r"\UH12\iPlayView-performance.txt")).read_bytes() == b"=== iPlayView diag previous ===\n")
         check("first valid USB mount receives identical bytes", Path(real("\\UH12\\iPlayView-graphics.txt")).read_bytes() == raw)
         place(4)
         advance(600)
@@ -2520,8 +2529,13 @@ def usb_takeover():
         place(4)
         advance(600)
     else:
+        if STORY == "usb_firstdraw":
+            Direct.delay_render_until = now + 20000
         start(initial_state=4, wait_ms=8000)
-    if STORY != "usb_preconnected":
+    if STORY == "usb_firstdraw":
+        check("waiting before the first draw leaves DiPO alone", props["requested"] and not Car.written and not Car.says)
+        Car.connect()
+    elif STORY != "usb_preconnected":
         check("fullscreen is waiting for USB", picture_size() == Car.OURS and props["requested"], props)
         if STORY == "usb_home":
             place(3)
@@ -2610,15 +2624,21 @@ def usb_hidden():
               and not Car.says and len(requests) == 1, (props, Car.written[writes:], requests))
         return
     place(4)
+    if STORY == "usb_firstdraw":
+        advance(600)
+        check("the grant waits for ES 3 validation", props["requested"] and not Car.written and not Car.says, props)
+        Direct.delay_render_until = 0
+        emit("afterRendering()")
+    expected = (10, 244, 748, 480) if STORY == "usb_firstdraw" else (10, 56, 748, 856)
     check("fullscreen playback starts without reopening the app",
           until(lambda: props["live"] == 2 and "at" in drawn, 6500) and
-          drawn["at"] == place_of(10, 56, 748, 856), (props, Car.says, drawn))
+          drawn["at"] == place_of(*expected), (props, Car.says, drawn))
     place(3)
     advance(2000)
     check("Home still exits after USB return", len(requests) == 1 and not props["requested"], (requests, props))
 
 
-usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
+usb_firstdraw = usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
 usb_resize = usb_split_grant = usb_grant_unplug = usb_split_unplug = usb_expired_grant = usb_hidden
 usb_grant_tile = usb_grant_cancel = usb_grant_reconnect = usb_hidden
 
@@ -2907,7 +2927,10 @@ def show():
     os.makedirs(real("\\UH1"))
     place(3)
     advance(7000)
-    check("nothing is written to a stick", not os.listdir(real("\\UH1")))
+    if graphics_enabled and diag_enabled:
+        check("end of session exports timing log", Path(real(r"\UH1\iPlayView-performance.txt")).read_bytes() == Path(real(HOME + r"data\diag.txt")).read_bytes())
+    else:
+        check("nothing is written to a stick", not os.listdir(real("\\UH1")))
     check("the call queue is free and the unit is not waiting for a signal", not Car.waits and not Car.locked and u32(Car.QUEUE + 16) == 0)
     Car.unplug()
     advance(600)
@@ -7015,8 +7038,29 @@ def glfirstdraw():
     check("requested playback waits for Qt before taking over DiPO",
           props["requested"] and not Car.written and not Car.says and picture_size() == Car.UNIT, props)
     Direct.delay_render_until = 0
+    if STORY == "glfirstloss":
+        Direct.gl_error = 0x507
+        emit("afterRendering()")
+        advance(600)
+        check("a lost ES 3 context cannot authorize takeover", not Car.written and not Car.says and props["requested"], props)
+        emit("sceneGraphInvalidated()")
     emit("afterRendering()")
     live((10, 244, 748, 480))
+
+
+glfirstloss = glfirstdraw
+
+
+def glrevalidate():
+    connected()
+    Direct.delay_render_until = now + 5000
+    emit("sceneGraphInvalidated()")
+    writes = len(Car.written)
+    advance(1600)
+    check("an active request cannot claim before replacement validation", len(Car.written) == writes and not Car.says, props)
+    Direct.delay_render_until = 0
+    emit("afterRendering()")
+    live()
 
 
 def glcontextwait():
@@ -8832,11 +8876,24 @@ def callreturn():
     check("in-place phone call pauses CarPlay with owner=2",
           Car.get(0xC2ADC) == 1 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("live") == 3,
           (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C), props))
+    if STORY == "glreclaim":
+        Direct.delay_render_until = now + 5000
+        lose_context()
     Car.menu(3)
+    if STORY == "glreclaim":
+        writes = len(Car.written)
+        advance(400)
+        check("return from a call waits for replacement validation",
+              len(Car.written) == writes and Car.get(Car.SCREEN + 0x1C) == 2 and Car.says == [3], props)
+        Direct.delay_render_until = 0
+        emit("afterRendering()")
     check("returning from a call to SAID_CARPLAY reclaims ownership before DiPO asks the menu",
           until(lambda: props.get("live") == 2 and drawn["n"] > before + 5, 2000) and
           not Car.asked_menu and Car.says == [3] and Car.get(Car.SCREEN + 0x1C) == 3,
           (props, Car.asked_menu, Car.says, Car.get(Car.SCREEN + 0x1C)))
+
+
+glreclaim = callreturn
 
 
 EXPECTED_CENTER_LABELS = [

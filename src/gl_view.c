@@ -736,13 +736,14 @@ static void draw_locked(void)
   decoder_image image;
   int current = !gl_ready && egl_api.get_context && egl_api.get_context();
   const char *version = current && glGetString ? glGetString(GL_VERSION) : 0;
-  if (current && gl_inited) {
+  int prior_errors = current && gl_inited ? drain_errors() : 0;
+  if (current && gl_inited && prior_errors >= 0) {
     static const char es3[] = "OpenGL ES 3.";
     if (version && strlen(version) >= sizeof es3 && !memcmp(version, es3, sizeof es3 - 1)) gl_ready = 1;
-    else if (drain_errors() >= 0) gl_ready = gl_view_state = -1;
+    else gl_ready = gl_view_state = -1;
   }
 #if IPLAYVIEW_GRAPHICS_DIAG
-  graphics_capture(current, version);
+  graphics_capture(current, version, prior_errors);
   if (!gl_inited) {
     gl_ready = -1;
     return;

@@ -18,7 +18,10 @@ OUT = ROOT / "build" / "iplayview"
 PACKAGE = OUT / "pkg"
 APP = manifest.read_conf(ROOT / "app" / "app.conf")
 GRAPHICS = (OUT / "graphics-diag").exists() and (OUT / "graphics-diag").read_text() == "1"
-VERSION = "1.2.2-graphics" if GRAPHICS else APP["VersionName"]
+DIAG = (OUT / "diag").exists() and (OUT / "diag").read_text() == "1"
+VERSION = APP["VersionName"]
+if GRAPHICS:
+    VERSION += "-graphics-perf" if DIAG else "-graphics"
 EXE = APP["ViewProcess"]
 ICONS = {"app_pane.png": 84, "icon.png": 84, "mini.png": 80, "tile_icon.png": 176}
 COPIES = {
@@ -108,8 +111,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn(name, exe)
         for name in (b"glGetStringi", b"eglQueryString", b"glGenVertexArrays", b"glFenceSync", "graphics.txt".encode("utf-16le")):
             self.assertEqual(name in exe, GRAPHICS, name)
-        diag_flag = OUT / "diag"
-        if not (diag_flag.exists() and diag_flag.read_text() == "1"):
+        self.assertEqual("performance".encode("utf-16le") in exe, GRAPHICS and DIAG)
+        if not DIAG:
             for diag_str in (b"diag.txt", b"diag.nomirror", b"iPlayView diag"):
                 self.assertNotIn(diag_str, exe)
 

@@ -82,7 +82,7 @@ int carplay_camera_return_ready(void)
 int carplay_usb_return_state(void)
 {
   if (ending || carplay_busy || carplay_link <= 0 || carplay_live < 0) return USB_RETURN_NONE;
-  if (in_full && (!active || !waiting_for_usb || !is_requested() || carplay_live == CARPLAY_LIVE_ACTIVE))
+  if (in_full && (!waiting_for_usb || !is_requested() || carplay_live == CARPLAY_LIVE_ACTIVE))
     return USB_RETURN_NONE;
   u32 session = dipo_u32(DIPO_SESSION), status = dipo_u32(DIPO_STATUS);
   if (session < 2 || session > 4 || !dipo_status_available(status)) return USB_RETURN_NONE;
@@ -417,7 +417,6 @@ static DWORD carplay_worker(void *unused)
         continue;
       }
       active = 1;
-      waiting_for_usb = 0;
       looked = now - 250;
     }
     dipo_state before_poll;
@@ -454,7 +453,8 @@ poll_again:
 observed:
     if (polled) {
       ring_on_poll(active, dipo_st.stream);
-      if (!dipo_track_connect(active, now)) mark_restore_failed();
+      if (!active && carplay_busy) waiting_for_usb = 0;
+      if (!dipo_track_connect(active && gl_view_context_ready(), now)) mark_restore_failed();
     }
     if (!ready || !active || !wanted || ending || draining) continue;
     if (polled) update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
@@ -494,6 +494,10 @@ observed:
     if (!is_requested()) continue;
     if (resume_picture && dipo_st.status == dipo_prev_status && dipo_st.owner != OWNER_PHONE) {
       wanted = 0;
+      continue;
+    }
+    if (!gl_view_context_ready()) {
+      if (live_open && dipo_taken && dipo_st.status == dipo_prev_status) goto pump;
       continue;
     }
     if (carplay_live == CARPLAY_LIVE_PAUSED) {
@@ -635,13 +639,14 @@ observed:
       decoder_watch_output();
       continue;
     }
+pump:
     if (polled) active_before_sync = dipo_taken && carplay_live == CARPLAY_LIVE_ACTIVE;
     ring_pump(now);
     if (!dipo_taken || !is_requested()) continue;
     u32 seq, ts;
     int have_picture = (resume_picture || resuming || decoder_frames != decoded) && decoder_latest_frame(&seq, &ts);
     int fresh = have_picture && (resuming && ts ? (int)(ts - covered_at) > 0 : seq != decoded);
-    if (carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
+    if (gl_view_context_ready() && carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
       int synced = sync_touch_and_size(now, &looked, recheck);
       if (synced == DIPO_COVERED) goto observed;
       if (synced == DIPO_UNAVAILABLE) goto unavailable;
@@ -734,6 +739,9 @@ void carplay_set_wanted(int on)
 {
   if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending)) return;
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
+  u32 session;
+  waiting_for_usb = on && !carplay_busy && carplay_link == CARPLAY_LINK_READY && !gl_view_context_ready() &&
+                    dipo_read(DIPO_SESSION, &session, 4) && session <= 1;
   wanted = on;
   if (!on) cluster_wake();
   ring_wake();

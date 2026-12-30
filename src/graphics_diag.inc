@@ -225,7 +225,7 @@ static void probe_offscreen(void)
   }
 }
 
-static void collect_graphics(int current, const char *version)
+static void collect_graphics(int current, const char *version, int prior_errors)
 {
   const char *(*query)(void *, int) = sys_sym(graphics_egl, "eglQueryString");
   void *display = egl_api.get_display ? egl_api.get_display() : 0;
@@ -264,7 +264,7 @@ static void collect_graphics(int current, const char *version)
   line("eglDestroySyncKHR", egl_api.destroy_sync ? "resolved" : "missing");
   line("native_pixmap.NV12_import", "untested");
   if (gl_inited && gl_ready < 0) line("playback", "disabled (requires OpenGL ES 3)");
-  int run = gl_ready > 0 && !drain_errors();
+  int run = gl_ready > 0 && !drain_errors() && !prior_errors;
   if (!run) line("probes", gl_ready > 0 ? "skipped (prior GL error)" : "skipped (renderer unavailable)");
   extensions(run);
   if (run && gl_ready > 0) {
@@ -284,40 +284,25 @@ static void collect_graphics(int current, const char *version)
   if (gl_ready < 0 && !gl_view_state) line("context", "lost");
 }
 
-static int usb_mount(const wchar_t *name)
-{
-  if (name[0] != L'U' || name[1] != L'H' || !name[2]) return 0;
-  for (int i = 2; name[i]; i++) {
-    if (name[i] < L'0' || name[i] > L'9') return 0;
-  }
-  return 1;
-}
-
 static DWORD write_graphics(void *unused)
 {
   (void)unused;
   wchar_t path[320];
   wsprintfW(path, L"%sgraphics.txt", g_data_dir);
   sys_write_file(path, graphics_report, graphics_length);
-  WIN32_FIND_DATAW fd;
-  HANDLE search = FindFirstFileW(L"\\UH*", &fd);
-  if (search != INVALID_HANDLE_VALUE) {
-    do {
-      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !usb_mount(fd.cFileName)) continue;
-      wsprintfW(path, L"\\%s\\iPlayView-graphics.txt", fd.cFileName);
-      if (sys_write_file(path, graphics_report, graphics_length)) break;
-    } while (FindNextFileW(search, &fd));
-    FindClose(search);
-  }
+  export_report(L"graphics", graphics_report, graphics_length);
+#if IPLAYVIEW_DIAG
+  export_performance(0);
+#endif
   return 0;
 }
 
-static void graphics_capture(int current, const char *version)
+static void graphics_capture(int current, const char *version, int prior_errors)
 {
   static int attempts_left = 3;
   if (!attempts_left) return;
   if (!graphics_length) {
-    collect_graphics(current, version);
+    collect_graphics(current, version, prior_errors);
     line("report_complete", "1");
   }
   attempts_left--;
