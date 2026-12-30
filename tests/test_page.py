@@ -139,6 +139,16 @@ else:
 tap("action")
 check("disabled while checking", not full and not commands and not part("action").isEnabled())
 
+if HAS_REPORT:
+    tell(car=-1)
+    look("unavailable-tile")
+    check("unavailable tile offers export in place of disabled action",
+          export_button.isVisible() and not part("action").isVisible())
+    tap("exportButton")
+    did("tile sends only the report command", (9, 1))
+    tell(car=1)
+    check("working tile returns to launch", not export_button.isVisible() and part("action").isVisible())
+
 tell(car=1, launching=1)
 look("launching-tile")
 check("launching state disables tile button and shows Opening", label() == "Opening..." and not part("action").isEnabled())

@@ -222,7 +222,8 @@ public:
     int what = *(int *)a[1], val = *(int *)a[2];
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     if (what == 9 && val == 1) {
-      if (changing || covered || carplay_busy || !fullView() || carplay_stopping() || carplay_live > 0) return;
+      bool blocked_tile = last.layoutState == 3 && window_visible && carplay_link < 0 && !carplay_can_reset();
+      if (changing || covered || carplay_busy || (!fullView() && !blocked_tile) || carplay_stopping() || carplay_live > 0) return;
       setProp(P_REPORT_STATUS, "reportStatus", REPORT_BUSY);
       report_export();
       return;

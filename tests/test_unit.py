@@ -64,6 +64,7 @@ STORIES = [
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
+    "unplugmidstop", "unplugmidgrant", "unplugcluster", "swapinputrect", "swapthreadrect",
     "unpluginput", "unplugscreen", "unplugboth", "unplugprevious", "unplugpending",
     "unplugowner", "unplugstream", "unplugread", "unplugreplace", "unplugnewscreen", "unplugconnected",
     "frameburst", "framebounds", "frameresize", "frame_delay", "frame_delay8",
@@ -140,7 +141,7 @@ STORIES.extend(DIRECT_STORIES)
 
 DIAG_STORIES = [
     "diag_export",
-    "diag_export_error",
+    "diag_export_error", "diag_export_retry",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",
@@ -404,6 +405,7 @@ layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 diag_writes = []
 usb_scans = []
+startup_faults = ["read", "create", "short", "append", "write"] if STORY == "diag_export_retry" else []
 qpc_freq = 24_000_000 if STORY == "diag_qpc_non1mhz" else 1_000_000
 qpc_fail_until = 0
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
@@ -412,7 +414,7 @@ MAY_WRITE = re.compile(
     + (r"|diag\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
     + (r"|graphics\.txt" if graphics_enabled else r"")
     + r"))?"
-    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled and STORY == "graphics" else r"")
+    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled and (STORY == "graphics" or STORY in MISSING_RENDERER) else r"")
     + (r"|\\UH[0-9]+\\iPlayView-performance\.txt" if diag_enabled and STORY.startswith("diag_export") else r""),
     re.I,
 )
@@ -869,6 +871,9 @@ def on_call(_uc, at, _size, _):
         else:
             p = changes(name) if w else real(name)
             try:
+                if w and name.endswith("startup.txt") and startup_faults[:1] == ["create" if how == 2 else "append"]:
+                    startup_faults.pop(0)
+                    raise OSError()
                 if STORY == "nomarker" and name.endswith("full-try"):
                     raise OSError()
                 if w and name.startswith("\\UH") and STORY == "diag_export_error":
@@ -941,14 +946,19 @@ def on_call(_uc, at, _size, _):
                 break
     elif n == "ReadFile":
         d = files[arg(0)].read(arg(2))
+        if files[arg(0)].name.endswith("startup.txt") and startup_faults[:1] == ["read"]:
+            startup_faults.pop(0)
+            d = d[:-1]
         uc.mem_write(arg(1), d)
         w32(arg(3), len(d))
         r = 1
     elif n == "WriteFile":
         data = bytes(uc.mem_read(arg(1), arg(2)))
+        if files[arg(0)].name.endswith("startup.txt") and startup_faults[:1] in (["short"], ["write"]):
+            data = data[:7] if startup_faults.pop(0) == "short" else b""
         files[arg(0)].write(data)
-        w32(arg(3), arg(2))
-        r = 1
+        w32(arg(3), len(data))
+        r = int(bool(data))
     elif n == "SetFilePointer":
         files[arg(0)].seek(s32(arg(1)), arg(3))
         r = files[arg(0)].tell()
@@ -2372,7 +2382,7 @@ def live(where=(10, 56, 748, 856)):
 def graphics():
     path = HOME + "data\\graphics.txt"
     put(path, b"x" * 40000)
-    if STORY == "graphics":
+    if STORY == "graphics" or STORY in MISSING_RENDERER:
         for mount in ("UH", "UH0other", "UH12", "UH13"):
             put("\\" + mount + "\\keep", b"test")
         put("\\UH1", b"regular file")
@@ -2416,6 +2426,11 @@ def graphics():
               and report["GL_EXTENSIONS"] == Graphics.gl and report["EGL_EXTENSIONS"] == Graphics.egl
               and report["playback"].startswith("disabled") and report["fence.poll_zero_timeout"] == "skipped"
               and not any(calls[n] for n in ("glGetError", "glGenVertexArrays", "glCreateShader", "eglCreateSyncKHR")))
+        check("blocked tile has no automatic USB access", props["car"] == -1 and not usb_scans, props)
+        press(9, 1)
+        advance(400)
+        check("missing renderer inventory exports directly from tile",
+              props["reportStatus"] == 2 and Path(real(r"\UH12\iPlayView-graphics.txt")).read_bytes() == raw, props)
         place(4)
         Car.connect()
         press(2, 1)
@@ -2494,7 +2509,7 @@ def graphics():
     emit("sceneGraphInvalidated()")
     emit("afterRendering()")
     advance(300)
-    expected = [path] + (["\\UH12\\iPlayView-graphics.txt"] if STORY == "graphics" else [])
+    expected = [path] + (["\\UH12\\iPlayView-graphics.txt"] if STORY == "graphics" or STORY in MISSING_RENDERER else [])
     check("single capture across redraws and context rebuild", Graphics.writes == expected and calls["eglQueryString"] <= 4)
 
 
@@ -3931,6 +3946,84 @@ def unplugthread():
     edge(748, 856)
 
 
+def unplugmidstop():
+    connected()
+    if STORY == "unplugmidgrant":
+        check("claim awaiting grant", until(lambda: Car.asked_phone, 1200) and not Car.stream)
+    else:
+        live()
+    before = len(Car.written)
+
+    def after_sample(addr):
+        Car.on_read = None
+        Car.unplug()
+        if STORY == "unplugmidgrant":
+            Car.put(Car.SCREEN_PTR, 0, 0)
+        else:
+            Car.put(Car.SCREEN + 0x1C, 3)
+            soon_done.append((now + 50, lambda: Car.put(Car.SCREEN + 0x1C, 0)))
+
+    def on_read(addr):
+        if addr == Car.SESSION:
+            Car.on_read = after_sample
+
+    Car.on_read = on_read
+    press(2, 0)
+    advance(2200)
+    check("unplug after connected release sample sends no stale stop",
+          not Car.on_read and Car.says == [3] and not any(a in (Car.ASK, Car.STATUS) for a, _ in Car.written[before:]),
+          (Car.says, Car.written[before:]))
+    check("completed teardown during release returns to idle", now_is("live", "stopping") == (0, 0), props)
+    if diag_enabled:
+        check("mid-stop unplug is diagnosed", parse_diag_runs()[1][-1]["session"]["reason"] == "disconnected")
+
+
+unplugmidgrant = unplugmidstop
+
+
+def swapinputrect():
+    connected()
+    live()
+    before = len(Car.written)
+    thread = STORY == "swapthreadrect"
+    address = Car.THREAD + 0xF0 if thread else Car.INPUT + 0xC
+
+    def on_read(addr):
+        if addr == address:
+            Car.on_read = None
+            if thread:
+                Car.put(Car.INPUT + 8, Car.THREAD + 0x400)
+            else:
+                Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
+
+    Car.on_read = on_read
+    press(2, 0)
+    advance(2000)
+    check("identity change during rectangle read prevents stale write",
+          not Car.on_read and not any(a == address for a, _ in Car.written[before:]) and props["live"] == -6, props)
+    if diag_enabled:
+        check("replacement identity recorded",
+              parse_diag_runs()[1][-1]["restore_failures"].get("thread_changed" if thread else "input_changed") == 1)
+
+
+swapthreadrect = swapinputrect
+
+
+def unplugcluster():
+    connected()
+    live()
+    check("mirror active", until(Cluster.active, 1500))
+    Cluster.restore_failures = 1000
+    Car.unplug()
+    advance(9500)
+    check("failed cluster release blocks new playback", Cluster.reserved and
+          now_is("live", "requested", "stopping") == (-6, 0, 0), props)
+    if diag_enabled:
+        run = parse_diag_runs()[1][-1]
+        check("cluster timeout overrides unplug", run["session"]["reason"] == "restore_failed" and
+              run["restore_failures"].get("cluster_timeout") == 1, run)
+
+
 def unpluginput():
     connected()
     if STORY == "unplugprevious":
@@ -4582,6 +4675,10 @@ def lingeringowner():
     check("Home requires both a released owner and a confirmed stopped stream",
           now_is("live", "car", "requested") == (-6, -1, 0) and Car.says == [3], props)
     check("the camera state was preserved", Car.get(0xC2ADC) == 0 and props["covered"] == 1)
+    if diag_enabled:
+        issue = {"lingeringowner": "display_owner", "lingeringstream": "display_stream", "streamread": "display_read"}
+        check("connected handoff identifies the outstanding check",
+              parse_diag_runs()[1][-1]["restore_failures"].get(issue[STORY]) == 1)
 
 
 lingeringstream = streamread = lingeringowner
@@ -9078,6 +9175,7 @@ def diag_export():
     place(4)
     advance(600)
     log = Path(real(startup)).read_bytes()
+    check("startup I/O failures exercised", not startup_faults, startup_faults)
     check("durable launch milestones before first phone",
           all(log.count(b"stage=" + stage + b"\n") == 1 for stage in
               (b"launch", b"qt", b"shell", b"cluster", b"qml", b"show", b"worker", b"event_loop",
@@ -9118,7 +9216,7 @@ def diag_export():
           Path(real(startup)).read_bytes().endswith(b"stage=exit\n"))
 
 
-diag_export_error = diag_export
+diag_export_retry = diag_export_error = diag_export
 
 
 def diag_matched_runs():

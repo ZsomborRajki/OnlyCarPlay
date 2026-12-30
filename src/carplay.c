@@ -370,7 +370,7 @@ static DWORD carplay_worker(void *unused)
       covered_at = 0;
       finish_request(ready, &rival);
     }
-    int wait_cluster = (rival || release_after_loss) && !cluster_released();
+    int wait_cluster = ((draining && !ending) || rival || release_after_loss) && !cluster_released();
     if (wait_cluster && !draining) {
       draining = 1;
       drain_started = GetTickCount();

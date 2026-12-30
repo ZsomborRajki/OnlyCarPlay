@@ -463,7 +463,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 put = ipc_q->put, st = ipc_q->state;
     Sleep(5);
     if (st != IPC_FREE || ipc_q->state != IPC_FREE || ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
-    if (!allow() || dipo_u32(DIPO_STATUS) != expected) {
+    if (!allow() || dipo_u32(DIPO_STATUS) != expected || (staged && !allow())) {
       ReleaseMutex(ipc_mutex);
       return 0;
     }
@@ -475,6 +475,10 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
           return 0;
         }
         *staged = 1;
+        if (!allow()) {
+          ReleaseMutex(ipc_mutex);
+          return 0;
+        }
       }
       ipc_q->got = 0;
       ipc_q->data[0] = 0;
@@ -771,14 +775,31 @@ static int write_rect_have(saved_rect *r, u32 addr, const u32 *cur, const u32 *r
   return dipo_write(addr, rect, sizeof v) && dipo_read(addr, v, sizeof v) && !memcmp(v, rect, sizeof v);
 }
 
-static int restore_rect(saved_rect *r, u32 addr)
+static int restore_rect(saved_rect *r, u32 addr, u32 thread)
 {
   u32 v[4];
   if (!r->addr) return 1;
   if (r->addr != addr || !dipo_read(addr, v, sizeof v)) return 0;
   if (!memcmp(v, r->saved, sizeof v)) return 1;
-  return !memcmp(v, r->written, sizeof v) &&
-         dipo_write(addr, r->saved, sizeof v) &&
+  if (memcmp(v, r->written, sizeof v)) return 0;
+  u32 current;
+  if (thread && !dipo_read(dipo_owned_input + 8, &current, 4)) {
+    diag_restore_issue(RESTORE_THREAD_READ);
+    return 0;
+  }
+  if (thread && current != thread) {
+    diag_restore_issue(RESTORE_THREAD_CHANGED);
+    return 0;
+  }
+  if (!dipo_read(DIPO_INPUT, &current, 4)) {
+    diag_restore_issue(RESTORE_INPUT_READ);
+    return 0;
+  }
+  if (current != dipo_owned_input) {
+    diag_restore_issue(RESTORE_INPUT_CHANGED);
+    return 0;
+  }
+  return dipo_write(addr, r->saved, sizeof v) &&
          dipo_read(addr, v, sizeof v) &&
          !memcmp(v, r->saved, sizeof v);
 }
@@ -797,7 +818,7 @@ int dipo_restore_touch_rects(void)
   } else if (input != dipo_owned_input) {
     diag_restore_issue(RESTORE_INPUT_CHANGED);
   } else {
-    ok = restore_rect(&input_rect, input + 0xC);
+    ok = restore_rect(&input_rect, input + 0xC, 0);
     if (!ok) diag_restore_issue(RESTORE_INPUT_RECT);
     if (thread_rect.addr) {
       int got = dipo_read(input + 8, &thread, 4);
@@ -813,7 +834,7 @@ int dipo_restore_touch_rects(void)
           ok = 0;
           diag_restore_issue(RESTORE_DISCONNECT_UNCERTAIN);
         }
-      } else if (!restore_rect(&thread_rect, thread + 0xF0)) {
+      } else if (!restore_rect(&thread_rect, thread + 0xF0, thread)) {
         ok = 0;
         diag_restore_issue(RESTORE_THREAD_RECT);
       }
@@ -909,9 +930,15 @@ static int verify_claim_start(void)
   return rival ? DIPO_CLAIM_RIVAL : 1;
 }
 
+static int stop_identity(void)
+{
+  return claimed_screen && dipo_st.screen == claimed_screen && dipo_u32(DIPO_SCREEN) == claimed_screen &&
+         dipo_u32(DIPO_INPUT) == pending_start.input && dipo_u32(DIPO_SESSION) == pending_start.session;
+}
+
 static int can_stop(void)
 {
-  return same_start() && (!pending_start.screen || dipo_u32(pending_start.screen + 0x1C) == OWNER_PHONE);
+  return stop_identity() && dipo_u32(claimed_screen + 0x1C) == OWNER_PHONE;
 }
 
 static int reconcile_handoff(u32 owner)
@@ -967,13 +994,21 @@ int dipo_claim_display(int (*allow)(void))
   return claim;
 }
 
-int dipo_display_released(void)
+static int display_release_issue(void)
 {
   u32 screen = 0, owner = 0;
   u8 stream = 1;
-  return dipo_read(DIPO_SCREEN, &screen, 4) && screen && screen == dipo_st.screen &&
-         dipo_read(screen + 0x1C, &owner, 4) && owner < OWNER_PHONE &&
-         dipo_read(DIPO_STREAM, &stream, 1) && !stream;
+  if (!dipo_read(DIPO_SCREEN, &screen, 4)) return RESTORE_DISPLAY_READ;
+  if (!screen || screen != dipo_st.screen) return RESTORE_DISPLAY_IDENTITY;
+  if (!dipo_read(screen + 0x1C, &owner, 4)) return RESTORE_DISPLAY_READ;
+  if (owner >= OWNER_PHONE) return RESTORE_DISPLAY_OWNER;
+  if (!dipo_read(DIPO_STREAM, &stream, 1)) return RESTORE_DISPLAY_READ;
+  return stream ? RESTORE_DISPLAY_STREAM : -1;
+}
+
+int dipo_display_released(void)
+{
+  return display_release_issue() < 0;
 }
 
 static int wait_display_released(u32 ms)
@@ -1022,18 +1057,18 @@ static int release_display(int had_view, int had_own)
     return dipo_status_available(dipo_st.status) ? wait_display_released(1500) : dipo_display_released();
   }
   if (dipo_st.owner < OWNER_PHONE) return same_start() && dipo_display_released();
-  if (!can_stop() || dipo_u32(DIPO_STATUS) != dipo_prev_status || !dipo_write(dipo_bld->ask, &zero_byte, 1)) return 0;
+  if (dipo_u32(DIPO_STATUS) != dipo_prev_status || !can_stop() || !dipo_write(dipo_bld->ask, &zero_byte, 1)) return 0;
   int staged = 0;
   u32 cur_st = 0;
   if (!notify_screen(SAID_OTHER, dipo_prev_status, can_stop, &staged) || !dipo_wait_status(SAID_OTHER)) {
-    if (!same_start() || !dipo_read(DIPO_STATUS, &cur_st, 4)) return 0;
+    if (!dipo_read(DIPO_STATUS, &cur_st, 4) || !stop_identity()) return 0;
     if (cur_st == SAID_CARPLAY) {
-      if (staged) dipo_write_u32(DIPO_STATUS, dipo_prev_status);
+      if (staged && can_stop()) dipo_write_u32(DIPO_STATUS, dipo_prev_status);
       return 0;
     }
     return dipo_status_available(cur_st) ? wait_display_released(1500) : dipo_display_released();
   }
-  if (!same_start() || !dipo_read(DIPO_STATUS, &cur_st, 4)) return 0;
+  if (!dipo_read(DIPO_STATUS, &cur_st, 4) || !stop_identity()) return 0;
   if (cur_st == SAID_OTHER && (!dipo_write_u32(DIPO_STATUS, dipo_prev_status) || dipo_u32(DIPO_STATUS) != dipo_prev_status)) return 0;
   return wait_display_released(1500);
 }
@@ -1091,13 +1126,26 @@ int dipo_release_display(enum dipo_release_mode mode)
     released = release_disconnected();
   } else if (dipo_st.session <= 1) {
     diag_restore_issue(RESTORE_DISCONNECT_UNCERTAIN);
-  } else if (pending_start.screen && (!pending_start.confirmed || unanswered_start) &&
-             !await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500)) {
-    diag_restore_issue(RESTORE_GRANT_CHANGED);
   } else {
-    released = release_display(had_view, had_own);
-    if (!released) diag_restore_issue(RESTORE_DISPLAY_HANDOFF);
-    if (timed_out && mode != DIPO_RETRY) diag_restore_issue(RESTORE_GRANT_TIMEOUT);
+    int ready = !pending_start.screen || (pending_start.confirmed && !unanswered_start) ||
+                await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500);
+    released = ready && release_display(had_view, had_own);
+    if (!dipo_read(DIPO_SESSION, &session, 4)) {
+      diag_restore_issue(RESTORE_DISPLAY_READ);
+      released = 0;
+    } else if (session <= 1) {
+      released = release_disconnected();
+      timed_out = 0;
+    } else {
+      if (!ready) diag_restore_issue(RESTORE_GRANT_CHANGED);
+#if IPLAYVIEW_DIAG
+      else if (!released) {
+        int issue = display_release_issue();
+        diag_restore_issue(issue < 0 ? RESTORE_DISPLAY_HANDOFF : issue);
+      }
+#endif
+      if (timed_out && mode != DIPO_RETRY) diag_restore_issue(RESTORE_GRANT_TIMEOUT);
+    }
   }
   finish_start(released && !timed_out);
   return released && (mode == DIPO_RETRY || (!timed_out && !unanswered_start));

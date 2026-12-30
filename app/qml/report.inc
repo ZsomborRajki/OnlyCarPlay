@@ -4,16 +4,23 @@
         if (exportButton.feedback) clearFeedback.restart()
     }
 
+    Binding {
+        target: action
+        property: "visible"
+        value: !(view.compact && exportButton.visible)
+    }
+
     Rectangle {
         id: exportButton
         objectName: "exportButton"
         parent: box
-        visible: view.full && !view.stopping && view.live <= 0
+        visible: !view.stopping && view.live <= 0 && (view.full ||
+                 (view.compact && view.car < 0 && !action.enabled))
         enabled: view.reportStatus !== 1
-        x: 36
-        y: 22
-        width: 490
-        height: 82
+        x: view.compact ? action.x : 36
+        y: view.compact ? action.y : 22
+        width: view.compact ? action.width : 490
+        height: view.compact ? action.height : 82
         radius: 16
         z: 1
         color: exportPress.pressed ? "#3e4e58" : "#1c2b34"

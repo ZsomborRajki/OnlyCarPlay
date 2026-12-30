@@ -141,10 +141,10 @@ typedef BOOL (*qpc_fn)(u64 *);
 
 static sys_lock diag_lock, clock_lock, flush_lock;
 static char startup[STARTUP_CAP], previous[STARTUP_CAP];
-static u32 startup_len, previous_len, milestones;
+static u32 startup_len, startup_written, previous_len, milestones;
 static int startup_writable;
 static const char startup_header[] = "=== iPlayView startup v";
-static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header);
+static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header, int *readable);
 static int diag_ready;
 static qpc_fn qpc_counter, qpc_freq_fn;
 static u64 clock_freq = 1000u;
@@ -632,12 +632,15 @@ void diag_checkpoint(unsigned stage)
   milestones |= 1u << stage;
   wsprintfW(path, L"%sstartup.txt", g_data_dir);
   text_buf b = { startup, startup_len, sizeof startup };
-  if (!startup_len) {
+  if (!startup_writable) {
+    int readable = 0;
     wchar_t backup[320];
     wsprintfW(backup, L"%sstartup.prev.txt", g_data_dir);
-    previous_len = read_log(path, previous, sizeof previous, startup_header);
-    startup_writable = !previous_len || sys_write_file(backup, previous, previous_len);
-    if (!previous_len) previous_len = read_log(backup, previous, sizeof previous, startup_header);
+    previous_len = read_log(path, previous, sizeof previous, startup_header, &readable);
+    startup_writable = readable && (!previous_len || sys_write_file(backup, previous, previous_len));
+    if (!previous_len) previous_len = read_log(backup, previous, sizeof previous, startup_header, 0);
+  }
+  if (!startup_len) {
     buf_str(&b, startup_header);
     buf_str(&b, APP_VERSION " ===\n");
   }
@@ -647,12 +650,17 @@ void diag_checkpoint(unsigned stage)
   buf_str(&b, labels[stage]);
   buf_ch(&b, '\n');
   if (startup_writable) {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, startup_len ? OPEN_EXISTING : CREATE_ALWAYS,
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, startup_written ? OPEN_EXISTING : CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL | 0x80000000u, 0);
     if (h != INVALID_HANDLE_VALUE) {
-      DWORD written = 0;
-      if (!startup_len || SetFilePointer(h, 0, 0, FILE_END) == startup_len) {
-        WriteFile(h, startup + startup_len, b.len - startup_len, &written, 0);
+      if (!startup_written || SetFilePointer(h, 0, 0, FILE_END) == startup_written) {
+        while (startup_written < b.len) {
+          DWORD left = b.len - startup_written, written = 0;
+          int ok = WriteFile(h, startup + startup_written, left, &written, 0);
+          if (!written || written > left) break;
+          startup_written += written;
+          if (!ok) break;
+        }
         FlushFileBuffers(h);
       }
       CloseHandle(h);
@@ -831,16 +839,20 @@ static u32 find_next_entry(const char *buf, u32 len)
   return 0;
 }
 
-static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header)
+static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header, int *readable)
 {
   u32 kept = 0;
   HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if (h != INVALID_HANDLE_VALUE) {
     DWORD sz = GetFileSize(h, 0), got = 0;
+    if (!sz && readable) *readable = 1;
     if (sz > 0 && sz <= cap && ReadFile(h, buf, sz, &got, 0) && got == sz) {
       kept = got;
+      if (readable) *readable = 1;
     }
     CloseHandle(h);
+  } else if (readable) {
+    *readable = GetLastError() == 2;
   }
   if (header == startup_header) while (kept && buf[kept - 1] != '\n') kept--;
   u32 len = strlen(header);
@@ -854,7 +866,7 @@ u32 report_snapshot(const char **data)
   wchar_t path[320];
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
   sys_lock_enter(&flush_lock);
-  text_buf b = { snapshot, read_log(path, snapshot, DIAG_FILE_CAP, "=== iPlayView diag "), sizeof snapshot };
+  text_buf b = { snapshot, read_log(path, snapshot, DIAG_FILE_CAP, "=== iPlayView diag ", 0), sizeof snapshot };
   if (previous_len) {
     buf_str(&b, "previous startup\n");
     memcpy(snapshot + b.len, previous, previous_len);
@@ -874,7 +886,7 @@ static void write_bounded_log(const char *entry, u32 entry_len)
   wchar_t path[320];
   if (!g_data_dir || !entry_len || entry_len > DIAG_FILE_CAP) return;
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
-  u32 kept = read_log(path, diag_file_buf, sizeof diag_file_buf, "=== iPlayView diag ");
+  u32 kept = read_log(path, diag_file_buf, sizeof diag_file_buf, "=== iPlayView diag ", 0);
   while (kept > 0 && kept + entry_len > DIAG_FILE_CAP) {
     u32 next = find_next_entry(diag_file_buf, kept);
     if (!next || next >= kept) {
