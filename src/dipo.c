@@ -141,7 +141,11 @@ int dipo_write_u32(u32 addr, u32 v)
 void dipo_close(void)
 {
   HANDLE h;
-  dipo_end_loan();
+  for (int i = 0; loan_word != NO_LOAN && i < 15; i++) {
+    if (i) Sleep(20);
+    dipo_end_loan();
+  }
+  loan_word = NO_LOAN;
   if (candidate) CloseHandle(candidate);
   candidate = 0;
   sys_lock_enter(&dipo_lock);
@@ -460,6 +464,7 @@ int dipo_reset_after_loss(int active)
 {
   int uncertain = active && ((IPLAYVIEW_CONNECT_MARKER && connect_mark_input) || dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
   dipo_end_loan();
+  loan_word = NO_LOAN;
   __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
   finish_start(0);
   ipc_last_arg = ipc_news_at = 0;
@@ -547,19 +552,17 @@ void dipo_trace_menu(unsigned layout)
 }
 #endif
 
-static int always(void) { return 1; }
-
 static int is_taken(u32 word)
 {
   return word <= SAID_POPUP && !dipo_status_available(word);
 }
 
-static int is_cover_last(void)
+int dipo_cover_last(void)
 {
   return ipc_words_stay && ipc_q && !ipc_q->data[0] && is_taken(ipc_q->data[1]);
 }
 
-static int may_end_loan(void) { return !is_cover_last(); }
+static int may_end_loan(void) { return !dipo_cover_last(); }
 
 static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged, const dipo_state *factory)
 {
@@ -618,7 +621,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     while (ipc_q->state < 3 && GetTickCount() - t < 2000) Sleep(1);
     st = ipc_q->state;
     if (st == IPC_DONE && status && !ipc_q->data[0] && ipc_q->data[1] == status) ipc_words_stay = 1;
-    if (!factory && allow != always && st == IPC_DONE && status == SAID_CARPLAY) {
+    if (!factory && allow != may_end_loan && st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
       finish_start(0);
       pending_start.confirmed = 0;
@@ -800,10 +803,12 @@ static void lend(const dipo_state *s)
 
 void dipo_end_loan(void)
 {
-  u32 word = loan_word, input;
+  u32 word = loan_word, status, input;
+  if (word == NO_LOAN || !dipo_read(DIPO_STATUS, &status, 4) ||
+      (status == SAID_CARPLAY && !dipo_write_u32(DIPO_STATUS, word))) return;
   loan_word = NO_LOAN;
-  if (word == NO_LOAN || dipo_u32(DIPO_STATUS) != SAID_CARPLAY || !dipo_write_u32(DIPO_STATUS, word)) return;
-  if (!loan_echo && (input = dipo_u32(DIPO_INPUT)) && dipo_u32(input + 0x38) == 1) notify_screen(SAID_CARPLAY, word, always, 0, 0);
+  if (status == SAID_CARPLAY && !loan_echo && (input = dipo_u32(DIPO_INPUT)) && dipo_u32(input + 0x38) == 1)
+    notify_screen(SAID_CARPLAY, word, may_end_loan, 0, 0);
 }
 
 static void track_loan(dipo_state *s, int refused)
@@ -830,7 +835,7 @@ static void track_loan(dipo_state *s, int refused)
         s->selected = 1;
       } else if (s->owner != OWNER_CAR) {
         return;
-      } else if (is_cover_last()) {
+      } else if (dipo_cover_last() || is_taken(dipo_u32(s->screen + 0x58))) {
         if (dipo_write_u32(s->screen + 0x1C, OWNER_CALL)) s->owner = OWNER_CALL;
         return;
       } else if (!dipo_write_u32(DIPO_STATUS, SAID_OTHER)) return;
@@ -838,9 +843,13 @@ static void track_loan(dipo_state *s, int refused)
     }
     loan_word = NO_LOAN;
     s->status = status;
+  } else if (!refused && !dipo_st.screen && s->status == SAID_CARPLAY && s->input &&
+             (s->owner == OWNER_LENT || s->owner == OWNER_CALL) && dipo_read(s->input + 0x38, &mark, 4) && !mark) {
+    u32 word = s->owner == OWNER_CALL ? SAID_CAMERA : SAID_OFF;
+    if (dipo_write_u32(DIPO_STATUS, word)) s->status = word;
   }
   if (keeps && is_taken(s->status) &&
-      (s->owner == OWNER_LENT || s->owner == OWNER_CALL || (s->owner == OWNER_CAR && s->status <= SAID_CALL && is_cover_last()))) lend(s);
+      (s->owner == OWNER_LENT || s->owner == OWNER_CALL || (s->owner == OWNER_CAR && s->status <= SAID_CALL && dipo_cover_last()))) lend(s);
 }
 
 int dipo_poll(int refused, int recheck)
@@ -854,6 +863,7 @@ int dipo_poll(int refused, int recheck)
   if (!read_display(&next, dipo_taken && !recheck)) return DIPO_POLL_FAILED;
   if (recheck && confirm_state(&next) == DIPO_UNAVAILABLE) return DIPO_POLL_FAILED;
   if (next.session < dipo_st.session) full_input = 0;
+  if (next.session > 1 && dipo_st.session <= 1 && dipo_resized) full_input = next.input;
   next.selected = next.status == SAID_CARPLAY;
   if (!recheck) track_loan(&next, refused);
   dipo_st = next;
@@ -1314,7 +1324,7 @@ static int display_release_issue(u32 *observed_owner)
   return stream ? RESTORE_DISPLAY_STREAM : -1;
 }
 
-int dipo_display_released(void)
+static int display_released(void)
 {
   return display_release_issue(0) < 0;
 }
@@ -1350,7 +1360,7 @@ static int owner_release_issue(void)
 static int wait_display_released(u32 ms)
 {
   for (u32 t = GetTickCount(); ; Sleep(10)) {
-    if (dipo_display_released()) return 1;
+    if (display_released()) return 1;
     if (GetTickCount() - t >= ms) return 0;
   }
 }
@@ -1386,10 +1396,10 @@ static int release_display(int had_view, int had_own, int *issue)
   if (!dipo_st.screen || dipo_u32(DIPO_SCREEN) != dipo_st.screen || !read_status(&dipo_st.status) || !read_owner(&dipo_st)) return 0;
   diag_handoff(DISPLAY_RELEASE, dipo_prev_status, dipo_st.status, dipo_st.owner);
   if (dipo_st.status == SAID_CARPLAY && !own_start) {
-    return (!dipo_pending_echo && !had_own) || dipo_display_released();
+    return (!dipo_pending_echo && !had_own) || display_released();
   }
   if (!had_view || dipo_st.status != dipo_prev_status || !dipo_status_available(dipo_st.status)) {
-    return dipo_status_available(dipo_st.status) || dipo_st.owner == OWNER_CALL ? wait_display_released(1500) : dipo_display_released();
+    return dipo_status_available(dipo_st.status) || dipo_st.owner == OWNER_CALL ? wait_display_released(1500) : display_released();
   }
   if (dipo_st.owner < OWNER_PHONE) {
     *issue = owner_release_issue();
@@ -1404,7 +1414,7 @@ static int release_display(int had_view, int had_own, int *issue)
       if (staged && can_stop()) dipo_write_u32(DIPO_STATUS, dipo_prev_status);
       return 0;
     }
-    return dipo_status_available(cur_st) ? wait_display_released(1500) : dipo_display_released();
+    return dipo_status_available(cur_st) ? wait_display_released(1500) : display_released();
   }
   if (!dipo_read(DIPO_STATUS, &cur_st, 4) || !stop_identity()) return 0;
   if (cur_st == SAID_OTHER && (!dipo_write_u32(DIPO_STATUS, dipo_prev_status) || dipo_u32(DIPO_STATUS) != dipo_prev_status)) return 0;

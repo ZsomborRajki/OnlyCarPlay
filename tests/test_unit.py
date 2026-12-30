@@ -97,8 +97,9 @@ STORIES = [
     "camera_home_late", "camera_idle_tile", "camera_idle_launcher", "camera_idle_stock", "camera_idle_unknown",
     "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread", "camera_trace",
     "camera_other_app", "camera_in_place", "camera_call", "camera_loan_exit", "camera_loan_exit_idle",
-    "camera_loan_exit_word", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
-    "camera_loan_busy",
+    "camera_loan_exit_word", "camera_loan_exit_unread", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
+    "camera_loan_busy", "camera_loan_key", "camera_loan_start", "camera_loan_kept", "camera_loan_unplug_unread",
+    "camera_unheard", "camera_unheard_exit", "camera_replug_home", "camera_leftover", "camera_clock",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
     "unplugmidstop", "unplugmidgrant", "unplugcluster", "swapinputrect", "swapthreadrect",
@@ -4806,10 +4807,13 @@ def camera_loan_exit():
     noted = Car.get(Car.STATUS)
     check("CarPlay is noted while the screen is lent", noted == 3, noted)
     if kind == "exit_word":
-        Car.said(3)
+        Car.menu(3)
+    if kind == "exit_unread":
+        Car.blocked_read, Car.failed_reads = Car.STATUS, 1000
+        soon_done.append((now + 120, lambda: setattr(Car, "blocked_read", None)))
     host_quit()
     until(lambda: "rc" in exit_state, 4000)
-    check("the app ends cleanly", exit_state.get("rc") == 0 and picture_size() == Car.UNIT, exit_state)
+    check("the app ends", exit_state.get("rc") == int(kind == "exit_unread") and picture_size() == Car.UNIT, exit_state)
     if kind == "exit_word":
         advance(1000)
         check("DiPO takes in the word that it had passed over", Car.get(Car.STATUS) == 3 and Car.says[-1] == 3 and
@@ -4822,7 +4826,7 @@ def camera_loan_exit():
     check("the menu's next word is news to DiPO", Car.asked_menu and Car.get(Car.STATUS) == 3, Car.get(Car.STATUS))
 
 
-camera_loan_exit_idle = camera_loan_exit_word = camera_loan_exit
+camera_loan_exit_idle = camera_loan_exit_word = camera_loan_exit_unread = camera_loan_exit
 
 
 def camera_loan_unplug():
@@ -4926,6 +4930,188 @@ def camera_loan_lost():
           props["car"] <= 0, (requests, props))
 
 
+def camera_kept(before, ms=5000):
+    until(lambda: not props["covered"] or Car.stream or Car.get(Car.SCREEN + 0x1C) == 3 or
+          drawn.get("n", 0) > before + 1 or requests, ms)
+    check("the camera keeps the screen", props["covered"] and not Car.stream and Car.get(Car.SCREEN + 0x1C) in (1, 2) and
+          drawn.get("n", 0) <= before + 1 and not requests, (props, Car.get(Car.STATUS), Car.get(Car.SCREEN + 0x1C), requests))
+
+
+def camera_loan_key():
+    connected()
+    live()
+    advance(700)
+    before = camera_on()
+    w32(Car.QUEUE + 20, 2, 1)
+    advance(100)
+    Car.put(Car.SCREEN + 0x1C, 0)
+    camera_kept(before)
+    Car.grant_delay = 50
+    Car.menu(3)
+    check("CarPlay comes back after it", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 2500) and
+          not_black(), (props, Car.asked_menu))
+
+
+def camera_loan_start():
+    start()
+    place(4)
+    requests.clear()
+    advance(1500)
+    Car.menu(0)
+    advance(1500)
+    Car.connect()
+    check("the screen is lent before the app has said a word",
+          until(lambda: Car.get(Car.STATUS) == 3, 2000) and not Car.says, (Car.get(Car.STATUS), Car.says))
+    Car.put(Car.SCREEN + 0x1C, 0)
+    camera_kept(0)
+    Car.grant_delay = 50
+    Car.menu(3)
+    check("CarPlay starts after it", until(lambda: props["live"] == 2 and drawn["n"] > 5, 6000) and not Car.asked_menu,
+          (props, Car.asked_menu))
+
+
+def camera_loan_kept():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    for unread in (1, 2, 3, 4):
+        advance(700)
+        before = camera_on()
+        reads = []
+
+        def on_read(a):
+            if a == Car.STATUS:
+                reads.append(a)
+                if len(reads) == unread:
+                    Car.blocked_read, Car.failed_reads, Car.on_read = Car.STATUS, 1, None
+
+        Car.on_read = on_read
+        place(3)
+        Car.on_read = None
+        camera_kept(before, 3000)
+        Car.menu(6)
+        advance(1000)
+        requests.clear()
+        emit("fullScreenAsked()")
+        place(4)
+        check("CarPlay comes back after it", until(lambda: props["live"] == 2 and Car.stream, 6000), props)
+        requests.clear()
+
+
+def camera_loan_unplug_unread():
+    connected()
+    live()
+    advance(700)
+    before = camera_on()
+    Car.blocked_read, Car.failed_reads = Car.STATUS, 1000
+    Car.unplug()
+    advance(200)
+    Car.blocked_read, Car.failed_reads = None, 0
+    advance(1000)
+    Car.connect()
+    camera_kept(before, 7000)
+
+
+def camera_unheard():
+    connected()
+    live()
+    for ms in range(540, 572, 2):
+        advance(700)
+        camera_on(0, 300)
+        Car.menu(3)
+        advance(ms)
+        Car.busy = now + 8
+        Car.menu(0)
+        advance(100)
+        before = drawn["n"]
+        advance(1200)
+        if not props["covered"] or drawn["n"] > before + 1:
+            check("a second camera %d ms after the first keeps the screen" % ms, 0, (props, drawn["n"] - before))
+        Car.menu(6)
+        check("CarPlay comes back after both", until(lambda: props["live"] == 2 and Car.stream, 6000), (ms, props))
+        requests.clear()
+
+
+def camera_unheard_exit():
+    connected(first_size=False)
+    live((10, 244, 748, 480))
+    for ms in range(0, 16, 2):
+        advance(700)
+        camera_on(0, 400)
+        Car.grant_delay = 50
+        soon_done.append((now + 30, lambda: Car.menu(3)))
+        soon_done.append((now + 30 + ms, lambda: Car.menu(0)))
+        advance(30)
+        place(3)
+        advance(1500)
+        check("a camera %d ms after the word that Home passed on keeps the screen" % ms, Car.get(Car.STATUS) == 0 and
+              u32(Car.QUEUE + 24) == 0, (Car.get(Car.STATUS), u32(Car.QUEUE + 24), Car.says))
+        Car.menu(6)
+        advance(1500)
+        Car.asked_menu.clear()
+        requests.clear()
+        emit("fullScreenAsked()")
+        place(4)
+        check("CarPlay comes back after both", until(lambda: props["live"] == 2 and Car.stream, 6000), (ms, props))
+        requests.clear()
+
+
+def camera_replug_home():
+    connected()
+    live()
+    advance(700)
+    camera_on()
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    advance(4000)
+    Car.grant_delay = 50
+    home_with(3)
+    advance(4000)
+    check("the factory page stays shut for an iPhone that came back during the camera", not Car.asked_menu and
+          Car.player != "failed", (Car.asked_menu, Car.player, props))
+
+
+def camera_leftover():
+    def crashed():
+        Car.connect()
+        Car.car_takes(2)
+        Car.put(Car.SCREEN + 0x58, 0)
+        Car.put(Car.STATUS, 3)
+        Car.put(Car.INPUT + 0x38, 0)
+
+    start(before=crashed)
+    check("a note left by an app that crashed is taken for the camera", props["covered"], (props, Car.get(Car.STATUS)))
+    camera_kept(0)
+    Car.grant_delay = 50
+    Car.menu(3)
+    advance(1000)
+    emit("fullScreenAsked()")
+    place(4)
+    check("CarPlay starts after it", until(lambda: props["live"] == 2 and drawn.get("n", 0) > 5, 6000) and not Car.asked_menu,
+          (props, Car.asked_menu))
+
+
+def camera_clock():
+    connected()
+    live()
+    symbols = (OUT / (EXE + ".map")).read_text()
+    back = int(re.search(r"\s+camera_back\s+([0-9a-f]+)\s", symbols)[1], 16)
+    for shift in range(20):
+        advance(700 + shift)
+        before = camera_on(0, 600)
+        home_with(6)
+        until(lambda: u32(back) == 2, 2000)
+        Car.on_read = lambda a: setattr(Car, "yield_after_read", True)
+        until(lambda: u32(back) != 2, 1500)
+        advance(45)
+        Car.on_read = None
+        Car.yield_after_read = False
+        check("a return that the shell takes while the worker looks stays noted", u32(back) == 3, (shift, u32(back)))
+        place(4)
+        requests.clear()
+        check("and CarPlay is back", until(lambda: props["live"] == 2 and drawn["n"] > before + 5, 5000), props)
+
+
 def camera_loan_busy():
     connected()
     live()
@@ -4984,7 +5170,8 @@ def cameraidle():
     place(4)
     advance(1000)
     check("a camera cannot relaunch a session that never displayed video", not requests
-          and not props["requested"] and not props["pictureHeight"] and not Car.says, props)
+          and not props["requested"] and not props["pictureHeight"] and Car.says == [6] and not Car.asked_menu,
+          (props, Car.says, Car.asked_menu))
 
 
 def cameradenied():

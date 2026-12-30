@@ -97,7 +97,7 @@ static int allow_display_claim(void)
 {
   if (usb_waiting())
     return allow_prevention() && !draining && dipo_usb_ready(!!dipo_st.stream) && allow_prevention();
-  return is_requested() && !layout_pending;
+  return is_requested() && !layout_pending && !dipo_cover_last();
 }
 
 int carplay_is_connecting(void)
@@ -165,7 +165,7 @@ __attribute__((noinline)) static void track_camera(u32 now)
     state = CAMERA_OVER;
   } else if (state != CAMERA_ON) {
     if (dipo_st.status != camera_source.status) camera_selected = 0;
-    if (now - camera_at >= CAMERA_RETURN_MS) state = CAMERA_NONE;
+    if ((int)(now - camera_at) >= CAMERA_RETURN_MS) state = CAMERA_NONE;
   }
   if (dipo_st.status <= SAID_CALL) shown = 0;
   set_camera(before, state);
