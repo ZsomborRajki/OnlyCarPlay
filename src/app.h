@@ -42,7 +42,6 @@ enum {
 enum {
   CARPLAY_LIVE_NO_TOUCH = -7,
   CARPLAY_LIVE_RESTORE_FAILED = -6,
-  CARPLAY_LIVE_INTERRUPTED = -5,
   CARPLAY_LIVE_NO_DECODER = -4,
   CARPLAY_LIVE_NO_PICTURE = -3,
   CARPLAY_LIVE_NO_ANSWER = -2,
@@ -51,6 +50,12 @@ enum {
   CARPLAY_LIVE_ASKING = 1,
   CARPLAY_LIVE_ACTIVE = 2,
   CARPLAY_LIVE_PAUSED = 3
+};
+
+enum {
+  CARPLAY_STOP,
+  CARPLAY_AGAIN,
+  CARPLAY_TAPPED
 };
 
 extern volatile int carplay_link;
@@ -75,9 +80,7 @@ int carplay_take_camera_return(void);
 int carplay_lends(int full_phone);
 int carplay_usb_reconnecting(void);
 int carplay_usb_preventing(void);
-int carplay_can_reset(void);
-int carplay_resetting(void);
-void carplay_reset(void);
+int carplay_page_black(void);
 int carplay_shutdown(void);
 
 enum {

@@ -48,18 +48,16 @@ STORIES = [
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
     "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
-    "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand", "manual_try_again_retry",
+    "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
-    "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "gone", "gone_full", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
     "touchhistory",
     "library",
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
-    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended",
-    "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
-    "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
+    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "faster", "clock", "swipes", "broken", "early", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
@@ -91,7 +89,8 @@ STORIES = [
     "cameracancel", "cameraunplug", "callhidden", "cameraagain", "cameraother",
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
-    "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
+    "camerasilent", "cameraslowgrant", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_camera",
+    "other_app", "left_unanswered_home", "left_unanswered_cancel", "home_in_pause", "black_page", "black_page_stock", "black_page_other", "black_page_again", "cameranewinput", "camerabounce",
     "camera_dismiss_fast", "camera_dismiss_mid",
     "camera_dismiss_usb", "camera_dismiss_adapter", "camera_dismiss_slow", "camera_dismiss_stock",
     "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout",
@@ -117,8 +116,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
-    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -131,8 +129,7 @@ STORIES = [
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
-    "slowrelease", "restart_tile",
-    "lateuiimport", "fastersteady", "es2", "renderloop", "renderloop_absent",
+    "slowrelease", "restore_tile", "restore_camera", "lateuiimport", "fastersteady", "es2", "renderloop", "renderloop_absent",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
     "guardspslimit", "guardbadlimit", "guardnulshort", "guardnulsparse",
@@ -406,6 +403,7 @@ track_frames = trace_timing or STORY in ("frame_schedule", "backlog", "backlog_w
 outputs, renders, flips = [], [], []
 frame_trace = FrameTrace()
 frame_trace.unit = 0x84C1
+guard_works = [False]
 guard_fails = [1 if STORY == "guardretry" else 0]
 camera_on_read = [False]
 exiting, exit_state = 0, {}
@@ -419,8 +417,9 @@ props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
+ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|start-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
     re.I,
 )
 
@@ -700,6 +699,10 @@ def on_call(_uc, at, _size, _):
         raise AssertionError("unexpected process control")
     elif n == "WaitForSingleObject":
         e, ms = arg(0), arg(1)
+        if files[e] in ("DiPO.exe", ENDED):
+            assert not ms
+            uc.reg_write(R[0], 0 if files[e] == ENDED else 258)
+            return
         if STORY == "pendingqueue" and files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.stream and Car.says == [3]:
             Car.put(0xD0390, 3)
         if files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.locked:
@@ -755,7 +758,7 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if STORY == "nomarker" and name.endswith("full-try") or STORY == "resumed_read_only" and name.endswith("start-try"):
+                if STORY == "resumed_read_only" and name.endswith("start-try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
@@ -868,7 +871,7 @@ def on_call(_uc, at, _size, _):
             worker = {256 * 1024: "decoder", 128 * 1024: "pictures"}.get(arg(1))
         if (STORY == "boot_worker_failed" and arg(1) == 128 * 1024) or (STORY == "boot_touch_failed" and not arg(1)):
             pass
-        elif STORY == "noguard" and "DIPOQUEUEMEM" in files.values():
+        elif STORY == "noguard" and not guard_works[0] and "DIPOQUEUEMEM" in files.values():
             pass
         elif guard_fails[0] and "DIPOQUEUEMEM" in files.values():
             guard_fails[0] -= 1
@@ -975,6 +978,8 @@ def on_call(_uc, at, _size, _):
         assert arg(2) == Car.ID
         r = 0 if STORY == "closed" else handle("DiPO.exe")
         last_error = 5
+    elif n in ("ReadProcessMemory", "WriteProcessMemory") and files.get(arg(0)) == ENDED:
+        last_error = 6
     elif n == "ReadProcessMemory" and arg(0) == Library.SELF:
         data = Library.look(arg(1), arg(3))
         if data is not None:
@@ -1058,15 +1063,16 @@ def on_call(_uc, at, _size, _):
             elif STORY == "readtake":
                 Car.car_takes(0)
             elif STORY == "readscreen":
-                Car.put(0xD03A8, Car.SCREEN + 0x400)
+                Car.moves(0xD03A8)
             elif STORY == "readsession":
                 Car.put(0xD0390, 3)
             elif STORY == "readchanged":
                 Car.put(Car.CLIENT + 0x160, 999, 888)
             elif STORY == "readprocess":
-                running.insert(2, "replacement.exe")
+                Car.ends()
+                Car.starts()
             elif STORY == "readinput":
-                Car.put(0xD03AC, Car.INPUT + 0x400)
+                Car.moves(0xD03AC)
         elif Car.lives and Car.LOW <= a and a + size <= Car.HIGH:
             uc.mem_write(arg(2), bytes(Car.mem[a:a + size]))
             w32(arg(4), size)
@@ -1576,6 +1582,32 @@ class Car:
         Car.put(Car.SCREEN + 0x1C, 0)
         Car.stop()
 
+    def moves(pointer):
+        old = Car.get(pointer)
+        Car.mem[old + 0x400:old + 0x600] = Car.mem[old:old + 0x200]
+        Car.put(pointer, old + 0x400)
+
+    def ends():
+        Car.lives = False
+        running.remove("DiPO.exe")
+        files.update({h: ENDED for h, f in files.items() if f == "DiPO.exe"})
+        threads[:] = [t for t in threads if not t.foreign]
+        Car.stream, Car.player, Car.at, Car.todo = False, "none", {}, []
+
+    def starts():
+        ring = bytes(uc.mem_read(Car.DATA, 24)) if "DIPOQUEUEMEM" in files.values() else None
+        running.append("DiPO.exe")
+        Car.ID = 0x100 + len(running) - 1
+        Car.lives = True
+        Car.unplug()
+        Car.begin()
+        if ring:
+            uc.mem_write(Car.DATA, ring)
+        if Library.there:
+            uc.mem_write(Library.ROOM, bytes(Library.END - Library.ROOM))
+            Library.room_at = Library.ROOM
+            Library.server()
+
     def phone(): return Car.get(Car.SESSION) in (3, 4)
 
     def round():
@@ -1622,7 +1654,7 @@ class Car:
 
     def menu(v):
         Car.waits = False
-        w32(Car.QUEUE + 20, 0, v)
+        w32(Car.QUEUE + 20, 0x1E0000, v)
         Car.event(lambda: Car.said(v))
 
     def said(v):
@@ -2899,9 +2931,12 @@ def resumed_guard():
     else:
         plays_in_full()
     for _ in range(2):
+        for _ in range(2):
+            relaunch(killed=True, initial_state=2, by_unit=True)
+            check("the start after a bad one tries again by itself", until(lambda: requests, 3000) and marked == [True], marked)
         relaunch(killed=True, initial_state=2, by_unit=True)
         advance(20000)
-        check("the start after a bad one asks for nothing", not requests and not start_mark(), (requests, props))
+        check("the start after three bad ones asks for nothing", not requests and not start_mark(), (requests, props))
         place(3)
         check("and opens by hand as before", until(lambda: requests, 1500) and marked == [False], marked)
         place(2)
@@ -2913,9 +2948,9 @@ resumed_guard_late = resumed_guard
 
 
 def resumed_guard_tile():
-    put(HOME + "data\\start-try", b"1")
+    put(HOME + "data\\start-try", b"3")
     resumed(initial_state=3, wait_ms=20000)
-    check("an open tile is quiet after a bad start, too", not requests and not start_mark(), requests)
+    check("an open tile is quiet after three bad starts, too", not requests and not start_mark(), requests)
     emit("fullScreenAsked()")
     check("its button works", len(requests) == 1 and marked == [False], marked)
     plays_in_full()
@@ -3029,9 +3064,11 @@ def usb_native_first():
     elif kind != "after":
         place(7)
     advance(2500)
-    check("the app hands back stock size without a hidden claim or fullscreen request",
-          not props["requested"] and not Decoder.given and not requests and picture_size() == Car.UNIT and
-          not any(a in (Car.ASK, Car.ASK_KIND, Car.ASK_NOT) for a, _ in Car.written), props)
+    black = kind not in ("home", "cancel", "camera", "call")
+    check("the app hands back stock size without a hidden claim, and asks for the screen where the page is black",
+          not props["requested"] and not Decoder.given and len(requests) in ((1, 2, 3) if black else (0,)) and
+          picture_size() == Car.UNIT and
+          not any(a in (Car.ASK, Car.ASK_KIND, Car.ASK_NOT) for a, _ in Car.written), (requests, props))
     if kind in ("first", "transition", "slow", "will", "after", "stream"):
         check("the native page receives exactly one stream without restarting an existing one",
               Car.stream and Car.get(Car.STATUS) == 3 and Car.get(owner) == 3 and
@@ -3183,8 +3220,8 @@ def usb_early():
         usb_interruption(kind)
         advance(2300 if kind == "rival" else 700)
         check("leaving before a request releases the temporary owner and sizes",
-              not Car.get(owner) and picture_size() == Car.UNIT and not Car.says and not Car.asked_phone and not requests,
-              (props, Car.get(owner), Car.says))
+              not Car.get(owner) and picture_size() == Car.UNIT and not Car.says and not Car.asked_phone and
+              not requests, (props, Car.get(owner), Car.says))
         if kind == "shutdown":
             check("shutdown does not wait for an unrequested stream", exit_state.get("rc") == 0, exit_state)
             return
@@ -3192,8 +3229,8 @@ def usb_early():
             place(7)
         check("factory takeover is available again", not usb_spontaneous())
         advance(1500)
-        check("no hidden recovery follows factory takeover",
-              not requests and not props["requested"] and not props["pictureHeight"] and not Car.says, props)
+        check("only the black page asks for the screen after factory takeover", len(requests) in ((0,) if kind == "rival" else (1, 2, 3)) and
+              not props["requested"] and not props["pictureHeight"] and not Car.says, (requests, props))
         return
     Car.picture_delay = 0
     check("the first spontaneous word cannot trigger the native page", usb_spontaneous())
@@ -3402,7 +3439,8 @@ def usb_gap():
         if kind in ("home", "hidden", "timeout", "factory"):
             check("factory CarPlay can use the next phone stream", not usb_spontaneous())
             advance(1500)
-            check("the native page stays on screen", not requests and Car.says == [3] and not props["requested"], props)
+            check("the native page is black, and the app asks for the screen", len(requests) in (1, 2, 3) and
+                  Car.says == [3] and not props["requested"], (requests, props))
         return
     advance(loss + (450 if kind == "fast" else 1534) - now)
     check("no scheduled claim follows a silent splash", len(Car.asked_phone) == count and Car.says == [3] and
@@ -3801,10 +3839,9 @@ def autolaunch_slow_transition():
     check("first request fires cleanly after slow transition settles",
           len(requests) == 1 and 350 <= requests[0] - did_at <= 400 and props.get("launching") == 1,
           (requests, did_reports, props))
-    advance(5200)
-    check("full retry budget runs from the first actual send before timing out",
-          len(requests) == 4 and all(b - a >= 1000 for a, b in zip(requests, requests[1:])) and
-          props.get("launching") == 0 and not Car.written and not Car.says, (requests, props))
+    advance(3100)
+    check("the pauses run from the first actual send", [round((b - a) / 1000) for a, b in zip(requests, requests[1:])] == [1, 2] and
+          props.get("launching") == 1 and not Car.written and not Car.says, (requests, props))
 
 
 def autolaunch_slow_expand():
@@ -3819,38 +3856,6 @@ def autolaunch_slow_expand():
     check("direct expansion before any request went out starts CarPlay instead of being treated as late",
           not requests and until(lambda: props.get("live") == 2 and "at" in drawn, 5000),
           (requests, props))
-
-
-def manual_try_again_retry():
-    put(HOME + "data\\full-try")
-    start(before=Car.connect, initial_state=3, wait_ms=900)
-    place(4)
-    advance(1000)
-    check("interrupted start enters error -5 without DiPO writes",
-          not Car.written and now_is("live", "requested") == (-5, 0), props)
-    place(3)
-    advance(1000)
-    requests.clear()
-    check("returning to tile after error -5 stays idle without auto-requesting",
-          not requests and now_is("live", "launching") == (-5, 0), (requests, props))
-    emit("fullScreenAsked()")
-    check("tapping tile Try again sends immediately",
-          len(requests) == 1 and props.get("launching") == 1, (requests, props))
-    advance(250)
-    check("pre-existing error -5 does not clear an explicit tile Try again request",
-          len(requests) == 1 and props.get("launching") == 1, (requests, props))
-    advance(900)
-    check("dropped explicit tile Try again request retries automatically",
-          len(requests) == 2 and requests[1] - requests[0] >= 1000 and props.get("launching") == 1,
-          (requests, props))
-    place(4)
-    advance(1000)
-    check("granting full screen after tile Try again still blocks automatic playback until confirmed",
-          len(requests) == 2 and now_is("live", "requested", "launching") == (-5, 0, 0) and
-          not Car.written and not Car.says, (requests, props))
-    press(2, 1)
-    check("explicit Try again in full screen starts CarPlay",
-          until(lambda: props.get("live") == 2 and "at" in drawn, 5000), props)
 
 
 def autolaunch_reopen_after_did():
@@ -3931,12 +3936,12 @@ def autolaunch_timeout():
     check("initial auto full-screen request sent after settle",
           len(requests) == 1 and shows and 350 <= requests[0] - shows[0] <= 400 and props.get("launching") == 1,
           (requests, shows, props))
-    advance(5200)
-    check("unanswered full-screen request retries a bounded number of times then times out cleanly without DiPO writes",
-          len(requests) == 4 and all(b - a >= 1000 for a, b in zip(requests, requests[1:])) and
-          props.get("launching") == 0 and not Car.written and not Car.says, (requests, props))
-    advance(2000)
-    check("expired auto full-screen request does not keep retrying", len(requests) == 4, requests)
+    advance(260000)
+    pauses = [b - a for a, b in zip(requests, requests[1:])]
+    check("an unanswered full-screen request is repeated with growing pauses, without DiPO writes",
+          len(pauses) == 9 and all(ms <= pause < ms + 400 for pause, ms in
+                                   zip(pauses, (1000, 2000, 4000, 8000, 16000, 32000, 64000, 64000, 64000))) and
+          props.get("launching") == 0 and not Car.written and not Car.says, (pauses, props))
 
 
 def manual_full_retry():
@@ -3948,7 +3953,7 @@ def manual_full_retry():
     check("manual Open full screen fires immediately",
           len(requests) == 1 and props.get("launching") == 1, (requests, props))
     advance(1100)
-    check("unanswered manual Open full screen retries once a second",
+    check("unanswered manual Open full screen begins with short pauses again",
           len(requests) == 2 and requests[1] - requests[0] >= 1000 and props.get("launching") == 1, (requests, props))
     place(4)
     check("granting full screen after manual retry starts CarPlay automatically",
@@ -3958,12 +3963,9 @@ def manual_full_retry():
 def autolaunch_late_grant():
     autolaunch_timeout()
     place(4)
-    advance(1000)
-    check("late layout grant leaves playback and DiPO sizing idle",
-          not props["requested"] and not Car.written and not Car.says, props)
-    press(2, 1)
-    check("explicit Open CarPlay can start after a late grant",
-          until(lambda: now_is("requested", "size") == (1, 2), 1500), props)
+    check("a late full screen starts CarPlay by itself", until(lambda: now_is("requested", "size") == (1, 2), 1500), props)
+    Car.connect()
+    live()
 
 
 def show():
@@ -4382,7 +4384,7 @@ def camera_grant_nogl():
         if kind != "late":
             press(2, 0)
         advance(6400)
-        check("the original request has ended", len(requests) == (4 if kind == "late" else 1) and not props["requested"] and
+        check("no request but the first is needed, or it is repeated", len(requests) == (3 if kind == "late" else 1) and not props["requested"] and
               not Car.stream and not Car.get(owner), (requests, props))
         if kind == "cancel":
             return
@@ -4394,8 +4396,8 @@ def camera_grant_nogl():
         advance(600)
         place(3)
     advance(6500)
-    if kind in ("ipc", "reopen"):
-        check("the return or a new manual request plays", drawn["n"] > before and props["pictureHeight"] == 856 and
+    if kind in ("ipc", "reopen", "late"):
+        check("the return, a late grant or a new manual request plays", drawn["n"] > before and props["pictureHeight"] == 856 and
               len(requests) == asked, (requests, props))
         return
     check("a late or unusable grant shows no picture", len(requests) == asked and drawn["n"] == before and not Car.stream and
@@ -4483,11 +4485,10 @@ def camera_home_retry():
     camera_on()
     home_with(3)
     advance(9000)
-    check("requests that are never granted end like those of a normal launch", len(requests) == 6 and
+    check("requests that are never granted are repeated like those of a normal launch", len(requests) == 6 and
           now_is("requested", "live", "launching") == (0, 0, 0) and not_black(), (requests, props))
     place(4)
-    advance(1000)
-    check("a late grant shows the launcher only", now_is("requested", "layoutState") == (0, 4), props)
+    comes_back("a late grant", 4000)
 
 
 def camera_idle_tile():
@@ -4700,12 +4701,14 @@ def camera_home_late():
     camera_on()
     home_with(3)
     advance(9000)
-    count = len(requests)
     camera_on()
+    count = len(requests)
+    advance(9000)
+    check("nothing is asked for during the next camera", len(requests) == count and not_black(), (requests, props))
     Car.menu(3)
-    advance(6000)
-    check("a camera long after the return was given up leaves the tile alone",
-          len(requests) == count and not props["requested"] and not_black(), (requests, props))
+    check("the full screen is asked for again after it", until(lambda: len(requests) > count, 9000), (requests, props))
+    place(4)
+    comes_back("the second camera", 4000)
 
 
 def camera_call():
@@ -4861,8 +4864,7 @@ def camera_loan_lost():
     camera_on()
     place(3)
     advance(500)
-    Car.lives = False
-    running.remove("DiPO.exe")
+    Car.ends()
     advance(3000)
     check("DiPO ends during the camera: no request, no session", not requests and not props["requested"] and
           props["car"] <= 0, (requests, props))
@@ -5099,17 +5101,22 @@ cameraswitch = camerasilent = cameralate
 
 
 def cameraidle():
-    connected()
+    start(initial_state=4)
+    advance(600)
     Car.menu(0)
     advance(700)
     place(2)
-    Car.menu(3)
+    if STORY != "cameraidle":
+        Car.connect()
     advance(3000)
+    Car.menu(3)
+    check("the camera does not end the wait for the iPhone", until(lambda: requests, 2000) and not Car.asked_menu,
+          (requests, props, Car.says, Car.asked_menu))
     place(4)
-    advance(1000)
-    check("a camera cannot relaunch a session that never displayed video", not requests
-          and not props["requested"] and not props["pictureHeight"] and Car.says == [6] and not Car.asked_menu,
-          (props, Car.says, Car.asked_menu))
+    comes_back("a camera before the iPhone", 9000, plug=STORY == "cameraidle")
+
+
+cameraearly = cameraidle
 
 
 def cameradenied():
@@ -5125,7 +5132,7 @@ def cameradenied():
     if STORY == "cameraread":
         Car.failed_reads = 0
     if STORY == "cameranewinput":
-        Car.put(0xD03AC, Car.INPUT + 0x400)
+        Car.moves(0xD03AC)
     Car.menu(2 if STORY == "cameraother" else 3)
     if STORY == "cameraagain":
         advance(70)
@@ -5141,15 +5148,14 @@ def cameradenied():
     says = {"cameranewinput": [3, 3], "cameraother": [3], "cameraunplug": [3], "cameraread": [3]}.get(STORY, [3, 6])
     count = int(STORY in ("cameradenied", "cameraagain", "camerabadlayout"))
     advance(7500)
-    check("the request budget expires and the session is cleaned up",
-          len(requests) == count and not props["requested"] and not props["pictureHeight"]
-          and props["live"] == (-6 if STORY == "cameraread" else 0)
+    check("the bar asks at most once and the session is cleaned up",
+          len(requests) == count and not props["requested"] and not props["pictureHeight"] and props["live"] == 0
           and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
           and Car.says == says and not props["covered"] and Decoder.freed == 1, (props, Car.says, requests))
-    place(4)
-    advance(1000)
-    check("a later layout cannot restart the session", not props["requested"] and
-          drawn["n"] == before and Car.says == says and len(requests) == count, props)
+    check("nothing was drawn meanwhile", drawn["n"] == before)
+    if STORY != "camerabadlayout":
+        place(4)
+        comes_back("a later full view", 6000, touch=STORY != "cameranewinput")
 
 
 cameracancel = cameraunplug = callhidden = cameraagain = cameraother = cameradenied
@@ -5165,14 +5171,37 @@ def jam():
     check("the player never received a fragmented frame", Car.played == 0)
 
 
+def comes_back(after, ms, plug=False, touch=True):
+    if plug:
+        check("the app waits for the iPhone after " + after, until(lambda: props["car"] == 1 and props["size"] == 2, 4000), props)
+        Car.connect()
+    frames = drawn.get("n", 0)
+    check("CarPlay is back without a tap after " + after,
+          until(lambda: now_is("live", "requested", "pictureHeight") == (2, 1, Car.size and Car.size[1]) and
+                drawn.get("n", 0) > frames + 5, ms), (props, Car.says, Car.asked_phone))
+    if touch and Car.size[1] == 856:
+        check("and touch works after " + after, tap())
+
+
+def leaves(gone, since):
+    late = [(hex(a), n) for a, n in Car.written[since:] if gone <= a < gone + 0x200]
+    check("nothing is written into what DiPO.exe has let go", not late, late)
+
+
 def silent():
     Car.answers = False
     connected()
     check("DiPO.exe does not answer", until(lambda: props["live"] == -2, 8000), props)
     check("the screen's owner is as before, and the queue is free", Car.get(Car.SCREEN + 0x1C) == 0 and u32(Car.QUEUE + 16) == 0)
-    previous = list(Car.written)
-    advance(5000)
-    check("it is not tried again by itself", Car.written == previous and not props["requested"])
+    asks = []
+    for _ in range(3):
+        before = Car.says.count(3)
+        until(lambda: props["requested"], 70000)
+        asks.append(now)
+        check("it is tried again by itself", until(lambda: props["live"] == -2, 9000) and Car.says.count(3) >= before, props)
+    check("with growing pauses", asks[2] - asks[1] > asks[1] - asks[0] > 2000, asks)
+    Car.answers = True
+    comes_back("a time without an answer", 30000)
 
 
 def nothing():
@@ -5180,41 +5209,49 @@ def nothing():
     connected()
     check("the phone sends nothing: three tries, then it is said", until(lambda: props["live"] == -3, 60000) and Car.says == [3, 6] * 3, (props, Car.says))
     check("no decoder was asked for", Decoder.comp == 0)
+    Car.phone_sends = True
+    comes_back("a phone that sent nothing", 9000)
 
 
 def gone():
     connected()
     live()
-    Car.lives = False
-    running.remove("DiPO.exe")
+    Car.ends()
+    if STORY == "gone_full":
+        w32(Car.DATA + 12, Car.RING - 8, 0, 1)
     advance(3000)
-    check("unconfirmed display restoration retains the lease", owned_mutexes["CarPlayCoreOwner"] == 1, owned_mutexes)
-    check("losing the active process surfaces an unconfirmed restore", now_is("car", "live", "requested") == (-1, -6, 0)
-          and Decoder.freed == 1, props)
-    changes_before = list(Car.written)
-    Car.lives = True
-    running.insert(2, "DiPO.exe")
-    Car.stop()
-    Car.begin()
-    Car.connect()
-    press(2, 1)
-    advance(5000)
-    check("old session handles are never reused for a replacement process", now_is("car", "live") == (-1, -6)
-          and Car.written == changes_before, props)
+    check("DiPO.exe ends during playback: nothing is left of it, nor of the picture",
+          now_is("car", "live", "requested") == (0, 0, 0) and Decoder.freed == 1 and ENDED not in files.values() and
+          owned_mutexes["CarPlayCoreOwner"] == 0 and not_black(), (props, owned_mutexes))
+    advance(20000)
+    Car.starts()
+    comes_back("the new DiPO.exe", 9000, plug=True)
+
+
+gone_full = gone
+
+
+def gone_refused():
+    connected()
+    live()
+    Car.blocked_write = Car.THREAD + 0xF0
+    place(3)
+    check("a touch area cannot be put back", until(lambda: props["live"] == -6, 3000), props)
+    Car.ends()
+    Car.blocked_write = None
+    advance(3000)
+    Car.starts()
+    check("the new DiPO.exe has nothing to put back, and the tile can be used", until(lambda: now_is("car", "live") == (1, 0), 5000), props)
 
 
 def idleloss():
     start(initial_state=2)
-    Car.lives = False
-    running.remove("DiPO.exe")
+    Car.ends()
     advance(3000)
     check("idle process loss releases the process and owner handles",
-          "DiPO.exe" not in files.values() and owned_mutexes.get("CarPlayCoreOwner") == 0, owned_mutexes)
+          ENDED not in files.values() and owned_mutexes.get("CarPlayCoreOwner") == 0, owned_mutexes)
     check("an idle loss needs no rollback", now_is("car", "live") == (0, 0) and not Car.written, props)
-    Car.lives = True
-    running.insert(2, "DiPO.exe")
-    Car.stop()
-    Car.begin()
+    Car.starts()
     Car.connect()
     check("idle discovery can recover without changing CarPlay", until(lambda: props["car"] == 2 and props["size"] == 0, 5000)
           and not Car.written and not Car.says, props)
@@ -5246,16 +5283,9 @@ def back():
 def busy():
     connected_settling()
     Car.slow = 9000
-    check("an accepted request without a confirmed release blocks retries",
+    check("an accepted request without a confirmed release is reported",
           until(lambda: now_is("live", "car", "requested") == (-6, -1, 0), 8000) and Car.says == [3], props)
-    advance(9000)
-    Car.menu(2)
-    advance(3000)
-    check("late as it is, it does not ask the phone any more, and the unit's own CarPlay does not come up", not Car.asked_phone and not Car.asked_menu and Car.get(Car.SCREEN + 0x1C) == 0, (Car.asked_phone, Car.says))
-    before = len(Car.written)
-    press(2, 1)
-    advance(1500)
-    check("a delayed acknowledgement cannot restart iPlayView", now_is("live", "requested") == (-6, 0) and len(Car.written) == before)
+    comes_back("an answer that comes seconds late", 9000)
 
 
 def unaccepted():
@@ -5264,11 +5294,7 @@ def unaccepted():
     check("an unaccepted request reports a timeout", until(lambda: props["live"] == -2, 8000) and not Car.says, props)
     check("a timeout restores ownership and both display sizes", Car.get(Car.SCREEN + 0x1C) == 0 and
           picture_size() == Car.UNIT and told() == Car.UNIT[:4])
-    advance(9000)
-    Car.menu(6)
-    advance(3000)
-    check("again nothing comes up", not Car.asked_phone and not Car.asked_menu)
-    live()
+    comes_back("a time in which the unit took no request", 60000)
 
 
 def leave():
@@ -5278,7 +5304,6 @@ def leave():
     advance(3000)
     check("the page is ended: the next iPhone gets the car's own size", picture_size() == Car.UNIT and told() == Car.UNIT[:4], (picture_size(), told()))
     check("and the program does end cleanly with cluster restored", gui not in threads and (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS)
-    check("no mark is left", not os.path.exists(real(HOME + "data\\full-try")))
 
 
 def autolaunch_direct_hide():
@@ -5426,8 +5451,8 @@ def replaced():
     Car.put(Car.INPUT + 0xC, *area)
     press(2, 0)
     advance(1500)
-    check("iPlayView does not overwrite changed Sensus touch data", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area)
-    check("a conflicting touch restore is reported", now_is("requested", "live", "car") == (0, -6, -1), props)
+    check("iPlayView does not overwrite changed Sensus touch data, and is ready",
+          struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area and now_is("requested", "live", "car") == (0, 0, 2), props)
 
 
 def exitwaiting():
@@ -5438,7 +5463,7 @@ def exitwaiting():
     host_quit()
     advance(2600)
     check("quitting with no iPhone restores settings and exits", picture_size() == Car.UNIT and gui not in threads
-          and not Car.says and not os.path.exists(real(HOME + "data\\full-try")))
+          and not Car.says)
 
 
 def quietcamera():
@@ -5452,18 +5477,22 @@ def quietcamera():
     check("layout changes cannot request focus over the camera", len(activations) == before, activations)
     Car.menu(6)
     advance(700)
-    check("a cleared camera cannot start a session", props["covered"] == 0 and not Car.says and not Car.written)
+    check("the full view goes on after the camera", props["covered"] == 0 and props["requested"] and
+          picture_size() == Car.OURS and not Car.says, props)
 
 
 def touchfail():
     Car.blocked_write = Car.THREAD + 0xF0
     connected()
     advance(4000)
-    check("a failed touch placement prevents playback", (props["car"], props["live"], props["requested"]) == (-1, 0, 0)
-          and "at" not in drawn and not Car.fingers, props)
+    check("a failed touch placement prevents playback", "at" not in drawn and not Car.fingers and
+          props["live"] <= 1, props)
     check("partial touch placement is undone", all(struct.unpack_from("<4I", Car.mem, a) == (10, 424, 748, 480)
           for a in (Car.INPUT + 0xC, Car.THREAD + 0xF0)))
-    check("size restored after failed touch placement", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    check("size restored after failed touch placement", until(lambda: not props["requested"] and
+          picture_size() == Car.UNIT and told() == Car.UNIT[:4], 9000))
+    Car.blocked_write = None
+    comes_back("a touch area that could not be set", 70000)
 
 
 def nosettings():
@@ -5478,7 +5507,10 @@ def noguard():
     connected()
     advance(2000)
     check("no screen request without a running frame guard", props["live"] == -1 and not Car.says, props)
-    check("stock geometry restored after a guard failure", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
+    check("stock geometry restored after a guard failure", until(lambda: not props["requested"] and picture_size() == Car.UNIT and
+          told() == Car.UNIT[:4], 3000))
+    guard_works[0] = True
+    comes_back("a guard that could not start", 30000)
 
 
 def noshader():
@@ -5592,12 +5624,10 @@ def pendingreset():
     connected()
     check("Home interrupts an acknowledged start", until(lambda: Car.asked_phone, 2000) and not Car.stream)
     place(3)
-    advance(2000)
-    check("bounded cleanup exposes Restart before the grant",
-          now_is("live", "canRestart", "stopping") == (-6, 1, 0) and Car.says == [3, 6] and not Car.stream, props)
-    press(6, 1)
-    advance(400)
-    check("Restart clears the warning while still in tile", now_is("live", "requested", "layoutState") == (0, 0, 3), props)
+    check("the unanswered start is not over at once", until(lambda: now_is("live", "stopping") == (-6, 0), 2000) and
+          Car.says == [3, 6] and not Car.stream, props)
+    check("but two seconds later, by itself", until(lambda: props["live"] == 0, 2400) and
+          now_is("requested", "layoutState", "car") == (0, 3, 2), props)
     unplug = STORY == "pendingresetunplug"
     if unplug:
         Car.unplug()
@@ -5605,9 +5635,7 @@ def pendingreset():
     host_quit()
     advance(400)
     check("only a confirmed disconnect clears the unanswered start on exit",
-          exit_state.get("rc") == (0 if unplug else 1) and not Car.stream, exit_state)
-    advance(2200)
-    check("the delayed grant still runs for a connected phone", Car.stream == (not unplug) and Car.says == [3, 6])
+          exit_state.get("rc") == (0 if unplug else 1) and Car.says == [3, 6], exit_state)
 
 
 pendingresetunplug = pendingreset
@@ -5627,25 +5655,20 @@ def pendingresetinput():
     elif not gap:
         Car.put(0xD03AC, Car.INPUT + 0x100)
     advance(1800)
-    check("the unreconciled grant permits Restart",
-          now_is("live", "canRestart", "stopping") == (-6, 1, 0) and not Car.stream, props)
-    press(6, 1)
-    advance(400)
-    check("Restart clears the warning without a second request",
-          now_is("live", "requested", "layoutState") == (0, 0, 3) and len(Car.asked_phone) == 1, props)
+    check("the start is not known to be over", now_is("live", "stopping") == (-6, 0) and not Car.stream, props)
+    check("the warning goes by itself without a second request", until(lambda: props["live"] == 0, 2400) and
+          now_is("requested", "layoutState") == (0, 3) and len(Car.asked_phone) == 1, props)
     unplug = STORY == "pendingresetinputunplug"
     if unplug:
         Car.unplug()
         check("the disconnect was observed", until(lambda: props["car"] == 1, 800))
     host_quit()
     advance(400)
-    check("Restart cannot certify an unverified start without a disconnect",
-          exit_state.get("rc") == (0 if unplug else 1) and not Car.stream, exit_state)
-    advance(2200)
-    check("the delayed callback runs only while connected", Car.stream == (not unplug))
-    check("no writes through an unverified claim",
-          Car.says == ([3, 6] if gap else [3]) and not any(
-              a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:]), Car.says)
+    check("only a disconnect clears an unverified start on exit", exit_state.get("rc") == (0 if unplug else 1), exit_state)
+    read = STORY == "pendingresetread"
+    check("the screen is given back only once it is known to be the app's own",
+          Car.says == ([3, 6] if gap or read else [3]) and (read or not any(
+              a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:])), Car.says)
 
 
 pendingresetread = pendingresetinputunplug = pendingresetgap = pendingresetinput
@@ -5880,6 +5903,133 @@ def unplugcluster():
           now_is("live", "requested", "stopping") == (-6, 0, 0), props)
 
 
+def black_page():
+    phone = STORY != "black_page_stock"
+    connected(first_size=phone)
+    live() if phone else live((10, 244, 748, 480))
+    Car.menu(3)
+    place(7)
+    advance(9000)
+    if not phone:
+        check("the car's own page is left alone while it can show the phone", not requests, requests)
+        return
+    pauses = [round((b - a) / 1000) for a, b in zip(requests, requests[1:])]
+    check("a black page of the car asks for the full screen, three times at most", len(requests) == 3 and pauses == [1, 2], (requests, props))
+    if STORY == "black_page_other":
+        place(2)
+        advance(9000)
+        check("another app is left alone after it", len(requests) == 3 and not props["requested"], (requests, props))
+        place(7)
+        check("the next black page asks again", until(lambda: len(requests) == 4, 2000), requests)
+    if STORY == "black_page_again":
+        for _ in range(3):
+            place(4)
+            advance(100)
+            place(7)
+            advance(9000)
+        check("nor is a page that opens again and again fought over", len(requests) == 3, requests)
+        return
+    place(4)
+    comes_back("a black page", 9000)
+
+
+black_page_stock = black_page_other = black_page_again = black_page
+
+
+def phone_left():
+    connected()
+    live()
+    advance(2000)
+    Car.car_takes(0)
+    advance(30000)
+    check("the car icon on the phone leads out of CarPlay, and it stays so", not props["requested"] and Car.says == [3] and
+          not requests, (props, Car.says))
+    Car.unplug()
+    advance(3000)
+    Car.connect()
+    comes_back("a new connection", 9000)
+
+
+def phone_left_camera():
+    Car.answers = False
+    connected()
+    check("a fault comes first", until(lambda: props["live"] == -2, 8000), props)
+    Car.answers = True
+    comes_back("a fault", 9000)
+    advance(2300)
+    Car.car_takes(0)
+    advance(3000)
+    camera_on()
+    home_with(6)
+    advance(6000)
+    check("the car icon on the phone counts after a fault, too, and after a camera", not requests and not props["requested"], (requests, props))
+
+
+def other_app():
+    connected()
+    live()
+    place(3)
+    advance(1000)
+    place(7)
+    advance(3000)
+    place(3)
+    advance(9000)
+    check("the home screen stays when another app is left", not requests and not props["requested"], (requests, props))
+    place(2)
+    advance(1000)
+    place(3)
+    check("a tile opened by hand asks for the full screen", until(lambda: requests, 1500), requests)
+
+
+def left_unanswered_home():
+    home = STORY == "left_unanswered_home"
+    Car.grant_delay = 2500
+    connected()
+    check("the driver leaves before the phone answers", until(lambda: Car.asked_phone, 2000) and not Car.stream)
+    if home:
+        place(3)
+    else:
+        press(2, 0)
+    check("the start is given back a little later", until(lambda: props["live"] == -6, 2000) and
+          until(lambda: props["live"] == 0, 5000), props)
+    advance(5000)
+    Car.menu(0)
+    advance(2000)
+    Car.menu(6)
+    advance(9000)
+    check("a camera later does not bring CarPlay back", not requests and not props["requested"], (requests, props))
+
+
+left_unanswered_cancel = left_unanswered_home
+
+
+def home_in_pause():
+    Car.answers = False
+    connected()
+    for _ in range(4):
+        check("another fault", until(lambda: props["requested"], 20000) and until(lambda: props["live"] == -2, 9000), props)
+    place(3)
+    advance(1000)
+    Car.answers = True
+    emit("fullScreenAsked()")
+    place(4)
+    check("CarPlay opened by hand does not wait for the pause of old faults", until(lambda: props["requested"], 500), props)
+
+
+def launch_covered():
+    start(initial_state=3, wait_ms=900)
+    check("the tile asks for the full screen", len(requests) == 1, requests)
+    Car.menu(0)
+    advance(9000)
+    check("the camera is not covered", len(requests) == 1 and props["covered"], (requests, props))
+    Car.menu(6)
+    check("the tile asks again after the camera", until(lambda: len(requests) == 2, 3000), (requests, props))
+    place(4)
+    advance(600)
+    Car.connect()
+    live()
+
+
 def unpluginput():
     if STORY == "unplugprevious":
         connected()
@@ -5919,9 +6069,16 @@ def unpluginput():
               Car.says == [3] and not any(a in forbidden for a, _ in Car.written[before:]),
               (Car.says, Car.written[before:]))
     if STORY in ("unplugowner", "unplugstream", "unplugread", "unplugreplace", "unplugnewscreen", "unplugconnected"):
-        check("unconfirmed recovery stays blocked",
-              now_is("car", "live", "requested", "stopping") == (-1, -6, 0, 0) and
+        Car.failed_reads = 0
+        check("nothing is shown after the disconnect", not props["pictureHeight"] and
               owned_mutexes["CarPlayCoreOwner"] == 1, props)
+        if STORY == "unplugconnected":
+            check("a stop without an input device is done", now_is("live", "car", "requested") == (0, 2, 0), props)
+            return
+        Car.mem[Car.STREAM] = 0
+        Car.put(Car.SCREEN_PTR, Car.SCREEN, Car.INPUT)
+        Car.put(Car.INPUT + 8, 0, 10, 424, 748, 480)
+        comes_back("a disconnect that could not be confirmed", 9000, plug=True)
         return
     check("confirmed teardown returns to USB wait without Home",
           now_is("car", "live", "requested", "stopping") == (1, 0, 1, 0) and
@@ -6346,6 +6503,8 @@ def refill():
         check("exhausting all returnable outputs fails cleanly without reopening on deltas",
               until(lambda: props["live"] == -4, 2500) and len(calls) == len(set(calls)) == Decoder.ports[1][4] - 1
               and Decoder.freed == 1 and not Decoder.buffers[1], props)
+        Decoder.refill = None
+        comes_back("a decoder without outputs", 9000)
     elif STORY == "refillpermanent":
         for _ in range(500):
             advance(.1)
@@ -6360,6 +6519,8 @@ def refill():
               until(lambda: props["live"] == -4, 2500) and Decoder.freed == 2 and not Decoder.buffers[1]
               and len(set(replacement)) == Decoder.ports[1][4] - 1
               and all(replacement.count(b) == 4 for b in replacement), (props, len(replacement), len(set(replacement))))
+        Decoder.refill = None
+        comes_back("two decoders without outputs", 9000)
     else:
         for _ in range(500):
             advance(.1)
@@ -6388,11 +6549,10 @@ refillhard = refillsplit = refillexhaust = refillpermanent = refillstop = refill
 
 def decoderretry():
     connected()
-    advance(3500)
-    check("the one-off initialization error is visible", Decoder.failing is None and now_is("live", "requested", "stopping") == (-4, 0, 0), props)
-    check("the failed attempt leaves factory sizing", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
-    press(2, 1)
-    check("one explicit retry brings back playback", until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
+    check("the one-off initialization error is visible", until(lambda: now_is("live", "requested", "stopping") == (-4, 0, 0), 3500) and
+          Decoder.failing is None, props)
+    check("the failed attempt leaves factory sizing", until(lambda: picture_size() == Car.UNIT and told() == Car.UNIT[:4], 500))
+    comes_back("a decoder that failed once", 9000)
     check("only one decoder and picture worker run", Decoder.starts == {"decoder": 1, "pictures": 1}, Decoder.starts)
     host_quit()
     advance(3500)
@@ -6410,9 +6570,8 @@ def missingtouch():
           until(lambda: now_is("live", "requested") == (-7, 0), 1500) and
           not Car.written and not Car.says and "at" not in drawn, props)
     touch_import_available = True
-    press(2, 1)
-    check("retry starts playback once the import is available",
-          until(lambda: now_is("live", "pictureHeight") == (2, 480), 5000), props)
+    check("playback starts by itself once the import is available",
+          until(lambda: now_is("live", "pictureHeight") == (2, 480), 9000), props)
     edge(748, 480)
 
 
@@ -6427,10 +6586,15 @@ def touchread():
     check("restore recovers the independent input rectangle", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480))
     if STORY == "touchread":
         check("a transient read failure does not discard the saved thread rectangle",
-              struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480)
-              and now_is("car", "live") == (1, 0), props)
+              until(lambda: struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480)
+                    and now_is("car", "live") == (1, 0), 3000), props)
     else:
         check("an unreadable thread is not a confirmed teardown", now_is("car", "live", "requested") == (-1, -6, 0), props)
+        Car.failed_reads = 0
+        place(3)
+        check("the thread rectangle is put back once it can be read",
+              until(lambda: struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480)
+                    and now_is("car", "live") == (1, 0), 9000), props)
 
 
 lostthread = touchread
@@ -6446,8 +6610,8 @@ def unplugstop():
         Car.blocked_read, Car.failed_reads = 0xD0390, 1000
     press(2, 0)
     advance(1500)
-    expected = (1, 0, 0) if STORY == "unplugstop" else (-1, -6, 0)
-    check("only a confirmed disconnect permits a missing thread", now_is("car", "live", "requested") == expected, props)
+    expected = {"unplugstop": (1, 0, 0), "connectedthread": (2, 0, 0)}.get(STORY, (-1, -6, 0))
+    check("a missing thread leaves nothing to put back", now_is("car", "live", "requested") == expected, props)
     check("the independent display size was restored", picture_size() == Car.UNIT and told() == Car.UNIT[:4])
 
 
@@ -6466,6 +6630,7 @@ def newinput():
     touched = {replacement + 0xC, Car.INPUT + 0xC, Car.THREAD + 0xF0}
     check("no writes through a replacement input device", not any(address in touched for address, _ in Car.written[before:]))
     check("the changed device makes recovery uncertain", now_is("live", "car", "requested") == (-6, -1, 0), props)
+    check("but not for long", until(lambda: now_is("live", "car") == (0, 2), 9000), props)
 
 
 def popuprelease():
@@ -6497,10 +6662,11 @@ def popuprelease():
         check("an overlay without release is not a successful stop", Car.stream and Car.get(Car.SCREEN + 0x1C) == 3
               and now_is("live", "car") == (-6, -1), props)
         Car.menu(6)
+        check("the screen is given back once the message is over", until(lambda: now_is("live", "car") == (0, 2), 9000) and
+              not Car.stream and not Car.get(Car.SCREEN + 0x1C) and picture_size() == Car.UNIT and
+              not props["requested"], (props, Car.says))
         place(4)
-        press(2, 1)
-        advance(1300)
-        check("the failed handoff remains visible and blocks retry", now_is("live", "requested", "covered") == (-6, 0, 0), props)
+        comes_back("a stop during a message", 6000)
 
 
 camerarelease = unknownrelease = pausedstop = pendingpopup = popuprelease
@@ -6574,9 +6740,8 @@ def statuswrite():
           now_is("live", "car", "requested") == (-6, -1, 0) and not props.get("covered") and Car.says == [3], (props, Car.says))
     check("failed menu restore still restores sizing and suppresses video",
           picture_size() == Car.UNIT and told() == Car.UNIT[:4] and "at" not in drawn)
-    Car.menu(6)
-    advance(1000)
-    check("the warning remains visible once the menu changes", props["live"] == -6 and not props.get("covered"), props)
+    Car.blocked_write = None
+    comes_back("a status that could not be written", 15000)
 
 
 def latecamera():
@@ -6700,14 +6865,12 @@ def readidle():
         press(2, 0)
     advance(1500)
     if STORY == "readfinishverify":
-        check("a missed verification read after writing the size cannot be retried",
-              not Car.on_read and not Car.failed_reads and now_is("car", "live", "requested", "canRestart") == (-1, -6, 0, 1)
-              and Car.says == [3, 6], props)
-        return
+        check("a size that was not seen to arrive is not taken as put back", now_is("car", "live") == (-1, -6), props)
+        advance(2500)
     if STORY in finish:
         check("a missed observation during finish still restores both sizes",
               not Car.on_read and not Car.failed_reads and picture_size() == Car.UNIT and told() == Car.UNIT[:4]
-              and now_is("car", "live", "requested", "canRestart") == (2, 0, 0, 0) and Car.says == [3, 6], props)
+              and now_is("car", "live", "requested") == (2, 0, 0) and Car.says == [3, 6], props)
         return
     before = len(Car.written)
     for address in (Car.SCREEN + 0x1C, Car.CLIENT + 0x2C, 0xD038C):
@@ -6740,20 +6903,25 @@ def readclientrace():
             Car.put(0xD038C, Car.CLIENT + 0x400)
             Car.mem[Car.CLIENT + 0x400:Car.CLIENT + 0x600] = Car.mem[Car.CLIENT:Car.CLIENT + 0x200]
         elif STORY == "readsettingsrace":
-            Car.put(Car.CLIENT + 0x3C, Car.CLIENT + 0x500)
+            Car.moves(Car.CLIENT + 0x3C)
         elif STORY == "readtoldrace":
-            Car.put(Car.CLIENT + 0x2C, Car.TOLD + 0x400)
+            Car.moves(Car.CLIENT + 0x2C)
         else:
             Car.put(owner, 0)
+            Car.stop()
         Car.put(Car.CLIENT + 0x160, *Car.UNIT)
         Car.on_read = None
 
     Car.blocked_read, Car.failed_reads = (Car.THREAD + 0xF0 if STORY == "readthreadrace" else owner), 1
     Car.on_read = replace
+    shown = drawn["n"]
     advance(1000)
-    check("recovery rejects a changed identity before any write or presentation",
-          not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3]
-          and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+    check("a changed identity ends the picture", not Car.on_read and not Car.failed_reads and
+          now_is("requested", "pictureHeight") == (0, 0) and drawn["n"] <= shown + 3, props)
+    gone = {"readclientrace": Car.CLIENT, "readtoldrace": Car.TOLD, "readthreadrace": Car.THREAD}.get(STORY)
+    if gone:
+        leaves(gone, before)
+    comes_back("a changed identity", 9000, touch=False)
 
 
 readthreadrace = readsettingsrace = readtoldrace = readownerrace = readclientrace
@@ -6791,9 +6959,11 @@ def readnewclient():
         Car.blocked_read, Car.failed_reads = Car.SCREEN + 0x1C, 1
     Car.on_read = replace
     advance(1000)
-    check("neither client receives writes or the previous static picture after replacement",
-          not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and len(Car.written) == before
-          and Car.says == [3] and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
+    check("the previous static picture is not shown after the client was replaced",
+          not Car.on_read and not Car.failed_reads and len(Car.sent) == 10 and
+          now_is("requested", "pictureHeight") == (0, 0), props)
+    leaves(Car.CLIENT, before)
+    comes_back("a new client", 9000, touch=False)
 
 
 readlateclient = readnewclient
@@ -6844,9 +7014,11 @@ def readinputenable():
               Car.get(enable) == 1 and Car.written[before:] == [(enable, 4)] and Car.says == [3]
               and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856), props)
     else:
-        check("late identity or owner changes block all writes and display release",
-              Car.get(enable) == 0 and len(Car.written) == before and Car.says == [3]
-              and now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), (props, Car.written[before:]))
+        check("late identity or owner changes end the picture before the input is enabled",
+              Car.get(enable) == 0 and now_is("requested", "pictureHeight") == (0, 0), (props, Car.written[before:]))
+        if "owner" not in STORY:
+            leaves(Car.INPUT if "input" in STORY else Car.THREAD, before)
+        comes_back("a late change", 9000, touch=False)
 
 
 readthreadenable = readstatusenable = readenable = readrecoverenable = readinputenable
@@ -6946,12 +7118,21 @@ def readowner():
               now_is("car", "live", "requested", "pictureHeight") == (2, 0, 0, 0)
               and Car.get(Car.SCREEN + 0x1C) == 0 and Car.says == [3] and not Car.stream, props)
         return
-    check("uncertain sessions cannot present or restart automatically",
-          now_is("car", "live", "requested", "pictureHeight") == (-1, -6, 0, 0), props)
     if STORY == "readchanged":
         check("unknown geometry is preserved", picture_size()[:2] == (999, 888))
-    elif STORY not in ("readsize", "readthread"):
-        check("no writes through unverified ownership or identity", Car.says == [3] and len(Car.written) == before)
+        return
+    if STORY in persistent:
+        check("nothing is shown while DiPO.exe cannot be read", not props["pictureHeight"], props)
+        if STORY in ("readowner", "readglobals"):
+            check("nor is a size written", not [a for a, _ in Car.written[before:] if a in (Car.CLIENT + 0x160, Car.TOLD + 0x18)])
+        Car.failed_reads = 0
+    if STORY == "readsession":
+        check("a phone that connects again is waited for", not props["pictureHeight"], props)
+        Car.put(Car.SESSION, 4)
+    if STORY == "readscreen":
+        check("a new screen object is asked without a tap", until(lambda: len(Car.asked_phone) > 1, 9000), props)
+        return
+    comes_back("a failed read", 9000, plug=STORY == "readprocess", touch=STORY != "readinput")
 
 
 readglobals = readsize = readthread = readcamera = readtake = readchanged = readowner
@@ -7369,9 +7550,26 @@ def map_gone():
     connected()
     live()
     check("map starts", map_shown())
-    Car.lives = False
-    running.remove("DiPO.exe")
+    Car.ends()
     check("DiPO.exe ends: the display is Volvo's again", until(Cluster.restored, 1500) and Map.mark("off") is None)
+
+
+def map_gone_unseen():
+    connected()
+    live()
+    check("map starts", map_shown())
+    place(3)
+    advance(2000)
+    Car.blocked_read, Car.failed_reads = Car.CLIENT_PTR, 2
+    check("DiPO.exe cannot be read, but has not ended yet", until(lambda: "DiPO.exe" not in files.values(), 1000))
+    Car.ends()
+    check("the display is Volvo's again", until(Cluster.restored, 1500))
+    Car.starts()
+    check("the next DiPO.exe is found", until(lambda: props["car"] == 1, 5000), props)
+    advance(3000)
+    check("and nothing in it leads to an address of the old one", all(u32(u32(Library.SERVER + at)) for at in (0x1C, 0x24)))
+    place(4)
+    comes_back("a DiPO.exe that was lost before it ended", 9000, plug=True)
 
 
 def map_silent():
@@ -7648,17 +7846,9 @@ def map_early_crash():
         if not Map.offered():
             break
         advance(300 if STORY == "map_early_crash_seen" else 100)
-        Car.lives = False
-        running.remove("DiPO.exe")
-        threads[:] = [t for t in threads if not t.foreign]
+        Car.ends()
         advance(4000)
-        uc.mem_write(Library.ROOM, bytes(Library.END - Library.ROOM))
-        Library.room_at = Library.ROOM
-        Car.lives = True
-        running.insert(2, "DiPO.exe")
-        Car.stop()
-        Car.begin()
-        Library.server()
+        Car.starts()
     check("DiPO.exe that ends each time an iPhone is told is not made to tell it again", attempt == 4, (attempt, props))
     check("for good only if the app saw the iPhone", (Map.mark("off") is not None) == (STORY == "map_early_crash_seen"),
           Map.mark("off"))
@@ -7674,8 +7864,7 @@ def map_swapped():
     advance(100)
     place(3)
     advance(2000)
-    check("the app has given up until Restart, and with it the map", now_is("live", "canRestart", "car") == (-6, 1, -1) and
-          Cluster.restored(), props)
+    check("the start is given up, and with it the map", now_is("live", "car") == (-6, -1) and Cluster.restored(), props)
     Car.unplug()
     advance(3000)
     Library.offers = False
@@ -7683,7 +7872,6 @@ def map_swapped():
     Car.connect()
     advance(3000)
     flips = len(Cluster.flips)
-    press(6, 1)
     advance(6000)
     check("the map of the iPhone before is neither shown nor asked for", len(Cluster.flips) == flips and not Map.asks(),
           (len(Cluster.flips) - flips, Map.asks()))
@@ -9631,21 +9819,6 @@ def early():
     Car.connect()
     live()
     check("the first iPhone after full view has the full size", Car.size == (748, 856) and now_is("car", "size") == (2, 2), (Car.size, props))
-    check("a mark says that it is being tried", os.path.exists(real(HOME + "data\\full-try")))
-    advance(60000)
-    check("and is gone after a minute", not os.path.exists(real(HOME + "data\\full-try")))
-
-
-def again():
-    put(HOME + "data\\full-try")
-    start()
-    place(4)
-    advance(1000)
-    check("an interrupted start stops auto-launch and requires explicit retry", not Car.written and now_is("live", "requested") == (-5, 0), props)
-    check("the previous marker is cleared", not os.path.exists(real(HOME + "data\\full-try")))
-    press(2, 1)
-    advance(600)
-    check("a new tap sets the size", picture_size() == Car.OURS)
 
 
 def layout():
@@ -9702,13 +9875,6 @@ def badsize():
     check("unrecognized dimensions are left alone", props["car"] == -1 and not Car.written and not Car.says, props)
 
 
-def nomarker():
-    start()
-    place(4)
-    advance(800)
-    check("no session without a recovery marker", not Car.written and not Car.says and not props["requested"], props)
-
-
 noivi = noqml = nogl = nocommand = start
 
 
@@ -9748,32 +9914,36 @@ def slowrelease():
           until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
 
 
-def restart_tile():
+def restore_tile():
     connected()
     live()
     Car.blocked_write = Car.TOLD + 0x18
     place(3)
-    advance(1800)
-    check("restore failure with healthy decoder enables Restart on tile",
-          now_is("car", "live", "canRestart") == (-1, -6, 1), props)
+    advance(9000)
+    check("a size that cannot be put back is tried again and again", now_is("car", "live") == (-1, -6), props)
     Car.blocked_write = None
-    requests.clear()
-    press(6, 1)
-    advance(600)
-    check("tapping Restart resets CarPlay and auto-requests full screen",
-          len(requests) == 1 and props["car"] == 2 and props["live"] == 0, (requests, props))
+    check("until it is back", until(lambda: now_is("car", "live") == (2, 0), 9000) and told() == Car.UNIT[:4] and
+          not requests, (requests, props))
+    emit("fullScreenAsked()")
     place(4)
-    check("CarPlay resumes automatically after Restart",
-          until(lambda: props["live"] == 2 and "at" in drawn, 5000), props)
-    Decoder.transition_delay = 4000
+    comes_back("a restore that failed for a time", 5000)
+
+
+def restore_camera():
+    connected()
+    live()
+    Car.blocked_write = Car.THREAD + 0xF0
     place(3)
-    advance(5000)
-    check("stuck OMX decoder does not allow soft Restart",
-          now_is("car", "live", "canRestart") == (-1, -6, 0), props)
-    press(6, 1)
-    advance(600)
-    check("Restart command is refused when decoder shutdown failed",
-          now_is("car", "live") == (-1, -6), props)
+    advance(3000)
+    Car.menu(0)
+    advance(1000)
+    writes = len(Car.written)
+    advance(20000)
+    check("nothing is written during the camera while a touch area waits to be put back", len(Car.written) == writes and
+          now_is("live", "covered") == (-6, 1), (Car.written[writes:], props))
+    Car.blocked_write = None
+    check("it is put back all the same", until(lambda: props["live"] == 0, 5000) and
+          struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0) == (10, 424, 748, 480), props)
 
 
 def lateuiimport():
@@ -11178,7 +11348,8 @@ def rival_poll_read():
         Car.on_read = None
         Car.blocked_read, Car.failed_reads = address, 1
         if STORY == "rival_changed_pid":
-            running.insert(2, "replacement.exe")
+            Car.ends()
+            Car.starts()
         elif STORY == "rival_changed_input":
             Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
 
@@ -11188,10 +11359,15 @@ def rival_poll_read():
     if STORY == "rival_stop_read":
         press(2, 0)
     if STORY in ("rival_changed_pid", "rival_changed_input"):
-        check("a changed process or input still prevents rollback through stale state",
-              until(lambda: now_is("car", "live", "requested", "stopping") == (-1, -6, 0, 0), 1000) and
-              not Car.on_read and not Car.failed_reads and len(Car.written) == before and Car.says == [3] and
-              owned_mutexes["CarPlayCoreOwner"] == 1, (props, Car.written[before:]))
+        advance(1000)
+        check("a changed process or input still prevents rollback through stale state", not props["requested"] and
+              not Car.on_read and not Car.failed_reads and Car.says == [3], (props, Car.written[before:]))
+        if STORY == "rival_changed_pid":
+            check("a changed process is not written to", len(Car.written) == before, Car.written[before:])
+        else:
+            leaves(Car.INPUT, before)
+        check("then the rival gets the display", until(lambda: props["car"] == -3, 9000) and
+              owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
         return
     check("a verified retry yields promptly after a missed read",
           until(lambda: props["car"] == -3, 3100 if STORY == "rival_restore_read" else 1100) and
@@ -11205,9 +11381,11 @@ def rival_poll_read():
           props["car"] == -3 and len(Car.written) == writes and Car.says == [3, 6] and
           owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says))
     running.remove("Lysview.exe")
-    check("the same process reconnects without automatically reclaiming the display",
-          until(lambda: props["car"] == 2, 3000) and owned_mutexes["CarPlayCoreOwner"] == 1 and
-          not props["requested"] and Car.says == [3, 6], props)
+    if STORY == "rival_stop_read":
+        advance(9000)
+        check("CarPlay stays off as the driver left it", props["car"] == 2 and not props["requested"] and Car.says == [3, 6], props)
+    else:
+        comes_back("the rival has gone", 9000)
 
 
 rival_restore_read = rival_stop_read = rival_changed_pid = rival_changed_input = rival_poll_read
@@ -11221,19 +11399,18 @@ def loss_drain():
     check("display restoration precedes decoder shutdown",
           until(lambda: props["stopping"] and picture_size() == Car.UNIT and not Car.stream, 1000)
           and not Decoder.freed and not owner_handoffs, props)
-    Car.lives = False
-    running.remove("DiPO.exe")
+    Car.ends()
     advance(500)
     check("loss during decoder shutdown keeps the lease", not Decoder.freed and not owner_handoffs, props)
     if STORY == "loss_drain_failed":
         advance(5000)
         check("failed decoder shutdown preserves ownership after loss",
-              now_is("car", "live", "stopping") == (-1, -6, 0) and not owner_handoffs and
+              now_is("car", "live", "stopping") == (0, -6, 0) and not owner_handoffs and
               owned_mutexes["CarPlayCoreOwner"] == 1, (props, owned_mutexes))
         return
     advance(2500)
     check("successful drain releases ownership without reopening stale IPC",
-          Decoder.freed == 1 and now_is("car", "size", "live", "stopping") == (-1, 0, 0, 0) and
+          Decoder.freed == 1 and now_is("car", "size", "live", "stopping") == (0, 0, 0, 0) and
           owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
 
 
@@ -11334,18 +11511,12 @@ def rival_idle_restart():
           until(lambda: props["car"] == -3, 3000) and "DiPO.exe" in files.values(), props)
     old = next(h for h, name in files.items() if name == "DiPO.exe")
     writes = len(Car.written)
-    Car.lives = False
-    running.remove("DiPO.exe")
+    Car.ends()
     advance(300)
     running.remove("Lysview.exe")
-    running.append("DiPO.exe")
-    Car.ID = 0x100 + running.index("DiPO.exe")
-    Car.lives = True
-    Car.begin()
+    Car.starts()
     if used:
-        check("a replacement process cannot reuse prior IPC",
-              until(lambda: props["car"] == -1, 3500) and "DiPO.exe" not in files.values() and
-              owned_mutexes["CarPlayCoreOwner"] == 0 and len(Car.written) == writes, props)
+        comes_back("a replacement process after the rival has gone", 9000, plug=True)
     else:
         check("an idle observer reconnects to the replacement without writing",
               until(lambda: props["car"] == 1 and not props["covered"], 3500) and old not in files and
@@ -11364,7 +11535,7 @@ def rival_cluster():
     if STORY == "rival_cluster_stuck":
         advance(12000)
         check("failed map cleanup ends the drain and retains ownership",
-              now_is("car", "live", "stopping", "canRestart") == (-1, -6, 0, 0) and
+              now_is("car", "live", "stopping") == (-1, -6, 0) and
               not owner_handoffs and owned_mutexes["CarPlayCoreOwner"] == 1, (props, owner_handoffs))
     else:
         check("handoff waits for both driver display registers and both surface releases",
@@ -11381,9 +11552,13 @@ def rival_restore():
     Car.blocked_write = Car.TOLD + 0x18
     running.append("Lysview.exe")
     advance(4000)
-    check("a failed restore retains ownership and recovery controls",
-          now_is("car", "live", "canRestart") == (-1, -6, 1) and
+    check("a failed restore retains ownership", now_is("car", "live") == (-1, -6) and
           owned_mutexes["CarPlayCoreOwner"] == 1, (props, owned_mutexes))
+    Car.blocked_write = None
+    check("until what was written is back", until(lambda: props["car"] == -3, 9000) and picture_size() == Car.UNIT and
+          told() == Car.UNIT[:4] and owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
+    running.remove("Lysview.exe")
+    comes_back("the rival has gone", 9000)
 
 
 def rival_process():
@@ -11564,7 +11739,8 @@ def rival_reply():
         writes.append(len(Car.written))
         running.append("Lysview.exe")
         if STORY == "rival_reply_pid":
-            running.insert(2, "replacement.exe")
+            Car.ends()
+            Car.starts()
         elif STORY == "rival_reply_owner":
             Car.car_takes(0)
         elif STORY == "rival_reply_session":
@@ -11575,10 +11751,11 @@ def rival_reply():
     check("the rival arrives after the reply and before the grant",
           writes and not Car.failed_reads and not Car.stream and Car.says == [3], (props, Car.says))
     if STORY != "rival_reply":
-        check("a changed process, owner or session prevents all subsequent writes",
-              now_is("car", "live", "requested") == (-1, -6, 0) and len(Car.written) == writes[0] and
-              owned_mutexes["CarPlayCoreOwner"] == 1 and not Decoder.given and not drawn.get("n"),
-              (props, Car.written[writes[0]:]))
+        check("a changed process, owner or session prevents a new request and the picture",
+              not props["requested"] and not [a for a, _ in Car.written[writes[0]:] if a in (Car.ASK, Car.STATUS, Car.SCREEN + 0x1C)] and
+              not Decoder.given and not drawn.get("n"), (props, Car.written[writes[0]:]))
+        check("then the rival gets a clean stop", until(lambda: props["car"] == -3, 9000) and
+              owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
         return
     check("the verified claim waits for the grant before releasing ownership",
           not props["requested"] and Car.get(0xC2ADC) == 6 and picture_size() == Car.OURS and
@@ -11589,9 +11766,7 @@ def rival_reply():
           Car.get(Car.SCREEN + 0x1C) == 0 and Car.get(0xC2ADC) == 6 and picture_size() == Car.UNIT and
           told() == Car.UNIT[:4] and owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says))
     running.remove("Lysview.exe")
-    check("the same process reconnects without a new display request",
-          until(lambda: props["car"] == 2, 3000) and owned_mutexes["CarPlayCoreOwner"] == 1 and
-          not props["requested"] and Car.says == [3, 6], props)
+    comes_back("a rival has gone", 9000)
 
 
 rival_reply_pid = rival_reply_owner = rival_reply_session = rival_reply
