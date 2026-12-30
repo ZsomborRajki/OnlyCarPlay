@@ -295,11 +295,6 @@ int cluster_released(void)
   return !__atomic_load_n(&surfaces_in_use, __ATOMIC_ACQUIRE);
 }
 
-static int supported_build(void)
-{
-  return carplay_link > 0 && dipo_bld->sum == 0x4971FD1Fu;
-}
-
 static void wait_cluster(u32 ms)
 {
   if (worker_event) WaitForSingleObject(worker_event, ms);
@@ -326,7 +321,7 @@ static int cluster_kind(void)
   if (!ctor || !kind || !dtor) return -1;
   ctor(setting);
   int k = kind(setting) & 0xFF;
-  for (int i = 0; !k && !stopping && supported_build(); i++) {
+  for (int i = 0; !k && !stopping && carplay_link > 0; i++) {
     wait_cluster(i < 30 ? 100 : REPAIR_RETRY_MS);
     k = kind(setting) & 0xFF;
   }
@@ -340,7 +335,7 @@ static int find_cluster(void)
   int kind = 0;
   while (!kind && !stopping) {
     while (!stopping && (carplay_link == CARPLAY_LINK_NONE || carplay_link == CARPLAY_LINK_RIVAL)) wait_cluster(250);
-    if (stopping || !supported_build()) break;
+    if (stopping || carplay_link <= 0) break;
     kind = cluster_kind();
   }
   return kind == TWELVE_INCH;

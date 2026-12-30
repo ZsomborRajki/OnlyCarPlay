@@ -142,7 +142,7 @@ STORIES = [
     "reorder_partial", "reorder_partial_stuck",
     "unsorted_input_error", "reorder_short_output", "reorder_offset_output",
     "late_unsorted_executing", "config_only", "home_during_open_retry", "short_unsorted_stream",
-    "build_0f5d5c05", "wrongplaces", "rival_mutex", "rival_process",
+    "wrongplaces", "rival_mutex", "rival_process",
     "loss_drain", "loss_drain_failed", "rival_camera", "rival_popup", "rival_cluster", "rival_cluster_retry", "rival_cluster_stuck",
     "rival_late_grant", "rival_idle_camera", "rival_idle_restart", "rival_used_restart",
     "rival_poll_read", "rival_restore_read", "rival_stop_read", "rival_changed_pid", "rival_changed_input",
@@ -1583,17 +1583,16 @@ class Car:
     yield_after_read = False
     blocked_write = None
     blocked_read, failed_reads = None, 0
-    SHIFT = -0x10 if STORY == "build_0f5d5c05" else 0
-    SUM = 0x0F5D5C05 if STORY == "build_0f5d5c05" else 0x4971FD1F
-    STATUS = 0xC2ADC + SHIFT
-    CLIENT_PTR = 0xD038C + SHIFT
-    SESSION = 0xD0390 + SHIFT
-    ASK_KIND = 0xD0398 + SHIFT
-    SCREEN_PTR = 0xD03A8 + SHIFT
-    INPUT_PTR = 0xD03AC + SHIFT
-    ASK = 0xD03B9 + SHIFT
-    ASK_NOT = 0xD03BC + SHIFT
-    STREAM = 0xD03ED + SHIFT
+    SUM = 0x4971FD1F
+    STATUS = 0xC2ADC
+    CLIENT_PTR = 0xD038C
+    SESSION = 0xD0390
+    ASK_KIND = 0xD0398
+    SCREEN_PTR = 0xD03A8
+    INPUT_PTR = 0xD03AC
+    ASK = 0xD03B9
+    ASK_NOT = 0xD03BC
+    STREAM = 0xD03ED
     menu_on_return = None
     correction_read = False
     correction_transition = None
@@ -10741,31 +10740,6 @@ def direct_small():
     check("reconnecting at 748x856 releases old EGLImages and re-activates direct mode",
           Direct.direct_draws > before_draws + 50 and not Direct.overwrite_errors,
           (Direct.direct_draws - before_draws, Direct.overwrite_errors))
-
-
-def build_0f5d5c05():
-    leftover_plane()
-    Library.begin()
-    connected()
-    live()
-    advance(1500)
-    check_unrepaired()
-    check("unsupported build cannot request or draw a map", not Map.offered() and not Cluster.opened_dtd)
-    check("this build keeps its original touch capability",
-          not Library.rooms and u32(Library.SERVER + 0x1C) == Library.LIB + Library.at["copy"])
-    check("second DiPO.exe build 0F5D5C05 streams full screen and accepts touch",
-          now_is("car", "size", "live") == (2, 2, 2) and drawn["n"] > 60 and tap(),
-          (props, drawn["n"]))
-    place(3)
-    check("0F5D5C05 restores cleanly on Home",
-          until(lambda: now_is("live", "stopping", "requested", "size") == (0, 0, 0, 0), 4000) and
-          Car.get(Car.STATUS) == 6 and Decoder.freed == 1,
-          (props, Car.get(Car.STATUS), Decoder.freed))
-    host_quit()
-    advance(3000)
-    check("0F5D5C05 exits cleanly and releases owner mutex",
-          exit_state.get("rc") == 0 and owned_mutexes.get("CarPlayCoreOwner", 0) == 0,
-          (exit_state, owned_mutexes))
 
 
 def wrongplaces():
