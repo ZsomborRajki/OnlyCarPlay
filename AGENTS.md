@@ -50,7 +50,7 @@ If CarPlay cannot be recovered, the app may relaunch itself. It never reboots th
 python3 -m venv build/tools && build/tools/bin/pip install -r requirements-dev.txt
 git submodule update --init
 build/tools/bin/python build.py
-for t in unit page package map_rows speed speed_checks; do build/tools/bin/python tests/test_$t.py || break; done
+for t in unit page package map_rows speed speed_checks meter; do build/tools/bin/python tests/test_$t.py || break; done
 ```
 
 `build.py` comes first, because the tests run the built program in an ARM emulator. `tests/test_unit.py <story>` runs one story. `build.py usb <letters>` makes the USB file, and the letters must differ from those of the version in the car.

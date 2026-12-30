@@ -39,7 +39,6 @@ class Unit:
             kept = kept * 0x01000193 & 0xFFFFFFFF
         struct.pack_into("<I", self.car, 0x38000 - 4, kept ^ total * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF)
         self.set("active_shell", SHELL)
-        self.set("direct_order", -1)
         self.busy = {0x601: 0.0, 0x611: 0.0, 0x612: 0.0, 0x613: 0.0}
         self.libraries, self.idlers = [(0x40000000, 0x100000, "coredll.dll"), (0x41000000, 0x80000, "Qt5Quick.dll")], []
 
@@ -98,8 +97,8 @@ class Unit:
             self.drawn = max(self.decoded + draw, self.drawn + 2)
             self.events.append((self.drawn, self.draws))
 
-    def play(self, order=1):
-        for name, value in dict(app_layout=4, carplay_live=2, carplay_link=3, usb_phase=0, direct_order=order).items():
+    def play(self):
+        for name, value in dict(app_layout=4, carplay_live=2, carplay_link=3, usb_phase=0).items():
             self.set(name, value)
 
 
@@ -164,7 +163,7 @@ class MeterTests(unittest.TestCase):
         run(unit, meter, came - unit.now)
         got = self.plug(unit, meter)
         self.assertEqual(got, says(meter.files, STICK))
-        self.assertIn("iPlayView: this build. DiPO: this build. colours: rgba", got)
+        self.assertIn("iPlayView: this build. DiPO: this build", got)
         self.assertRegex(got, r"decoded 1500, shown 149\d ")
         rate, lasted = (float(re.search(p, got)[1]) for p in (r"arrived 1500 \(([\d.]+)/s", r"full, 0:00:(\d+)"))
         self.assertLess(1500 / (lasted + 1) - .1, rate)

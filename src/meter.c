@@ -49,7 +49,7 @@ static const struct { void **at; const char *dll, *symbol; } SYSTEM_NAMES[] = { 
 
 #define STATES(X) \
   X(clock) X(app) X(dipo) X(link) X(live) X(layout) X(visible) X(changing) X(usb) X(camera) X(covered) X(wanted) X(active) X(failed) \
-  X(order) X(cluster) X(stream) X(map) X(word) X(owner) X(session) X(plays) X(kind) X(ask) X(asknot) X(menu) X(client) X(screen) X(input) \
+  X(cluster) X(stream) X(map) X(word) X(owner) X(session) X(plays) X(kind) X(ask) X(asknot) X(menu) X(client) X(screen) X(input) \
   X(hook) X(on) X(fingers) X(port) X(data) X(infos) X(sessions) X(asked) X(came) X(ended) \
   X(sealed) X(stick) X(gap)
 #define STATE_ID(name) S_##name,
@@ -60,7 +60,7 @@ static const char *const STATE_NAMES[] = { STATES(STATE_NAME) };
 #define PICTURE_WORDS(X) X(decoder_frames, 1) X(frame_ts, SLOTS)
 #define STATE_WORDS(X) \
   X(carplay_link, 1) X(carplay_live, 1) X(carplay_busy, 1) X(app_layout, 1) X(usb_phase, 1) X(camera_back, 1) X(wanted, 1) \
-  X(active, 1) X(decoder_failed, 1) X(direct_order, 1) X(direct_gpu_busy, 1) X(q_in, 1) X(q_out, 1) \
+  X(active, 1) X(decoder_failed, 1) X(direct_gpu_busy, 1) X(q_in, 1) X(q_out, 1) \
   X(frames_in, 1) X(keys_in, 1) X(dev_state, 1) X(last_flip, 1) X(frame_count, 1) X(map_stream, 1) X(active_shell, 1)
 #define WORD(name, count) u32 name[count];
 static struct { PICTURE_WORDS(WORD) STATE_WORDS(WORD) } in;
@@ -429,7 +429,6 @@ static void look_app(u32 now)
   note(S_wanted, (int)in.wanted[0], now);
   note(S_active, (int)in.active[0], now);
   note(S_failed, (int)in.decoder_failed[0], now);
-  note(S_order, (int)in.direct_order[0], now);
   note(S_cluster, (int)in.dev_state[0], now);
   note(S_stream, in.map_stream[0] != 0, now);
   note(S_map, flowing && now - flowing < 1000, now);
@@ -1193,8 +1192,6 @@ static void report(void)
   put(STATE[app.state]);
   put(". DiPO: ");
   put(STATE[dipo.state]);
-  put(". colours: ");
-  put(last_value[S_order] == 0 ? "bgra" : last_value[S_order] == 1 ? "rgba" : "not known yet");
   line("\r\nmemory in kB: free ", free_now);
   line(", least ", free_least == ~0u ? 0 : free_least);
   line(", iPlayView ", used_now);
