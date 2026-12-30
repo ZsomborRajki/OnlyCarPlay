@@ -53,7 +53,7 @@ STORIES = [
     "library",
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
-    "pinch_leftover", "pinch_leftover_ended",
+    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -114,7 +114,7 @@ STORIES = [
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
     "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
-    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
+    "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
     "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
@@ -1986,13 +1986,8 @@ class Library:
     SERVER, SESSION, TOUCH, CONN = LIB + 0xA9000, LIB + 0xAA000, LIB + 0xAB000, LIB + 0xAB800
     OWN = bytes(range(1, 72))
     KNOB = b"a knob"
-    WORDS = {
-        "fps": "maxFPS", "wide": "widthPhysical", "high": "heightPhysical", "width": "widthPixels", "height": "heightPixels",
-        "id": "streamConnectionID", "port": "dataPort", "force_key": "forceKeyFrame",
-    }
     NOT_CODE = {
-        "client", "asked", "asks", "answers", "hid", "screen", "own", "dict_keys", "dict_values", "list_values",
-        "setup_from", "setup_caller", "requests",
+        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller",
     }
     there = listens = False
     refuses = None
@@ -2019,23 +2014,20 @@ class Library:
         uc.mem_map(cls.LIB, cls.END - cls.LIB)
         uc.mem_map(Car.CLIENT, 0x8000)
         cls.there = True
-        source = (OUT.parents[1] / "third_party/carplay-core/core/into.c").read_text()
-        code = re.search(r"CODE_32\[\] = \{(.*?)\n\};", source, re.S)[1]
-        table = source[source.index("{ CODE_32, sizeof"):].split("} },")[0]
-        cls.at = {k: eval(v.replace("/", "//")) for k, v in re.findall(r"\.(\w+) = ([\w +/]+)", table)}
-        cls.names = {v: k for k, v in cls.at.items() if v >= 0x1000 and k[:2] != "k_" and k not in cls.NOT_CODE}
-        cls.word = {v: cls.WORDS.get(k[2:], k[2:]) for k, v in cls.at.items() if k[:2] == "k_"}
-        cls.word.update({cls.at["hid"]: "hidDevices", cls.at["screen"]: "hidDescriptor"})
-        assert len(cls.OWN) == cls.at["own_bytes"]
-        uc.mem_write(cls.LIB + cls.at["own"], cls.OWN)
+        into, header, inside = ((OUT.parents[1] / "src" / f).read_text() for f in ("into.c", "inside.h", "inside.c"))
+        cls.at = {k.lower(): int(v, 16) for k, v in re.findall(r"LIB_(\w+) = (0x\w+)", header)}
+        cls.names = {v: k for k, v in cls.at.items() if k not in cls.NOT_CODE}
+        cls.word = {int(v, 16): re.sub("_(.)", lambda m: m[1].upper(), k.lower()).replace("Fps", "FPS").replace("nId", "nID")
+                    for k, v in re.findall(r"KEY_(\w+) = (0x\w+)", inside)}
+        uc.mem_write(cls.LIB + cls.at["own_screen"], cls.OWN)
         for a in cls.names:
             w32(cls.LIB + a, 0xE12FFF1E)
         w32(cls.LIB + cls.at["setup_from"], 0xE51FF004, BACK | 1)
-        words = [int(a, 16) + 4 * k for a, n in re.findall(r"\{ (0x\w+), (\d+) \}", code) for k in range(int(n))]
+        words = [int(a, 16) + 4 * k for a, n in re.findall(r"\{ (0x\w+), (\d+) \}", into) for k in range(int(n))]
         total = 0x811C9DC5
         for a in words[:-1]:
             total = (total ^ u32(cls.LIB + a)) * 0x01000193 & 0xFFFFFFFF
-        want = int(re.search(r"SUM_32 (0x\w+)u", source)[1], 16)
+        want = int(re.search(r"CODE_SUM = (0x\w+)", into)[1], 16)
         w32(cls.LIB + words[-1], total ^ (want * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if known else 5)
         uc.hook_add(UC_HOOK_CODE, cls.called, begin=cls.LIB, end=cls.LIB + 0x7FFFF)
 
@@ -2044,8 +2036,8 @@ class Library:
         cls.listens = False
         w32(cls.LIB + cls.at["client"], Car.CLIENT)
         Car.put(Car.CLIENT, cls.SERVER)
-        Car.put(Car.CLIENT + cls.at["touch"], cls.TOUCH)
-        w32(cls.SERVER + 0x1C, cls.LIB + cls.at["copy"], 0, cls.LIB + cls.at["made"])
+        Car.put(Car.CLIENT + 0x30, cls.TOUCH)
+        w32(cls.SERVER + 0x1C, cls.LIB + cls.at["copy"], 0, cls.LIB + cls.at["session"])
 
     @classmethod
     def hooked(cls):
@@ -2078,6 +2070,10 @@ class Library:
         return cls.things[h][0] if h in cls.things else cls.word[h - cls.LIB]
 
     @classmethod
+    def absent(cls, h):
+        return not h or h - cls.LIB in cls.word
+
+    @classmethod
     def called(cls, _uc, at, _size, _):
         n = cls.names.get(at - cls.LIB)
         if not n:
@@ -2095,6 +2091,8 @@ class Library:
             assert a[2] == 0x08000100
             r = cls.new(cstr(a[1]))
         elif n == "release":
+            if cls.absent(a[0]):
+                return
             cls.things[a[0]][1] -= 1
             assert cls.things[a[0]][1] >= 0, "released once too often: %s" % cls.things[a[0]]
         elif n == "dict_set":
@@ -2106,17 +2104,15 @@ class Library:
             r = 0 if v is None else v.handle if isinstance(v, cls.Data) else 1
         elif n == "dict_number":
             v = thing(a[0]).get(cls.value(a[1]))
-            w32(a[2], 0 if v is not None else 5)
             uc.reg_write(R[1], (v or 0) >> 32)
             r = (v or 0) & 0xFFFFFFFF
         elif n in ("dict_typed", "list_typed"):
             v = thing(a[0]).get(cls.value(a[1])) if n == "dict_typed" else thing(a[0])[a[1]]
-            w32(a[3], 0 if v is not None else 5)
             r = cls.new(v) if v is not None else 0
         elif n == "list_add":
             thing(a[0]).append(cls.value(a[1]))
         elif n == "list_count":
-            r = len(thing(a[0]))
+            r = len(thing(a[0])) if a[0] else 0
         elif n == "data_new":
             r = cls.new(cls.Data(uc.mem_read(a[1], a[2])))
         elif n == "data_at":
@@ -2156,8 +2152,8 @@ class Library:
         elif n == "send_command":
             cls.commands.append(dict(thing(a[1])))
             cls.asked(cls.commands[-1])
-        elif n == "made":
-            w32(cls.SESSION + cls.at["s_setup"], cls.LIB + cls.at["setup"])
+        elif n == "session":
+            w32(cls.SESSION + 0x48, cls.LIB + cls.at["setup"])
             cls.went_on.append((n, a[:3]))
         elif n in ("copy", "setup"):
             cls.went_on.append((n, a[:3]))
@@ -2195,11 +2191,10 @@ class Library:
     @classmethod
     def hello(cls, paired=1):
         cls.went_on.clear()
-        w32(cls.SESSION + cls.at["s_paired"], paired)
+        w32(cls.SESSION + 0x310, paired)
         cls.enter(u32(cls.SERVER + 0x24), (cls.SERVER, cls.SESSION, 3))
-        assert cls.went_on == [("made", [cls.SERVER, cls.SESSION, 3])], cls.went_on
-        w32(cls.TOUCH + cls.at["report"], cls.LIB + cls.at["event"])
-        w32(cls.TOUCH + cls.at["context"], cls.SESSION)
+        assert cls.went_on == [("session", [cls.SERVER, cls.SESSION, 3])], cls.went_on
+        w32(cls.TOUCH + 0x3C, cls.LIB + cls.at["event"], cls.SESSION)
         cls.sealed, cls.listens = bool(paired), True
 
     @classmethod
@@ -2210,11 +2205,11 @@ class Library:
         answer = cls.new({"displays": [{"uuid": "the middle screen"}],
                           "hidDevices": [{"hidDescriptor": knob}, {"hidDescriptor": own}]})
         cls.went_on.clear()
-        asked, at = cls.LIB + cls.at["asked"], 4 * cls.at["stack"]
+        asked, at = cls.LIB + cls.at["asked"], 0x58
         w32(cls.CONN + 8, cls.SESSION)
         cls.enter(u32(cls.SERVER + 0x1C), (1, asked, 3, 4), {
-            at + 4: answer, at + 16: 0, at + 4 * cls.at["from"]: cls.LIB + cls.at["asks"],
-            at + 4 * cls.at["conn"]: cls.CONN, at + 4 * cls.at["back"]: cls.LIB + cls.at["answers"],
+            at + 4: answer, at + 16: 0, at + 4 * 8: cls.LIB + cls.at["asks"],
+            at + 4 * 89: cls.CONN, at + 4 * 94: cls.LIB + cls.at["answers"],
         })
         assert cls.went_on == [("copy", [1, asked, 3])], "the library's own does not go on as it was: %s" % cls.went_on
         cls.told = cls.things[answer][0]
@@ -2227,9 +2222,9 @@ class Library:
     def setup(cls, request):
         answer, q = cls.new({}), cls.new(request)
         cls.went_on.clear()
-        at = 4 * cls.at["setup_stack"]
-        cls.enter(u32(cls.SESSION + cls.at["s_setup"]), (cls.SESSION, 2, 3),
-                  {at + 4 * cls.at["setup_back"]: cls.LIB + cls.at["setup_caller"], at + 36 + 16: answer}, r9=q)
+        at = 0x8C
+        cls.enter(u32(cls.SESSION + 0x48), (cls.SESSION, 2, 3),
+                  {at + 4 * 8: cls.LIB + cls.at["setup_caller"], at + 36 + 16: answer}, r9=q)
         assert cls.went_on == [("setup", [cls.SESSION, 2, 3])], cls.went_on
         return cls.things[answer][0]
 
@@ -2242,7 +2237,7 @@ class Library:
         left, top = struct.unpack_from("<2I", Car.mem, Car.THREAD + 0xF0)
         cls.passed.append((now, (down, x, y), {f: (d, a - left, b - top) for f, (d, a, b) in Car.at.items()}))
         uc.mem_write(at, struct.pack("<B2H", down, x * 32767 // w, y * 32767 // h))
-        cls.enter(u32(cls.TOUCH + cls.at["report"]), (cls.TOUCH, 2, 0, at), {0: 5, 4: cls.SESSION})
+        cls.enter(u32(cls.TOUCH + 0x3C), (cls.TOUCH, 2, 0, at), {0: 5, 4: cls.SESSION})
 
     @classmethod
     def forget(cls):
@@ -2381,7 +2376,7 @@ Library.CALLS.update({
 
 
 class Map:
-    data = OUT.parents[1] / "third_party/carplay-core/tests/data"
+    data = Path(__file__).parent
     on = False
     reads, slow, slowed = 0, 0, None
     drawn = []
@@ -2403,11 +2398,9 @@ class Map:
         hook = u32(Library.SERVER + 0x1C)
         if hook >= Library.ROOM:
             cls.block = u32(hook + 8)
-        near = bytes(uc.mem_read(cls.block, 8192))
-        on = near.index(b"initialURL") + 184
-        counters = ("infos", "sessions", "setups", "asked", "came", "ended", "bad", "port", "error", "sealed")
-        places = {"on": on, "key_wanted": on + 4, "put": on + 1296, "start": on + 1300, **{k: on + 136 + 4 * i for i, k in enumerate(counters)}}
-        return cls.block + places[name]
+        words = ("magic input lib pinch on key_wanted placed left top width height by_x by_y "
+                 "infos came ended put start").split()
+        return cls.block + 4 * words.index(name)
 
     @staticmethod
     def asks():
@@ -8711,7 +8704,7 @@ def pinch_other():
     copy = u32(Library.SERVER + 0x1C)
     check("the library answers for itself", copy == Library.LIB + Library.at["copy"], hex(copy))
     if STORY != "pinch_half":
-        check("nothing of it is changed", u32(Library.SERVER + 0x24) == Library.LIB + Library.at["made"])
+        check("nothing of it is changed", u32(Library.SERVER + 0x24) == Library.LIB + Library.at["session"])
     check("it was tried once", Library.rooms == (STORY != "pinch_other"), Library.rooms)
     Car.unplug()
     advance(1500)
@@ -8785,50 +8778,71 @@ def pinch_replaced():
     check("and they arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
 
 
-def pinch_leftover():
-    Library.begin()
-    block = Library.ROOM
-
-    def before():
-        data = bytearray(zlib.decompress((Path(__file__).parent / "inside-1.3.0.z").read_bytes()))
-        for i, name in enumerate(("CreateThread", "WaitForSingleObject", "CloseHandle", "accept", "recv", "closesocket",
-                                  "ioctlsocket", "select", "GetTickCount", "Sleep", "ReadProcessMemory")):
-            struct.pack_into("<I", data, 596 + 4 * i, stub(name))
-        uc.mem_write(block, bytes(data))
-        Library.room_at += 0x10000
-        w32(Library.SERVER + 0x1C, block + 468)
-        w32(Library.SERVER + 0x24, block + 468 + 16)
-        w32(block + 880, 1)
-        Library.hello()
-        Library.info()
-        killed = STORY == "pinch_leftover"
-        w32(block + 880, int(killed))
+def leftover(version, killed):
+    block, data = Library.ROOM, bytearray(zlib.decompress((Path(__file__).parent / ("inside-%s.z" % version)).read_bytes()))
+    for i, name in enumerate(("CreateThread", "WaitForSingleObject", "CloseHandle", "accept", "recv", "closesocket",
+                              "ioctlsocket", "select", "GetTickCount", "Sleep", "ReadProcessMemory")):
+        struct.pack_into("<I", data, 596 + 4 * i, stub(name))
+    uc.mem_write(block, bytes(data))
+    Library.room_at += 0x190000
+    w32(Library.SERVER + 0x1C, block + 468)
+    w32(Library.SERVER + 0x24, block + 468 + 16)
+    w32(block + 880, 1)
+    Library.connect()
+    w32(block + 872, int(killed and version == "1.4.0"), 0, int(killed), int(killed), 10, 56, 748, 856, (32767 << 16) // 748, (32767 << 16) // 856)
+    if version == "1.3.0":
         mail = block + len(data) - 64
         assert u32(mail) == 0x50494E43
         w32(mail + 4, int(killed), 7, 7, 1, 0)
         uc.mem_write(mail + 32, struct.pack("<BBHHBBHH", 0, 1, 9000, 9000, 1, 1, 20000, 20000))
-        Library.finger(1, 100, 100)
-        check("the block is 1.3.0's own", Library.heard()[0][0] == ((1, 205, 132) if killed else (1, 100, 100)), Library.heard())
-        Car.connect()
-    start(before=before, wait_ms=900)
+    Library.finger(1, 100, 100)
+    check("the block is %s's own" % version, len(Library.reports[0]) == 12 and
+          Library.heard()[0][0] == ((1, 205, 132) if killed and version == "1.3.0" else (1, 100, 100)), Library.heard())
+
+
+def pinch_update():
+    Library.begin()
+    version = STORY[13:18].replace("_", ".")
+    start(before=lambda: (leftover(version, not STORY.endswith("_ended")), Car.connect()), wait_ms=900)
     place(4)
     advance(300)
     live((10, 244, 748, 480))
     advance(300)
     check("nothing of it is sent any more", pinch_tap(), Library.heard())
     got = gesture([(300 - 3 * i, 400) for i in range(50)], [(400 + 3 * i, 420 + i) for i in range(46)])
-    check("two fingers arrive on the connection that it made", len(got) == 50 and sum(r[1][0] for r in got) >= 44 and not stale(),
-          stale()[:3])
+    check("this iPhone has its first finger", len(got) == 50 and both_up(got) and not any(r[1][0] for r in got), got[-3:])
     Library.listens = False
     Car.unplug()
     advance(1200)
     Library.server()
     advance(300)
-    check("the next iPhone hears of two fingers", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
+    check("the next one hears of two fingers", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
     check("and they arrive", len(gesture(*APART)) == 50 and not stale() and pinch_tap(), stale()[:3])
 
 
-pinch_leftover_ended = pinch_leftover
+pinch_update_1_3_0 = pinch_update_1_3_0_ended = pinch_update_1_4_0 = pinch_update_1_4_0_ended = pinch_update
+
+
+def map_update_1_4_0():
+    def before():
+        leftover("1.4.0", True)
+        Map.on = False
+        Car.connect()
+        Map.on = True
+    start(before=before, wait_ms=900)
+    place(4)
+    live((10, 244, 748, 480))
+    advance(5000)
+    check("its map still streams into the old block, and the car's own stays on the driver display",
+          Library.given > 60 and not Cluster.flips and Library.rooms == 1, (Library.given, len(Cluster.flips), Library.rooms))
+    check("CarPlay plays and takes a touch", props["live"] == 2 and pinch_tap(), props)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next iPhone brings its map", Map.offered() and map_shown(8000), (Library.told, props))
+    Map.check_image()
+    check("from the new block, and it hears of two fingers", u32(Map.word("came")) == 1 and
+          hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
 
 
 def touchorder():
