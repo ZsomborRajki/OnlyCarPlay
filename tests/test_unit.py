@@ -2391,7 +2391,7 @@ class Map:
         if hook >= Library.ROOM:
             cls.block = u32(hook + 8)
         words = ("magic input lib pinch on key_wanted placed left top width height by_x by_y "
-                 "infos sessions setups asked came ended bad port error sealed put start").split()
+                 "infos came ended put start").split()
         return cls.block + 4 * words.index(name)
 
     @staticmethod

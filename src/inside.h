@@ -75,7 +75,7 @@ enum {
   DOES
 };
 
-typedef struct { u32 infos, sessions, setups, asked, came, ended, bad, port, error, sealed; } inside_counters;
+typedef struct { u32 infos, came, ended; } inside_counters;
 
 typedef struct {
   u32 magic, input, lib;
@@ -96,7 +96,7 @@ typedef struct {
   volatile u32 client_session;
   u32 fingers, second, last[2];
   struct { u8 number, down; u16 x, y; } report[2];
-  u32 session, thread;
+  u32 session, thread, port, sealed;
   volatile u32 listener, conn;
   u32 aes[16], chacha[72], head[32];
   u8 key[32], iv[16], nonce[8];

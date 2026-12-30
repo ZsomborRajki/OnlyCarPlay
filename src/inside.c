@@ -145,10 +145,7 @@ static void features(inside *p, u32 dict, u32 key)
 static void second_screen(inside *p, u32 answer)
 {
   u32 screens = list_in(p, answer, KEY(DISPLAYS)), screen, whole, areas;
-  if (!screens) {
-    p->is.error = 1;
-    return;
-  }
+  if (!screens) return;
   screen = dictionary(p);
   areas = list(p);
   whole = area(p, 0, 0, MAP_W, MAP_H);
@@ -281,10 +278,7 @@ HOOK(inside_session)
   p->client_session = r[1];
   p->fingers = FINGERS_UNKNOWN;
   p->second = 0;
-  if (!p->room) return 0;
-  if (WORD(r[1] + SESSION_SETUP) == PLACE(SETUP)) WORD(r[1] + SESSION_SETUP) = (u32)p->thunk[HOOK_SETUP];
-  else p->is.error = 2;
-  p->is.sessions++;
+  if (p->room && WORD(r[1] + SESSION_SETUP) == PLACE(SETUP)) WORD(r[1] + SESSION_SETUP) = (u32)p->thunk[HOOK_SETUP];
   return 0;
 }
 
@@ -326,7 +320,7 @@ static int unseal(inside *p, u32 *bytes)
 {
   u32 n = *bytes - 16, done;
   int error = 0;
-  if (p->is.sealed == SEALED_AES) return !LIB(AES_RUN, p->aes, p->room, *bytes, p->room);
+  if (p->sealed == SEALED_AES) return !LIB(AES_RUN, p->aes, p->room, *bytes, p->room);
   if (*bytes < 16) return 0;
   LIB(CHACHA_BEGIN, p->chacha, p->key, p->nonce);
   LIB(CHACHA_ALSO, p->chacha, p->head, sizeof p->head);
@@ -366,10 +360,7 @@ u32 inside_reader(inside *p)
     u32 record[2] = { p->head[0], (u8)p->head[1] }, at = p->put;
     if (record[0] > INSIDE_ROOM - 4 || !receive(p, p->room, record[0])) break;
     if (record[1] == PICTURE) {
-      if (!unseal(p, record)) {
-        p->is.bad++;
-        break;
-      }
+      if (!unseal(p, record)) break;
       if (!shown++) say(p, text(p, p->show_ui), p->url);
     } else if (record[1] == SETTINGS && record[0] - 1 < INSIDE_SETTINGS) keep(p, record[0]);
     else continue;
@@ -395,45 +386,38 @@ static int still_reading(inside *p)
   return 0;
 }
 
-static u32 open_stream(inside *p, u32 session, u32 stream)
+static int open_stream(inside *p, u32 session, u32 stream)
 {
   u64 id = ((u64 (*)())PLACE(DICT_NUMBER))(stream, KEY(STREAM_CONNECTION_ID), 0);
-  if (!id) return 3;
-  if (still_reading(p)) return 4;
-  if (p->is.sealed == SEALED_AES) LIB(AES_END, p->aes);
-  p->is.sealed = 0;
+  if (!id || still_reading(p)) return 0;
+  if (p->sealed == SEALED_AES) LIB(AES_END, p->aes);
+  p->sealed = 0;
   if (WORD(session + SESSION_PAIRED)) {
     for (int i = 0; i < 8; i++) p->nonce[i] = 0;
-    if (LIB(KEY_NEW, session, (u32)id, (u32)(id >> 32), 0, 0, sizeof p->key, p->key)) return 5;
-    p->is.sealed = SEALED_CHACHA;
+    if (LIB(KEY_NEW, session, (u32)id, (u32)(id >> 32), 0, 0, sizeof p->key, p->key)) return 0;
+    p->sealed = SEALED_CHACHA;
   } else {
     LIB(KEY_OLD, session + SESSION_KEY, 16, (u32)id, (u32)(id >> 32), p->key, p->iv);
-    if (LIB(AES_BEGIN, p->aes, p->key, p->iv)) return 6;
-    p->is.sealed = SEALED_AES;
+    if (LIB(AES_BEGIN, p->aes, p->key, p->iv)) return 0;
+    p->sealed = SEALED_AES;
   }
   p->conn = p->listener = NO_SOCKET;
   p->key_wanted = 0;
   p->session = session;
-  if (LIB(LISTEN, *(volatile u16 *)(session + SESSION_FAMILY), 1, 6, 0, &p->is.port, RECEIVE_BUFFER, &p->listener)) return 7;
+  if (LIB(LISTEN, *(volatile u16 *)(session + SESSION_FAMILY), 1, 6, 0, &p->port, RECEIVE_BUFFER, &p->listener)) return 0;
   p->thread = DO(CREATE_THREAD, 0, READER_STACK, p->thunk[HOOK_READER], p, 0, 0);
-  if (p->thread) return 0;
+  if (p->thread) return 1;
   DO(CLOSE_SOCKET, p->listener);
   p->listener = NO_SOCKET;
-  return 8;
+  return 0;
 }
 
 HOOK(inside_setup)
 {
   enum { REQUEST = 9, CALLER = 8, ANSWER = 13 };
   const u32 *kept = r + KEPT_STACK + 0x8C / 4;
-  u32 answer, streams;
-  if (r[KEPT_LR] != PLACE(SETUP_FROM) || kept[CALLER] != PLACE(SETUP_CALLER)) {
-    p->is.error = 9;
-    return PLACE(SETUP);
-  }
-  p->is.setups++;
-  answer = kept[ANSWER];
-  if (!p->on || !answer) return PLACE(SETUP);
+  u32 answer = kept[ANSWER], streams;
+  if (r[KEPT_LR] != PLACE(SETUP_FROM) || kept[CALLER] != PLACE(SETUP_CALLER) || !p->on || !answer) return PLACE(SETUP);
   streams = list_in(p, r[REQUEST], KEY(STREAMS));
   if (!streams) {
     u32 key = text(p, p->enabled_features);
@@ -441,17 +425,11 @@ HOOK(inside_setup)
     LIB(RELEASE, key);
   }
   for (u32 i = 0, n = LIB(LIST_COUNT, streams); i < n; i++) {
-    u32 stream = dictionary_in(p, streams, i), port, failed;
-    if (LIB(DICT_NUMBER, stream, KEY(TYPE), 0) != MAP_STREAM) continue;
-    p->is.asked++;
-    failed = open_stream(p, r[0], stream);
-    if (failed) {
-      p->is.error = failed;
-      continue;
-    }
+    u32 stream = dictionary_in(p, streams, i), port;
+    if (LIB(DICT_NUMBER, stream, KEY(TYPE), 0) != MAP_STREAM || !open_stream(p, r[0], stream)) continue;
     port = dictionary(p);
     set_number(p, port, KEY(TYPE), MAP_STREAM);
-    set_number(p, port, KEY(DATA_PORT), p->is.port);
+    set_number(p, port, KEY(DATA_PORT), p->port);
     LIB(ADD_STREAM, answer, port);
     LIB(RELEASE, port);
   }
