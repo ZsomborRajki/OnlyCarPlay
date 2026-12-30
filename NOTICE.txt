@@ -5,7 +5,8 @@ This program is free software under GNU General Public License version 2. See LI
 It comes without any warranty.
 
 Credits and prior work:
-- OpenIHU SDK (crt, headers, WinCE build fixups) by X119 and OpenIHU contributors (MIT, see ihu/openihu/LICENSE).
+- OpenIHU SDK v0.1 (crt, headers, coredll.spec, WinCE build fixups) by X119 and OpenIHU contributors (MIT, see ihu/openihu/LICENSE).
+  Copied unmodified into ihu/openihu/ from https://github.com/x119/OpenIHU, commit 86e343f.
 - Python build and VBF packaging tools in ihu/ from SPAppstore by aaayd (see ihu/LICENSE.md).
   Required Notice: Copyright (c) 2026 aaayd (https://github.com/aaayd)
 - Sensus Qt HMI interface research by sls13n (MIT).
@@ -14,17 +15,16 @@ Credits and prior work:
 
 The independent map uses the software decoder, injection helper and map test fixtures from CarPlay Core
 by nis057489 (https://github.com/nis057489/Sensus-CarPlay-Core, GPL-2.0), based on Lysview 2.0
-by Zephyre195. See CarPlay-Core.txt. The IHU 3.0 DipoClient.dll table in into.c is from
-mazzarin's Stormbreaker 0.1.14 (GPL-2.0). The unmodified FFmpeg 7.1.6 decoder is by the
+by Zephyre195. See CarPlay-Core.txt. The unmodified FFmpeg 7.1.6 decoder is by the
 FFmpeg developers (LGPL-2.1-or-later). See ffmpeg-COPYING.LGPLv2.1 and ffmpeg-CREDITS.
 Source and build files are in the matching iPlayView revision, including its
 third_party/carplay-core submodule.
 
-The two-contact HID descriptor and report layout in src/pinch.c are adapted from
-CarPlay Core by nis057489 (GPL-2.0), including the removal of the two-finger Home
-gesture in a62ac742bca98ed83584305b17cd41362e021b88. The live provider uses that
-project's injection helper and library report hook. The second-contact research
-is credited to mazzarin's Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps,
-GPL-2.0). See CarPlay-Core.txt for the full upstream notices.
+Two-finger zoom is CarPlay Core's: its unmodified core/inside.c runs in DiPO.exe, src/into.c is
+its core/into.c with the IHU 3.2 library only, and src/pinch.c and the handling of a finger that
+stays in src/touch.c follow its core/pinch.c and core/carplay.c. The removal of the two-finger
+Home gesture is its a62ac742bca98ed83584305b17cd41362e021b88. The second-contact research is
+credited to mazzarin's Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps, GPL-2.0).
+See CarPlay-Core.txt for the full upstream notices.
 
 No vehicle firmware, CarPlay implementation, or Qt libraries are included.
