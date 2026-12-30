@@ -1,10 +1,10 @@
 # Collect a diagnostic report on IHU 3.2
 
-The [beta.10 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.10) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
+Homebrew installs v1.2.6 with diagnostics disabled. Build the performance package using the [commands below](#build-and-verify) to collect playback data. It shares the same package ID and version code 14 as the regular build and skips synthetic graphics probes. Installing a diagnostic package replaces the regular app.
 
 ## Check the return from the reversing camera
 
-Use `iPlayView_v1.2.6-beta.10-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
+Use `iPlayView_v1.2.6-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
 
 If the camera picture is still visible after leaving Reverse, press Home once to dismiss it. Note whether iPlayView returns with fresh video and working touch, the factory page appears, or the picture stays black. If iPlayView returns, check that a separate Home press during playback exits normally. If the factory page appears, note whether audio continues and whether reopening iPlayView restores video.
 
@@ -18,7 +18,7 @@ The optional `-perf-uncached` build permits direct conversion for otherwise elig
 2. Remove the stick after installation. Open iPlayView with the phone disconnected. Check the version label and wait for the full-screen USB prompt before connecting the iPhone. If the phone connected early, Sensus may have negotiated 748 × 480 instead of 748 × 856.
 3. When finished, press Home, switch to another Sensus app, then disconnect the phone. If documenting a problem, note whether you pressed Home first and what appeared on the display. Avoid deliberately repeating a restart.
 4. Insert the stick and let Sensus recognize it. Reopen iPlayView. From the full-screen launcher, tap **Export report to USB**. If Sensus CarPlay is unavailable and the tile action is disabled, use the export button in the tile. Wait for confirmation and for USB activity to stop before removing the stick. If the drive was unavailable, check that it is mounted and writable, then tap again. Launching the app and ending a session do not export anything automatically.
-5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. Save each export under its own name before the next test. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.5**.
+5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. Save each export under its own name before the next test. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.6**.
 
 ## Read the performance report
 
@@ -68,7 +68,7 @@ For an adapter, look for event 61 with `reason=3` after the splash, followed by 
 
 Events 50–52 record changes observed by the worker during USB startup. Compare their tick values with the first layout notification (event 30). Short transitions between polls may be missed. Session 4 means connected. Menu 6 is the other page and 3 is CarPlay. Owner 0 means the car, 1 means lent, 2 means call and 3 means the phone. The value 4294967295 marks an unavailable owner or status. Event 51 adds 1 for fullscreen, 2 for a pending layout or cover and 4 for busy. Event 52 uses 1 for each identity that changed and omits the addresses.
 
-On the test unit, `event=31 from=4 to=7` appeared as Sensus left fullscreen. A layout change observed by polling can appear as event 37. The exact platform meaning of layout 7 is unconfirmed. Compare those events with 61–63 for the same launch. Event 36 marks an orderly return from the Qt event loop. Earlier betas used events 1–4, 40–45 and 54–60 for automatic recovery. Ignore those when reading a beta 10 report.
+On the test unit, `event=31 from=4 to=7` appeared as Sensus left fullscreen. A layout change observed by polling can appear as event 37. The exact platform meaning of layout 7 is unconfirmed. Compare those events with 61–63 for the same launch. Event 36 marks an orderly return from the Qt event loop. Earlier betas used events 1–4, 40–45 and 54–60 for automatic recovery. Ignore those when reading a v1.2.6 report.
 
 ### Read a camera return
 
@@ -109,7 +109,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-For a separate graphics investigation, build `iPlayView_v1.2.6-beta.10-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.10-graphics` and the last reads `report_complete=1`.
+For a separate graphics investigation, build `iPlayView_v1.2.6-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -124,8 +124,8 @@ For a separate graphics investigation, build `iPlayView_v1.2.6-beta.10-graphics.
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CD
-IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CG
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb CH
 ```
 
 Run the emulator tests for the selected package, then rebuild and check the normal configuration.
@@ -133,7 +133,7 @@ Run the emulator tests for the selected package, then rebuild and check the norm
 ```sh
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_unit.py
-build/tools/bin/python build.py
+IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb CF
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_unit.py
 build/tools/bin/python tests/test_speed.py
