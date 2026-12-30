@@ -17,13 +17,7 @@ from ihu.toolchain import pe_info
 OUT = ROOT / "build" / "iplayview"
 PACKAGE = OUT / "pkg"
 APP = manifest.read_conf(ROOT / "app" / "app.conf")
-GRAPHICS = (OUT / "graphics-diag").exists() and (OUT / "graphics-diag").read_text() == "1"
-DIAG = (OUT / "diag").exists() and (OUT / "diag").read_text() == "1"
 VERSION = APP["VersionName"]
-if DIAG:
-    VERSION += "-perf"
-elif GRAPHICS:
-    VERSION += "-graphics"
 EXE = APP["ViewProcess"]
 ICONS = {"app_pane.png": 84, "icon.png": 84, "mini.png": 80, "tile_icon.png": 176}
 COPIES = {
@@ -56,9 +50,6 @@ class PackageTests(unittest.TestCase):
             if target == "qml/main.qml":
                 self.assertEqual(expected.count(b"@APP_VERSION@"), 1)
                 expected = expected.replace(b"@APP_VERSION@", VERSION.encode("ascii"))
-                report = (ROOT / "app/qml/report.inc").read_bytes() if DIAG or GRAPHICS else b""
-                expected = expected.replace(b"@REPORT_CONTROL@", report)
-                self.assertEqual(b"Export report to USB" in expected, DIAG or GRAPHICS)
             self.assertEqual((PACKAGE / target).read_bytes(), expected, target)
 
     def test_manifest_identity(self):
@@ -107,30 +98,8 @@ class PackageTests(unittest.TestCase):
         forbidden = ("CreateProcess", "TerminateProcess", "Reg", "RemoveDirectory", "MoveFile", "ShellExecute")
         self.assertFalse([name for name in imports["COREDLL.dll"] if name.startswith(forbidden)])
         exe = (PACKAGE / EXE).read_bytes()
-        for removed in (
-            b"pairedTouch", b"pairHid", b"pairState", b"Removal", b"closeAsked()",
-            b"Lysview", b"clusterMode", b"clusterTrim", b"settingsOpen",
-            b"glBufferData", b"glVertexAttribPointer", b"glGetVertexAttribiv", b"glGenVertexArraysOES",
-            b"glBeginQueryEXT", b"glDiscardFramebufferEXT", b"samplerExternalOES", b"texture2D(",
-            b"cluster.cfg", b"cluster.next", b"cluster.bak", b"glBlendFuncSeparate",
-        ):
-            self.assertNotIn(removed, exe)
         for name in (b"#version 300 es", b"gl_VertexID", b"texelFetch", b"glBindSampler"):
             self.assertIn(name, exe)
-        for name in (b"glGetStringi", b"eglQueryString", b"glGenVertexArrays", b"glFenceSync", "graphics.txt".encode("utf-16le")):
-            self.assertEqual(name in exe, GRAPHICS, name)
-        self.assertFalse(DIAG and GRAPHICS)
-        self.assertEqual("performance".encode("utf-16le") in exe, DIAG)
-        self.assertEqual("\\UH*".encode("utf-16le") in exe, DIAG or GRAPHICS)
-        self.assertEqual(b"reportStatus" in exe, DIAG or GRAPHICS)
-        self.assertEqual(b"restore_failures:" in exe, DIAG)
-        self.assertEqual(b"iPlayView startup" in exe, DIAG)
-        if DIAG:
-            self.assertIn(b"iPlayView diag v" + VERSION.encode("ascii") + b" run=", exe)
-        if not DIAG:
-            for diag_str in ("diag.txt".encode("utf-16le"),
-                             "startup.txt".encode("utf-16le"), b"iPlayView diag"):
-                self.assertNotIn(diag_str, exe)
 
     def test_qml_ascii_only(self):
         qml = (PACKAGE / "qml" / "main.qml").read_text(encoding="utf-8")
@@ -148,7 +117,7 @@ class PackageTests(unittest.TestCase):
             files = list(out.glob("*.vbf"))
             self.assertEqual(len(files), 1)
             vbf_path = files[0]
-            hdr, _, modules, _ = vbf.check(vbf_path.read_bytes())
+            hdr, modules, _ = vbf.check(vbf_path.read_bytes())
             self.assertIn('sw_part_number = "31667039"', hdr)
             self.assertIn('sw_version = "AE"', hdr)
             self.assertEqual([m["P"] for m in modules], ["HDD3\\deploytemp\\", "SD\\deploytemp\\"])

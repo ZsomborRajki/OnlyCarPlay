@@ -15,8 +15,7 @@ static int collect_nal(h264_frame *out, const u8 *p, u32 from, u32 to)
   if (type == 9 || type == 6) out->has_prefix = 1;
   if (type == 9 || type == 7) out->config_at = to;
   if (type == 8) out->has_pps = 1;
-  if (type == 7 && out->sps) out->multiple_sps = 1;
-  else if (type == 7) {
+  if (type == 7 && !out->sps) {
     out->sps = p + from;
     out->sps_len = to - from;
   }

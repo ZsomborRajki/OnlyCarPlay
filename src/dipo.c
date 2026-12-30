@@ -3,7 +3,8 @@
 enum {
   DIPO_CODE = 0x1E000,
   DIPO_CODE_LEN = 0x1A000,
-  DIPO_PLACE_COUNT = 9,
+  DIPO_CODE_SUM = 0x4971FD1F,
+  DIPO_UI_IMPORT = 0xBF124,
   DIPO_UI_OFFSET = 0x730E8,
   DIPO_SCREENS_OFFSET = 0xA24FC,
   OWNER_STREAM_STOP_MS = 500,
@@ -14,15 +15,6 @@ enum {
   IPC_DONE = 4,
   NO_LOAN = 99
 };
-
-enum { DISPLAY_RELEASE = 10, DISPLAY_STREAM_WAIT, DISPLAY_RELEASE_RESULT };
-
-static const dipo_build dipo_builds[] = {
-  { 0x4971FD1Fu, 0xC2ADC, 0xD038C, 0xD0390, 0xD0398, 0xD03A8, 0xD03AC, 0xD03B9, 0xD03BC, 0xD03ED, 0xBF124 },
-  { 0x0F5D5C05u, 0xC2ACC, 0xD037C, 0xD0380, 0xD0388, 0xD0398, 0xD039C, 0xD03A9, 0xD03AC, 0xD03DD, 0 }
-};
-
-const dipo_build *dipo_bld = &dipo_builds[0];
 
 typedef struct {
   DWORD size, usage, id, heap, module, threads, parent;
@@ -59,10 +51,6 @@ static u32 loan_word = NO_LOAN, loan_input;
 static int loan_echo, ipc_words_stay;
 static u32 full_input;
 static int offered_full;
-#if IPLAYVIEW_DIAG
-static u32 noted_word = NO_LOAN;
-static int ipc_watched;
-#endif
 static struct {
   u32 screen, input, session;
   int restored, confirmed;
@@ -75,10 +63,7 @@ static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
 static volatile ipc_queue *ipc_q;
 static HANDLE ipc_mutex, ipc_event, ipc_wake;
 static u32 ipc_last_arg, ipc_news_at;
-#ifndef IPLAYVIEW_CONNECT_MARKER
-#define IPLAYVIEW_CONNECT_MARKER 0
-#endif
-static u32 connect_attempt_input, connect_mark_input, connect_saved_word, connect_stage, connect_stage_at;
+static u32 connect_read_input, connect_word, connect_stage, connect_stage_at;
 static u32 connect_screen, connect_input, connect_client, connect_wait_ms;
 static saved_rect input_rect, thread_rect;
 static const u32 stock_geom[6] = { STOCK_W, STOCK_H, 134, 86, 8, FRAME_RATE };
@@ -133,10 +118,12 @@ int dipo_write(u32 addr, const void *src, u32 n)
   return ok;
 }
 
-int dipo_write_u32(u32 addr, u32 v)
+static int dipo_write_u32(u32 addr, u32 v)
 {
   return dipo_write(addr, &v, 4);
 }
+
+static void dipo_end_loan(void);
 
 void dipo_close(void)
 {
@@ -188,11 +175,8 @@ void *dipo_open_shared(const wchar_t *name, HANDLE *map_out)
     h = 0;
   }
   void *p = h ? MapViewOfFile(h, 2, 0, 0, 0) : 0;
-  if (!p) {
-    if (h) CloseHandle(h);
-  } else if (map_out) {
-    *map_out = h;
-  }
+  if (p) *map_out = h;
+  else if (h) CloseHandle(h);
   return p;
 }
 
@@ -249,37 +233,22 @@ static int acquire_owner_mutex(void)
   return 1;
 }
 
-static int verify_code_hash(HANDLE process)
+static int verify_code(HANDLE process)
 {
+  static const u32 places[] = {
+    DIPO_STATUS, DIPO_CLIENT, DIPO_SESSION, DIPO_ASK_KIND, DIPO_SCREEN, DIPO_INPUT, DIPO_ASK, DIPO_ASK_NOT, DIPO_STREAM
+  };
+  enum { PLACES = sizeof places / sizeof places[0] };
   static u32 chunk[1024];
-  u32 hash = 0x811C9DC5u, seen[DIPO_PLACE_COUNT] = { 0 };
-  const dipo_build *b = 0;
-  for (int pass = 0; pass < 2; pass++) {
-    for (u32 addr = DIPO_CODE; addr < DIPO_CODE + DIPO_CODE_LEN; addr += sizeof chunk) {
-      if (!read_process(process, addr, chunk, sizeof chunk)) return CARPLAY_LINK_CLOSED;
-      for (int i = 0; i < 1024; i++) {
-        if (!pass) hash = (hash ^ chunk[i]) * 0x01000193u;
-        else {
-          for (int k = 0; k < DIPO_PLACE_COUNT; k++) {
-            if (chunk[i] == (&b->status)[k]) seen[k]++;
-          }
-        }
-      }
-    }
-    if (!pass) {
-      for (u32 j = 0; j < sizeof dipo_builds / sizeof dipo_builds[0]; j++) {
-        if (dipo_builds[j].sum == hash) {
-          b = &dipo_builds[j];
-          break;
-        }
-      }
-      if (!b) return CARPLAY_LINK_UNSUPPORTED;
+  u32 sum = 0x811C9DC5u, seen = 0;
+  for (u32 addr = DIPO_CODE; addr < DIPO_CODE + DIPO_CODE_LEN; addr += sizeof chunk) {
+    if (!read_process(process, addr, chunk, sizeof chunk)) return CARPLAY_LINK_CLOSED;
+    for (int i = 0; i < 1024; i++) {
+      sum = (sum ^ chunk[i]) * 0x01000193u;
+      for (int k = 0; k < PLACES; k++) seen |= (u32)(chunk[i] == places[k]) << k;
     }
   }
-  for (int k = 0; k < DIPO_PLACE_COUNT; k++) {
-    if (!seen[k]) return CARPLAY_LINK_UNSUPPORTED;
-  }
-  dipo_bld = b;
+  if (sum != DIPO_CODE_SUM || seen != (1u << PLACES) - 1) return CARPLAY_LINK_UNSUPPORTED;
   dipo_screens_addr = 0;
   return CARPLAY_LINK_READY;
 }
@@ -296,7 +265,7 @@ static int open_verified(u32 pid, int discover, HANDLE *out)
   HANDLE h = fn_open_proc(0, 0, pid);
   if (!h && !discover) h = fn_open_proc(0x1F0FFF, 0, pid);
   if (!h) return CARPLAY_LINK_CLOSED;
-  int link = verify_code_hash(h);
+  int link = verify_code(h);
   if (link == CARPLAY_LINK_READY) *out = h;
   else CloseHandle(h);
   return link;
@@ -353,9 +322,6 @@ int dipo_attach(void)
 
 int dipo_ipc_used(void)
 {
-#if IPLAYVIEW_DIAG
-  if (ipc_watched) return 0;
-#endif
   return ipc_q != 0;
 }
 
@@ -375,67 +341,33 @@ int dipo_ipc_news(u32 now)
   return 1;
 }
 
-int dipo_clear_connect_mark(void)
+void dipo_clear_connect(void)
 {
-  connect_attempt_input = connect_stage = 0;
-  if (!IPLAYVIEW_CONNECT_MARKER) connect_mark_input = 0;
-  if (!connect_mark_input) return 1;
-  for (u32 t = GetTickCount(); GetTickCount() - t < 300; Sleep(20)) {
-    u32 input, word;
-    if (!dipo_read(DIPO_INPUT, &input, 4)) continue;
-    if (input == connect_mark_input) {
-      if (!dipo_read(input + 0x40, &word, 4)) continue;
-      if (word == 3 && connect_saved_word != 3) {
-        if (dipo_u32(DIPO_INPUT) != input || !dipo_read(input + 0x40, &word, 4)) continue;
-        if (word == 3 && (!dipo_write_u32(input + 0x40, connect_saved_word) ||
-            !dipo_read(input + 0x40, &word, 4) || word == 3)) continue;
-      }
-    }
-    connect_mark_input = 0;
-    return 1;
-  }
-  return 0;
+  connect_read_input = connect_word = connect_stage = 0;
 }
 
-int dipo_track_connect(u32 now, int stabilize)
+void dipo_track_connect(u32 now, int stabilize)
 {
-  u32 session = dipo_st.session, input = dipo_st.input;
-  if (session < 2 || session > 4) return dipo_clear_connect_mark();
-  if (connect_mark_input && connect_mark_input != input) {
-    connect_mark_input = 0;
-    connect_stage = 0;
+  u32 session = dipo_st.session, input = dipo_st.input, word, again;
+  if (session < 2 || session > 4) {
+    dipo_clear_connect();
+    return;
   }
   if (session != connect_stage || connect_screen != dipo_st.screen || connect_input != input ||
       connect_client != dipo_st.client) {
+    if (connect_input != input) connect_word = 0;
     connect_stage = session;
     connect_screen = dipo_st.screen;
     connect_input = input;
     connect_client = dipo_st.client;
     connect_stage_at = now;
     connect_wait_ms = stabilize && session == 4 ? 1000 : 0;
-    if (connect_wait_ms) diag_handoff(DIAG_USB_SETTLE, session, connect_wait_ms, dipo_st.stream);
   }
-  if (session == 4 || connect_attempt_input == input || !input) return 1;
-  u32 word, current;
-  if (!dipo_read(input + 0x40, &word, 4) || dipo_u32(DIPO_INPUT) != input ||
-      dipo_u32(DIPO_SESSION) != session || !dipo_read(input + 0x40, &current, 4)) return 1;
-  connect_attempt_input = input;
-  if (word != current) return 1;
-  if (!IPLAYVIEW_CONNECT_MARKER) {
-    connect_saved_word = word;
-    connect_mark_input = word ? input : 0;
-    return 1;
-  }
-  if (current == 1) return 1;
-  if (current != 3 && !dipo_write_u32(input + 0x40, 3)) {
-    connect_attempt_input = 0;
-    return 1;
-  }
-  connect_mark_input = input;
-  connect_saved_word = word;
-  if (dipo_u32(DIPO_INPUT) != input || dipo_u32(DIPO_SESSION) != session) return dipo_clear_connect_mark();
-  if (dipo_read(input + 0x40, &word, 4) && word != 3) connect_mark_input = 0;
-  return 1;
+  if (session == 4 || connect_read_input == input || !input ||
+      !dipo_read(input + 0x40, &word, 4) || dipo_u32(DIPO_INPUT) != input ||
+      dipo_u32(DIPO_SESSION) != session || !dipo_read(input + 0x40, &again, 4)) return;
+  connect_read_input = input;
+  if (word == again) connect_word = word;
 }
 
 int dipo_connect_ready(u32 now)
@@ -444,12 +376,11 @@ int dipo_connect_ready(u32 now)
   if (connect_stage == 3) return now - connect_stage_at >= 5000;
   if (connect_wait_ms && (now - connect_stage_at < connect_wait_ms ||
       (dipo_st.owner != OWNER_CAR && dipo_st.owner != OWNER_PHONE))) return 0;
-  if (connect_stage == 4 && connect_mark_input) {
+  if (connect_stage == 4 && connect_word) {
     u32 word;
-    u32 waiting = IPLAYVIEW_CONNECT_MARKER ? 3 : connect_saved_word;
-    if (!dipo_read(connect_mark_input + 0x40, &word, 4) || word == waiting)
+    if (!dipo_read(connect_input + 0x40, &word, 4) || word == connect_word)
       return now - connect_stage_at >= 5000;
-    connect_mark_input = 0;
+    connect_word = 0;
   }
   return 1;
 }
@@ -462,13 +393,13 @@ static void finish_start(int reconciled)
 
 int dipo_reset_after_loss(int active)
 {
-  int uncertain = active && ((IPLAYVIEW_CONNECT_MARKER && connect_mark_input) || dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
+  int uncertain = active && (dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
   dipo_end_loan();
   loan_word = NO_LOAN;
   __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
   finish_start(0);
   ipc_last_arg = ipc_news_at = 0;
-  connect_attempt_input = connect_mark_input = connect_stage = 0;
+  dipo_clear_connect();
   dipo_taken = dipo_release_pending = dipo_own_status = dipo_resized = 0;
   dipo_pending_echo = 0;
   handoff_screen = 0;
@@ -533,25 +464,6 @@ static int connect_ipc(void)
 
 static int factory_ready(const dipo_state *source, u32 status);
 
-#if IPLAYVIEW_DIAG
-void dipo_trace_menu(unsigned layout)
-{
-  static u32 last[4] = { NO_LOAN, NO_LOAN, NO_LOAN, NO_LOAN }, tried;
-  u32 now = GetTickCount();
-  if (!ipc_q && now - tried >= 2000) {
-    tried = now;
-    ipc_watched = connect_ipc();
-  }
-  u32 seen[4] = { noted_word, NO_LOAN, dipo_st.owner, layout };
-  if (ipc_q) seen[1] = ipc_q->data[0] ? 100 + ipc_q->data[0] : ipc_q->data[1];
-  for (unsigned i = 0; i < 4; i++) {
-    if (seen[i] == last[i]) continue;
-    diag_handoff(DIAG_MENU_NOTED + i, last[i], seen[i], i ? noted_word : dipo_st.owner);
-    last[i] = seen[i];
-  }
-}
-#endif
-
 static int is_taken(u32 word)
 {
   return word <= SAID_POPUP && !dipo_status_available(word);
@@ -567,9 +479,6 @@ static int may_end_loan(void) { return !dipo_cover_last(); }
 static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged, const dipo_state *factory)
 {
   if (!ipc_q && !connect_ipc()) return 0;
-#if IPLAYVIEW_DIAG
-  ipc_watched = 0;
-#endif
   u32 started = GetTickCount();
   for (int i = 0; i < 100; i++) {
     if (GetTickCount() - started > 1000 || !allow() || dipo_u32(DIPO_STATUS) != expected) return 0;
@@ -652,9 +561,9 @@ int dipo_start_unanswered(void)
 
 static u32 resolve_told_screen(u32 client_told)
 {
-  if (!dipo_screens_addr && dipo_bld->ui_import) {
-    u32 imp = 0;
-    if (dipo_read(dipo_bld->ui_import, &imp, 4) && imp) {
+  if (!dipo_screens_addr) {
+    u32 imp;
+    if (dipo_read(DIPO_UI_IMPORT, &imp, 4) && imp) {
       u32 lib = imp - DIPO_UI_OFFSET;
       if (!(lib & 0xFFFu)) dipo_screens_addr = lib + DIPO_SCREENS_OFFSET;
     }
@@ -682,9 +591,6 @@ static int read_status(u32 *out)
 {
   u32 status;
   if (!dipo_read(DIPO_STATUS, &status, 4)) return 0;
-#if IPLAYVIEW_DIAG
-  noted_word = status;
-#endif
   *out = loan_word != NO_LOAN && status == SAID_CARPLAY ? loan_word : status;
   return 1;
 }
@@ -711,7 +617,7 @@ static int read_touch_rects(u32 expected, u32 inp[13], u32 cur[4])
 static int read_identity(dipo_state *out, const dipo_state *expected)
 {
   u32 globals[25];
-  if (!dipo_read(dipo_bld->client, globals, 0x62)) return 0;
+  if (!dipo_read(DIPO_CLIENT, globals, 0x62)) return 0;
   u32 client_told = 0;
   out->client = globals[0];
   out->session = globals[1];
@@ -793,7 +699,7 @@ int dipo_check_status(u32 expected, int recheck)
 static void lend(const dipo_state *s)
 {
   loan_echo = dipo_pending_echo == SAID_CARPLAY && ipc_q && ipc_q->data[1] == SAID_CARPLAY;
-  if ((loan_echo && !dipo_write(dipo_bld->ask, &zero_byte, 1)) ||
+  if ((loan_echo && !dipo_write(DIPO_ASK, &zero_byte, 1)) ||
       (s->owner == OWNER_CAR && !dipo_write_u32(s->screen + 0x1C, OWNER_CALL)) ||
       !dipo_write_u32(s->input + 0x38, 0) || dipo_u32(DIPO_STATUS) != s->status ||
       !dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) return;
@@ -801,7 +707,7 @@ static void lend(const dipo_state *s)
   loan_input = s->input;
 }
 
-void dipo_end_loan(void)
+static void dipo_end_loan(void)
 {
   u32 word = loan_word, status, input;
   if (word == NO_LOAN || !dipo_read(DIPO_STATUS, &status, 4) ||
@@ -987,60 +893,29 @@ static int restore_rect(saved_rect *r, u32 addr, u32 thread)
   if (!memcmp(v, r->saved, sizeof v)) return 1;
   if (memcmp(v, r->written, sizeof v)) return 0;
   u32 current;
-  if (thread && !dipo_read(dipo_owned_input + 8, &current, 4)) {
-    diag_restore_issue(RESTORE_THREAD_READ);
-    return 0;
-  }
-  if (thread && current != thread) {
-    diag_restore_issue(RESTORE_THREAD_CHANGED);
-    return 0;
-  }
-  if (!dipo_read(DIPO_INPUT, &current, 4)) {
-    diag_restore_issue(RESTORE_INPUT_READ);
-    return 0;
-  }
-  if (current != dipo_owned_input) {
-    diag_restore_issue(RESTORE_INPUT_CHANGED);
-    return 0;
-  }
-  return dipo_write(addr, r->saved, sizeof v) &&
-         dipo_read(addr, v, sizeof v) &&
-         !memcmp(v, r->saved, sizeof v);
+  if (thread && (!dipo_read(dipo_owned_input + 8, &current, 4) || current != thread)) return 0;
+  return dipo_read(DIPO_INPUT, &current, 4) && current == dipo_owned_input &&
+         dipo_write(addr, r->saved, sizeof v) && dipo_read(addr, v, sizeof v) && !memcmp(v, r->saved, sizeof v);
 }
 
 int dipo_restore_touch_rects(void)
 {
   if (!input_rect.addr && !thread_rect.addr) return 1;
-  u32 input = 0, thread = 0, session = 0, again = 0;
+  u32 input, thread, session, again;
   int ok = 0;
-  if (!dipo_read(DIPO_INPUT, &input, 4)) {
-    diag_restore_issue(RESTORE_INPUT_READ);
-  } else if (!input) {
-    ok = dipo_read(DIPO_SESSION, &session, 4) && session <= 1 &&
-         dipo_read(DIPO_INPUT, &again, 4) && !again;
-    if (!ok) diag_restore_issue(RESTORE_DISCONNECT_UNCERTAIN);
-  } else if (input != dipo_owned_input) {
-    diag_restore_issue(RESTORE_INPUT_CHANGED);
-  } else {
-    ok = restore_rect(&input_rect, input + 0xC, 0);
-    if (!ok) diag_restore_issue(RESTORE_INPUT_RECT);
-    if (thread_rect.addr) {
-      int got = dipo_read(input + 8, &thread, 4);
-      if (!got) got = dipo_read(DIPO_INPUT, &again, 4) && again == input && dipo_read(input + 8, &thread, 4);
-      if (!got || !dipo_read(DIPO_INPUT, &again, 4)) {
-        ok = 0;
-        diag_restore_issue(RESTORE_THREAD_READ);
-      } else if (again != input || (thread && thread_rect.addr != thread + 0xF0)) {
-        ok = 0;
-        diag_restore_issue(RESTORE_THREAD_CHANGED);
-      } else if (!thread) {
-        if (!dipo_read(DIPO_SESSION, &session, 4) || session > 1) {
-          ok = 0;
-          diag_restore_issue(RESTORE_DISCONNECT_UNCERTAIN);
-        }
-      } else if (!restore_rect(&thread_rect, thread + 0xF0, thread)) {
-        ok = 0;
-        diag_restore_issue(RESTORE_THREAD_RECT);
+  if (dipo_read(DIPO_INPUT, &input, 4)) {
+    if (!input) {
+      ok = dipo_read(DIPO_SESSION, &session, 4) && session <= 1 &&
+           dipo_read(DIPO_INPUT, &again, 4) && !again;
+    } else if (input == dipo_owned_input) {
+      ok = restore_rect(&input_rect, input + 0xC, 0);
+      if (thread_rect.addr) {
+        int got = dipo_read(input + 8, &thread, 4) ||
+                  (dipo_read(DIPO_INPUT, &again, 4) && again == input && dipo_read(input + 8, &thread, 4));
+        if (!got || !dipo_read(DIPO_INPUT, &again, 4) || again != input ||
+            (thread && thread_rect.addr != thread + 0xF0)) ok = 0;
+        else if (!thread) ok &= dipo_read(DIPO_SESSION, &session, 4) && session <= 1;
+        else ok &= restore_rect(&thread_rect, thread + 0xF0, thread);
       }
     }
   }
@@ -1190,12 +1065,12 @@ int dipo_claim_display(int (*allow)(void))
   if (!allow() || carplay_busy || !dipo_st.screen || !dipo_st.input) return 0;
   if (dipo_u32(DIPO_STATUS) != dipo_prev_status || !allow()) return 0;
   if (!dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) return 0;
-  if (!dipo_write_u32(dipo_bld->ask_kind, 0) ||
-      !dipo_write(dipo_bld->ask_not, &zero_byte, 1) ||
-      !dipo_write(dipo_bld->ask, &one, 1) ||
+  if (!dipo_write_u32(DIPO_ASK_KIND, 0) ||
+      !dipo_write(DIPO_ASK_NOT, &zero_byte, 1) ||
+      !dipo_write(DIPO_ASK, &one, 1) ||
       !dipo_notify_screen(SAID_CARPLAY, dipo_prev_status, allow)) {
     if (dipo_own_status) return 0;
-    dipo_write(dipo_bld->ask, &zero_byte, 1);
+    dipo_write(DIPO_ASK, &zero_byte, 1);
     if (dipo_u32(DIPO_SCREEN) == dipo_st.screen && dipo_u32(dipo_st.screen + 0x1C) == OWNER_PHONE) {
       dipo_write_u32(dipo_st.screen + 0x1C, dipo_st.owner);
     }
@@ -1233,7 +1108,7 @@ int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode)
       (mode == DIPO_USB_GAP && (!dipo_taken || !dipo_release_pending || pending_start.screen || !stop_identity())) ||
       !read_identity(&current, &dipo_st) || current.stream) return 0;
   if (!usb_menu_ready()) return DIPO_COVERED;
-  if (!dipo_read(dipo_bld->ask, &ask, 1) || ask || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
+  if (!dipo_read(DIPO_ASK, &ask, 1) || ask || dipo_u32(DIPO_SCREEN) != dipo_st.screen ||
       dipo_u32(DIPO_INPUT) != dipo_st.input || !dipo_read(DIPO_STREAM, &stream, 1) || stream ||
       !dipo_read(dipo_st.screen + 0x1C, &owner, 4) || owner != OWNER_CAR ||
       dipo_u32(DIPO_STATUS) != dipo_st.status || !allow() ||
@@ -1251,22 +1126,20 @@ static int factory_ready(const dipo_state *source, u32 status)
   return source->session == 4 && !dipo_taken && !dipo_release_pending && !dipo_pending_echo &&
          !dipo_own_status && !pending_start.screen && !unanswered_start && (!ipc_q || ipc_q->state == IPC_FREE) &&
          read_identity(&current, source) && !current.stream && dipo_u32(source->screen + 0x58) == SAID_CARPLAY &&
-         dipo_read(dipo_bld->ask, &ask, 1) && !ask && dipo_read(source->screen + 0x1C, &owner, 4) &&
+         dipo_read(DIPO_ASK, &ask, 1) && !ask && dipo_read(source->screen + 0x1C, &owner, 4) &&
          owner == OWNER_CAR && dipo_read(DIPO_STREAM, &stream, 1) && !stream && dipo_u32(DIPO_STATUS) == status;
 }
 
-int dipo_resume_factory(const dipo_state *source, int (*allow)(void))
+void dipo_resume_factory(const dipo_state *source, int (*allow)(void))
 {
   int rival, staged = 0;
   if (find_dipo_pid(&rival) != dipo_pid || rival || !allow() || (!ipc_q && !connect_ipc()) ||
-      !factory_ready(source, SAID_CARPLAY)) return 0;
-  if (notify_screen(SAID_CARPLAY, SAID_CARPLAY, allow, &staged, source)) return 1;
+      !factory_ready(source, SAID_CARPLAY) || notify_screen(SAID_CARPLAY, SAID_CARPLAY, allow, &staged, source)) return;
   dipo_state current;
   if (staged && find_dipo_pid(&rival) == dipo_pid && !rival && read_identity(&current, source) &&
       !current.stream && dipo_u32(source->screen + 0x58) == SAID_CARPLAY &&
       read_owner(&current) && current.owner == OWNER_CAR && dipo_u32(DIPO_STATUS) == SAID_OTHER)
     dipo_write_u32(DIPO_STATUS, SAID_CARPLAY);
-  return 0;
 }
 
 int dipo_yield_phone(const dipo_state *source, int *native)
@@ -1294,7 +1167,7 @@ int dipo_adopt_display(int (*allow)(void))
 {
   u8 ask;
   if (dipo_taken || dipo_release_pending || pending_start.screen || unanswered_start ||
-      !dipo_read(dipo_bld->ask, &ask, 1) || ask || !allow()) return 0;
+      !dipo_read(DIPO_ASK, &ask, 1) || ask || !allow()) return 0;
   dipo_prev_status = dipo_st.status;
   if (!dipo_u32(dipo_st.input + 8) || dipo_u32(dipo_st.input + 0x38) != 1 ||
       dipo_u32(dipo_st.screen + 0x58) != SAID_CARPLAY) {
@@ -1309,50 +1182,35 @@ int dipo_adopt_display(int (*allow)(void))
   return 1;
 }
 
-static int display_release_issue(u32 *observed_owner)
+static int read_release(u32 *owner, u8 *stream)
 {
-  u32 screen = 0, owner = 0;
-  u8 stream = 1;
-  if (!dipo_read(DIPO_SCREEN, &screen, 4)) return RESTORE_DISPLAY_READ;
-  if (!screen || screen != dipo_st.screen) return RESTORE_DISPLAY_IDENTITY;
-  if (!dipo_read(screen + 0x1C, &owner, 4)) return RESTORE_DISPLAY_READ;
-  if (observed_owner) *observed_owner = owner;
-  if (owner >= OWNER_PHONE) return RESTORE_DISPLAY_OWNER;
-  if (!dipo_read(DIPO_STREAM, &stream, 1)) return RESTORE_DISPLAY_READ;
-  return stream ? RESTORE_DISPLAY_STREAM : -1;
+  u32 screen;
+  return dipo_read(DIPO_SCREEN, &screen, 4) && screen && screen == dipo_st.screen &&
+         dipo_read(screen + 0x1C, owner, 4) && *owner < OWNER_PHONE && dipo_read(DIPO_STREAM, stream, 1);
 }
 
 static int display_released(void)
 {
-  return display_release_issue(0) < 0;
+  u32 owner;
+  u8 stream;
+  return read_release(&owner, &stream) && !stream;
 }
 
-static int owner_release_issue(void)
+static int owner_released(void)
 {
-  if (!same_start()) return RESTORE_DISPLAY_IDENTITY;
-  u32 owner = dipo_st.owner;
-  int issue = display_release_issue(&owner);
-  if (issue != RESTORE_DISPLAY_STREAM || dipo_st.owner != OWNER_CAR || owner != OWNER_CAR) return issue;
-  u32 start = GetTickCount();
-  while (issue == RESTORE_DISPLAY_STREAM && owner == OWNER_CAR && GetTickCount() - start < OWNER_STREAM_STOP_MS) {
-    u32 status;
-    if (!stop_identity()) {
-      issue = RESTORE_DISPLAY_IDENTITY;
-      break;
-    }
-    if (!dipo_read(DIPO_STATUS, &status, 4)) {
-      issue = RESTORE_DISPLAY_READ;
-      break;
-    }
-    if (status != dipo_prev_status) break;
+  u32 owner, status, start;
+  u8 stream;
+  if (!same_start() || !read_release(&owner, &stream)) return 0;
+  if (!stream) return 1;
+  if (dipo_st.owner != OWNER_CAR || owner != OWNER_CAR) return 0;
+  start = GetTickCount();
+  while (stream && owner == OWNER_CAR && GetTickCount() - start < OWNER_STREAM_STOP_MS) {
+    if (!stop_identity() || !dipo_read(DIPO_STATUS, &status, 4)) return 0;
+    if (status != dipo_prev_status) return 0;
     Sleep(10);
-    issue = display_release_issue(&owner);
+    if (!read_release(&owner, &stream)) return 0;
   }
-  if (issue < 0) issue = stop_identity() ? display_release_issue(&owner) : RESTORE_DISPLAY_IDENTITY;
-#if IPLAYVIEW_DIAG
-  diag_handoff(DISPLAY_STREAM_WAIT, GetTickCount() - start, owner, issue + 1);
-#endif
-  return issue;
+  return !stream && stop_identity() && display_released();
 }
 
 static int wait_display_released(u32 ms)
@@ -1367,7 +1225,7 @@ static int await_phone_start(int *had_view, int *timed_out, u32 wait_ms)
 {
   u32 globals[25], status = 0, owner = 0;
   for (u32 t = GetTickCount(); ; Sleep(10)) {
-    if (!dipo_read(dipo_bld->client, globals, 0x62) || globals[7] != pending_start.screen ||
+    if (!dipo_read(DIPO_CLIENT, globals, 0x62) || globals[7] != pending_start.screen ||
         globals[8] != pending_start.input || !dipo_read(DIPO_STATUS, &status, 4) ||
         !dipo_read(pending_start.screen + 0x1C, &owner, 4)) return 0;
     if (globals[1] <= 1) {
@@ -1388,22 +1246,18 @@ static int await_phone_start(int *had_view, int *timed_out, u32 wait_ms)
   }
 }
 
-static int release_display(int had_view, int had_own, int *issue)
+static int release_display(int had_view, int had_own)
 {
   int own_start = pending_start.screen && pending_start.restored && had_view && dipo_prev_status == SAID_CARPLAY;
   if (!dipo_st.screen || dipo_u32(DIPO_SCREEN) != dipo_st.screen || !read_status(&dipo_st.status) || !read_owner(&dipo_st)) return 0;
-  diag_handoff(DISPLAY_RELEASE, dipo_prev_status, dipo_st.status, dipo_st.owner);
   if (dipo_st.status == SAID_CARPLAY && !own_start) {
     return (!dipo_pending_echo && !had_own) || display_released();
   }
   if (!had_view || dipo_st.status != dipo_prev_status || !dipo_status_available(dipo_st.status)) {
     return dipo_status_available(dipo_st.status) || dipo_st.owner == OWNER_CALL ? wait_display_released(1500) : display_released();
   }
-  if (dipo_st.owner < OWNER_PHONE) {
-    *issue = owner_release_issue();
-    return *issue < 0;
-  }
-  if (dipo_u32(DIPO_STATUS) != dipo_prev_status || !can_stop() || !dipo_write(dipo_bld->ask, &zero_byte, 1)) return 0;
+  if (dipo_st.owner < OWNER_PHONE) return owner_released();
+  if (dipo_u32(DIPO_STATUS) != dipo_prev_status || !can_stop() || !dipo_write(DIPO_ASK, &zero_byte, 1)) return 0;
   int staged = 0;
   u32 cur_st = 0;
   if (!notify_screen(SAID_OTHER, dipo_prev_status, can_stop, &staged, 0) || !dipo_wait_status(SAID_OTHER)) {
@@ -1425,33 +1279,15 @@ static int release_disconnected(void)
     u32 screen, again, session, input, owner = OWNER_CAR;
     u8 stream;
     if (!dipo_read(DIPO_SCREEN, &screen, 4) || !dipo_read(DIPO_INPUT, &input, 4) ||
-        !dipo_read(DIPO_STREAM, &stream, 1)) {
-      diag_restore_issue(RESTORE_DISPLAY_READ);
-      return 0;
-    }
-    if ((screen && screen != claimed_screen) || (input && input != pending_start.input)) {
-      diag_restore_issue(RESTORE_DISPLAY_IDENTITY);
-      return 0;
-    }
-    if ((screen && !dipo_read(screen + 0x1C, &owner, 4)) || !dipo_read(DIPO_SCREEN, &again, 4) ||
-        !dipo_read(DIPO_SESSION, &session, 4)) {
-      diag_restore_issue(RESTORE_DISPLAY_READ);
-      return 0;
-    }
-    if (again != screen || session > 1) {
-      diag_restore_issue(RESTORE_DISCONNECT_UNCERTAIN);
-      return 0;
-    }
+        !dipo_read(DIPO_STREAM, &stream, 1) ||
+        (screen && screen != claimed_screen) || (input && input != pending_start.input) ||
+        (screen && !dipo_read(screen + 0x1C, &owner, 4)) || !dipo_read(DIPO_SCREEN, &again, 4) ||
+        !dipo_read(DIPO_SESSION, &session, 4) || again != screen || session > 1) return 0;
     if (owner < OWNER_PHONE && !stream) {
       unanswered_start = 0;
-      diag_disconnected();
       return 1;
     }
-    if (GetTickCount() - t >= 1500) {
-      if (owner >= OWNER_PHONE) diag_restore_issue(RESTORE_DISPLAY_OWNER);
-      if (stream) diag_restore_issue(RESTORE_DISPLAY_STREAM);
-      return 0;
-    }
+    if (GetTickCount() - t >= 1500) return 0;
   }
 }
 
@@ -1460,46 +1296,21 @@ int dipo_release_display(enum dipo_release_mode mode)
   int had_view = dipo_taken, had_own = dipo_own_status, timed_out = 0;
   if (!had_view && !dipo_release_pending) {
     finish_start(0);
-    if (unanswered_start && mode != DIPO_EXHAUSTED) diag_restore_issue(RESTORE_GRANT_UNANSWERED);
     return !unanswered_start || mode == DIPO_EXHAUSTED;
   }
   dipo_taken = dipo_release_pending = dipo_own_status = 0;
   u32 session;
   int released = 0;
-  if (!dipo_read(DIPO_SESSION, &session, 4)) {
-    diag_restore_issue(RESTORE_DISPLAY_READ);
-  } else if (session <= 1) {
-    released = release_disconnected();
-  } else if (dipo_st.session <= 1) {
-    diag_restore_issue(RESTORE_DISCONNECT_UNCERTAIN);
-  } else {
-#if IPLAYVIEW_DIAG
-    u32 start = GetTickCount();
-#endif
-    int issue = -1;
+  int read = dipo_read(DIPO_SESSION, &session, 4);
+  if (read && session <= 1) released = release_disconnected();
+  else if (read && dipo_st.session > 1) {
     int ready = !pending_start.screen || (pending_start.confirmed && !unanswered_start) ||
                 await_phone_start(&had_view, &timed_out, mode == DIPO_RETRY ? 0 : 1500);
-    released = ready && release_display(had_view, had_own, &issue);
-    if (!dipo_read(DIPO_SESSION, &session, 4)) {
-      diag_restore_issue(RESTORE_DISPLAY_READ);
-      released = 0;
-    } else if (session <= 1) {
+    released = ready && release_display(had_view, had_own);
+    if (!dipo_read(DIPO_SESSION, &session, 4)) released = 0;
+    else if (session <= 1) {
       released = release_disconnected();
       timed_out = 0;
-    } else {
-#if IPLAYVIEW_DIAG
-      if (!ready) issue = RESTORE_GRANT_CHANGED;
-      else if (!released) {
-        if (issue < 0) issue = display_release_issue(0);
-        if (issue < 0) issue = RESTORE_DISPLAY_HANDOFF;
-      }
-      if (issue >= 0) diag_restore_issue(issue);
-      if (timed_out && mode != DIPO_RETRY) {
-        diag_restore_issue(RESTORE_GRANT_TIMEOUT);
-        if (issue < 0) issue = RESTORE_GRANT_TIMEOUT;
-      }
-      diag_handoff(DISPLAY_RELEASE_RESULT, mode, GetTickCount() - start, issue + 1);
-#endif
     }
   }
   finish_start(released && !timed_out);

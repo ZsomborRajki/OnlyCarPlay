@@ -1,27 +1,17 @@
 #pragma once
 #include "app.h"
 
-typedef struct {
-  u32 sum;
-  u32 status;
-  u32 client;
-  u32 session;
-  u32 ask_kind;
-  u32 screen;
-  u32 input;
-  u32 ask;
-  u32 ask_not;
-  u32 stream;
-  u32 ui_import;
-} dipo_build;
-
-extern const dipo_build *dipo_bld;
-
-#define DIPO_STATUS (dipo_bld->status)
-#define DIPO_SESSION (dipo_bld->session)
-#define DIPO_SCREEN (dipo_bld->screen)
-#define DIPO_INPUT (dipo_bld->input)
-#define DIPO_STREAM (dipo_bld->stream)
+enum {
+  DIPO_STATUS = 0xC2ADC,
+  DIPO_CLIENT = 0xD038C,
+  DIPO_SESSION = 0xD0390,
+  DIPO_ASK_KIND = 0xD0398,
+  DIPO_SCREEN = 0xD03A8,
+  DIPO_INPUT = 0xD03AC,
+  DIPO_ASK = 0xD03B9,
+  DIPO_ASK_NOT = 0xD03BC,
+  DIPO_STREAM = 0xD03ED
+};
 
 enum {
   PHONE_START_MS = 12000,
@@ -78,16 +68,11 @@ int dipo_rival_running(void);
 int dipo_is_alive(void);
 void dipo_close(void);
 void dipo_release_owner(void);
-void dipo_end_loan(void);
 int dipo_cover_last(void);
-#if IPLAYVIEW_DIAG
-void dipo_trace_menu(unsigned layout);
-#endif
 int dipo_read(u32 addr, void *dst, u32 n);
 u32 dipo_u32(u32 addr);
 HANDLE dipo_process(void);
 int dipo_write(u32 addr, const void *src, u32 n);
-int dipo_write_u32(u32 addr, u32 v);
 int dipo_status_available(u32 s);
 int dipo_check_status(u32 expected, int recheck);
 int dipo_poll(int refused, int recheck);
@@ -97,9 +82,9 @@ int dipo_wait_mutex(HANDLE h, DWORD ms);
 int dipo_ipc_used(void);
 int dipo_ipc_news(u32 now);
 int dipo_reset_after_loss(int active);
-int dipo_track_connect(u32 now, int stabilize);
+void dipo_track_connect(u32 now, int stabilize);
 int dipo_connect_ready(u32 now);
-int dipo_clear_connect_mark(void);
+void dipo_clear_connect(void);
 int dipo_notify_screen(u32 status, u32 expected, int (*allow)(void));
 int dipo_wait_status(u32 target);
 int dipo_apply_sizes(int on, int allow_now, int recheck);
@@ -109,7 +94,7 @@ int dipo_claim_display(int (*allow)(void));
 enum dipo_prevention { DIPO_USB_CONNECT, DIPO_USB_GAP };
 int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode);
 int dipo_yield_phone(const dipo_state *source, int *native);
-int dipo_resume_factory(const dipo_state *source, int (*allow)(void));
+void dipo_resume_factory(const dipo_state *source, int (*allow)(void));
 int dipo_usb_ready(int streaming);
 int dipo_adopt_display(int (*allow)(void));
 void dipo_confirm_start(void);
@@ -137,4 +122,3 @@ u32 ring_keys(void);
 
 int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr);
 int touch_prepare(void);
-void touch_on_press(u32 point);

@@ -13,7 +13,7 @@ static int tell(u32 at, u32 value) { return dipo_write(at, &value, sizeof value)
 /* The library makes a new server for each phone, and the phone asks what the car has soon after. */
 void pinch_poll(u32 now)
 {
-  if (dipo_bld->sum != 0x4971FD1Fu || carplay_link <= 0 || (dipo_st.session == 4 && looked)) return;
+  if (carplay_link <= 0 || (dipo_st.session == 4 && looked)) return;
   looked = 1;
   if (into_ready(now) != 1 || where == into_at) return;
   where = into_at;

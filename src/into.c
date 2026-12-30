@@ -47,7 +47,7 @@ static int known(int i)
 
 static u32 server_now(u32 *hook)
 {
-  u32 client = dipo_st.client ? dipo_st.client : dipo_u32(dipo_bld->client), server = 0;
+  u32 client = dipo_st.client ? dipo_st.client : dipo_u32(DIPO_CLIENT), server = 0;
   return client && dipo_read(client, &server, 4) && server && dipo_read(server + SERVER_COPY, hook, 12) && hook[0] && hook[2] ? server : 0;
 }
 static void attach(void)
@@ -73,7 +73,7 @@ static const u8 SCREEN[SCREEN_BYTES] = { 0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01,  ON
 
 static int install(void)
 {
-  u32 hook[3] = { 0 }, server = server_now(hook), client = dipo_st.client ? dipo_st.client : dipo_u32(dipo_bld->client), theirs = 0;
+  u32 hook[3] = { 0 }, server = server_now(hook), client = dipo_st.client ? dipo_st.client : dipo_u32(DIPO_CLIENT), theirs = 0;
   if (!server) return 0;
   for (which = 0; which < LIBRARIES; which++) {
     lib = hook[0] - LIBRARY[which].at.copy;
@@ -111,7 +111,7 @@ static int install(void)
   for (int i = 0; i < DOES; i++) if (!(p->does[i] = (u32)sys_sym(DOES_NAME[i].net ? ws : core, DOES_NAME[i].name))) goto end;
   u32 at = into_room(front);
   if (!at) goto end;
-  p->magic = INSIDE_MAGIC; p->bytes = front; p->lib = lib; p->at = LIBRARY[which].at; p->input = dipo_bld->input;
+  p->magic = INSIDE_MAGIC; p->bytes = front; p->lib = lib; p->at = LIBRARY[which].at; p->input = DIPO_INPUT;
   p->reader = at + (u32)__builtin_offsetof(inside, thunk[HOOK_READER]);
   for (int i = 0; i < HOOKS; i++) {
     p->thunk[i][0] = 0xE59FC000; p->thunk[i][1] = 0xE59FF000; p->thunk[i][2] = at;

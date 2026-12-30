@@ -151,7 +151,7 @@ int ring_open(void)
     frame_scratch = buf + PREFIX_CAP;
     ring_mem = r;
   }
-  if (!guard_used && sys_spawn_thread(guard_thread, 0, 0, 100)) guard_used = &ring_mem->used;
+  if (!guard_used && sys_spawn_thread(guard_thread, 0, 100)) guard_used = &ring_mem->used;
   if (!guard_used) return 0;
   u32 put = ring_mem->put;
   if (put > RING_SIZE || (put & 3)) return 0;
@@ -214,7 +214,6 @@ void ring_discard(void)
   need_sps = 1;
   active_has_pps = 0;
   ring_lost = 0;
-  diag_reset_intervals();
 }
 
 void ring_reset_stream(void)
@@ -236,8 +235,7 @@ static int apply_sps(const h264_sps *s)
     if (prefix_has_config) clear_prefix();
     active_has_pps = 0;
     if (carplay_live == CARPLAY_LIVE_ACTIVE) carplay_live = CARPLAY_LIVE_ASKING;
-    if (!decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height)) {
-      diag_fail_dec_open();
+    if (!decoder_start(s->width, s->height)) {
       need_sps = 1;
       return 0;
     }
@@ -247,8 +245,6 @@ static int apply_sps(const h264_sps *s)
     carplay_h = s->height;
     __sync_synchronize();
     carplay_w = s->width;
-    diag_set_size(s->width, s->height);
-    diag_reset_intervals();
   }
   need_sps = 0;
   return 1;
@@ -346,9 +342,6 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
   int cur_cfg_n = 0, best_cfg_n = 0, found = 0;
   int mixed_prefix = 0, prior_n = 0, best_prior_n = 0;
-#if IPLAYVIEW_DIAG
-  u32 vcl_seen = 0, best_skipped_vcl = 0;
-#endif
   h264_sps size = active_sps;
   int have_sps = !need_sps, have_pps = active_has_pps;
   int skipped_inline_sps = 0, skipped_inline_pps = 0;
@@ -400,14 +393,8 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
             best_prior_n = prior_n;
             best_cfg_n = cur_cfg_n;
             for (int i = 0; i < best_cfg_n; i++) best_cfg[i] = cur_cfg[i];
-#if IPLAYVIEW_DIAG
-            best_skipped_vcl = vcl_seen;
-#endif
             found = 1;
           }
-#if IPLAYVIEW_DIAG
-          vcl_seen++;
-#endif
           if (mixed_prefix) break;
           int keep = 0;
           for (int i = 0; i < cur_cfg_n; i++)
@@ -457,12 +444,8 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     cover_mark_ts = 0;
     ring_lost = 1;
     scan_valid = 0;
-    diag_fail_ring_lost();
     return 0;
   }
-#if IPLAYVIEW_DIAG
-  u64 arrive_t = diag_now();
-#endif
   h264_frame kf;
   if (!h264_parse_avcc(&kf, frame_scratch, best_key.len)) h264_parse_annexb(&kf, frame_scratch, best_key.len);
   if (!kf.valid || !kf.has_idr) return 0;
@@ -488,35 +471,20 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   frames_in++;
   keys_in++;
   if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
-#if IPLAYVIEW_DIAG
-  diag_on_frame_arrive(arrive_t, best_skipped_vcl);
-  decoder_push_at(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len, arrive_t);
-#else
   decoder_push(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len);
-#endif
   return 1;
 }
 
 static void dispatch_frame(u32 len, u32 now)
 {
-#if IPLAYVIEW_DIAG
-  u64 arrive_t = diag_now();
-#endif
   h264_frame f;
   if (!h264_parse_avcc(&f, frame_scratch, len)) h264_parse_annexb(&f, frame_scratch, len);
-  if (!f.valid) {
-    diag_fail_ring_invalid();
-    return;
-  }
+  if (!f.valid) return;
   frames_in++;
   keys_in += f.has_idr;
-#if IPLAYVIEW_DIAG
-  if (f.has_vcl) diag_on_frame_arrive(arrive_t, 0);
-#endif
   if (f.sps) {
     h264_sps s;
     if (!h264_parse_sps(&s, f.sps, f.sps_len) || !sps_dimensions_ok(&s)) {
-      diag_fail_ring_invalid();
       need_sps = ring_lost = 1;
       return;
     }
@@ -538,13 +506,7 @@ static void dispatch_frame(u32 len, u32 now)
   }
   if (!need_sps) {
     if (prefix_len) sys_copy(frame_scratch - prefix_len, prefix, prefix_len);
-#if IPLAYVIEW_DIAG
-    decoder_push_at(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0, arrive_t);
-#else
     decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);
-#endif
-  } else {
-    diag_skip_wait_sps();
   }
   clear_prefix();
 }
@@ -571,7 +533,6 @@ void ring_pump(u32 now)
     cover_mark_ts = 0;
     scan_valid = 0;
     ring_lost = 1;
-    diag_fail_ring_lost();
     return;
   }
   if (ring_mem->got != got_prev || !ring_mem->used) {
@@ -594,26 +555,21 @@ void ring_pump(u32 now)
       if (ring_at == end || ring_at + 4 == end) break;
       u32 n = *(volatile u32 *)(ring_mem->data + ring_at);
       u32 from = ring_at + 4;
-      u32 part = RING_SIZE - from;
       if (!n || n > RING_SIZE - 8 || 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE) {
         ring_at = ring_seen;
         cover_bytes = 0;
         cover_mark_ts = 0;
         ring_lost = 1;
-        diag_fail_ring_lost();
         break;
       }
-      if (n < part) part = n;
-      if (part) sys_copy(frame_scratch, (const void *)(ring_mem->data + from), part);
-      if (part < n) sys_copy(frame_scratch + part, (const void *)ring_mem->data, n - part);
-      u32 padded = (n + 3u) & ~3u;
-      u32 next = part < n ? padded - part : from + padded;
+      ring_copy_out(frame_scratch, from, 0, n);
+      u32 padded = (n + 3u) & ~3u, part = RING_SIZE - from;
+      u32 next = n > part ? padded - part : from + padded;
       if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {
         ring_at = ring_mem->put;
         cover_bytes = 0;
         cover_mark_ts = 0;
         ring_lost = 1;
-        diag_fail_ring_lost();
         break;
       }
       behind = (ring_mem->put - next + RING_SIZE) % RING_SIZE;
