@@ -10,6 +10,14 @@ For playback or disconnect problems, use **v1.2.5-perf**. It records timings, re
 4. Insert the stick and let Sensus recognize it. From the full-screen launcher, tap **Export report to USB**. Wait for confirmation and for USB activity to stop before removing the stick. If the drive was unavailable, check that it is mounted and writable, then tap again. Launching the app and ending a session do not export anything automatically.
 5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.5**.
 
+## Read the performance report
+
+Check for `report_complete=1` at the end of the file. The report includes up to 16 KiB of session history followed by startup records.
+
+- A confirmed phone disconnect can appear as `reason=disconnected`. A normal return to the launcher can appear as `reason=idle`.
+- For `reason=restore_failed`, keep the entire `restore_failures` line. More than one step can fail. For example, `thread_read` means the app could not verify the touch thread, while `display_stream` means the stream had not stopped by the deadline.
+- Under `previous startup` and `current startup`, read the stages in file order. The tick values are device uptime in milliseconds, not wall-clock timestamps. The current process normally has no exit marker at export time.
+
 An interrupted launch may leave no completed playback session. Export the report on the next launch to capture the previous process’s last recorded checkpoint. A checkpoint identifies how far startup progressed. It cannot establish why the interface restarted.
 
 ## Collect a graphics report
