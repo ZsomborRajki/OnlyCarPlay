@@ -64,7 +64,7 @@ STORIES = [
     "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
-    "lostexit", "idleloss", "replaced", "exitwaiting", "quietcamera", "unaccepted", "noshader",
+    "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
     "pendingresetinput", "pendingresetread", "pendingresetinputunplug", "pendingresetgap",
     "pendingreset", "pendingresetunplug", "steadyreleased", "steadychanged", "steadystream",
@@ -154,7 +154,7 @@ STORIES = [
     "loss_drain", "loss_drain_failed", "rival_camera", "rival_popup", "rival_cluster", "rival_cluster_retry", "rival_cluster_stuck",
     "rival_late_grant", "rival_idle_camera", "rival_idle_restart", "rival_used_restart",
     "rival_poll_read", "rival_restore_read", "rival_stop_read", "rival_changed_pid", "rival_changed_input",
-    "first_poll_loss", "rival_lookup", "rival_gone", "rival_activation", "rival_claim", "rival_live", "rival_restore",
+    "first_poll_loss", "rival_lookup", "rival_gone", "rival_asked", "rival_activation", "rival_claim", "rival_live", "rival_restore",
     "connecting3", "sametime", "callreturn",
     "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
     "calltomedia", "calltoother", "calltooff", "calltocamera",
@@ -5419,7 +5419,11 @@ gone_full = gone
 def idleloss():
     start(initial_state=2)
     Car.ends()
-    advance(3000)
+    covered = []
+    for _ in range(300):
+        advance(10)
+        covered.append(props.get("covered"))
+    check("the page does not take a missed read for the camera", not any(covered))
     check("idle process loss releases the process and owner handles",
           ENDED not in files.values() and owned_mutexes.get("CarPlayCoreOwner") == 0, owned_mutexes)
     check("an idle loss needs no rollback", now_is("car", "live") == (0, 0) and not apart(), props)
@@ -5644,6 +5648,35 @@ def exitwaiting():
     advance(2600)
     check("quitting with no iPhone restores settings and exits", picture_size() == Car.UNIT and gui not in threads
           and not Car.says)
+
+
+def exit_moments():
+    symbols = (OUT / (EXE + ".map")).read_text()
+    worker, wanted, ending = (int(re.search(r"\s+%s\s+([0-9a-f]+)\s+carplay\.o" % n, symbols)[1], 16)
+                              for n in ("carplay_worker", "wanted", "ending"))
+    looks = [0]
+
+    def quits(*_):
+        if current.name == "thread at %x" % (worker | 1):
+            looks[0] += 1
+            if looks[0] == moment:
+                w32(wanted, 0)
+                w32(ending, 1)
+
+    connected()
+    for moment in range(1, 13):
+        if moment > 1:
+            relaunch(initial_state=4)
+        check("CarPlay plays", until(lambda: props["live"] == 2, 6000), props)
+        looks[0] = 0
+        hook = uc.hook_add(UC_HOOK_MEM_READ, quits, begin=ending, end=ending + 3)
+        uc.ctl_flush_tb()
+        advance(100)
+        uc.hook_del(hook)
+        uc.ctl_flush_tb()
+        host_quit()
+        advance(4000)
+        check_clean_exit(moment)
 
 
 def quietcamera():
@@ -11413,6 +11446,23 @@ def rival_gone():
     running.append("Lysview.exe")
     advance(2500)
     check("a running rival is reported even without DiPO", props["car"] == -3, props)
+
+
+def rival_asked():
+    connected()
+    live()
+    symbols = (OUT / (EXE + ".map")).read_text()
+    release, wanted = (int(re.search(r"\s+%s\s+([0-9a-f]+)\s+%s\.o" % n, symbols)[1], 16)
+                       for n in (("dipo_release_owner", "dipo"), ("wanted", "carplay")))
+    asks = []
+    hook = uc.hook_add(UC_HOOK_CODE, lambda *_: asks.append(w32(wanted, 1)), begin=release, end=release + 1)
+    uc.ctl_flush_tb()
+    running.append("Lysview.exe")
+    until(lambda: props["car"] == -3, 5000)
+    uc.hook_del(hook)
+    uc.ctl_flush_tb()
+    advance(1000)
+    check("a request that comes while a rival takes over does not stay", asks and now_is("car", "requested") == (-3, 0), props)
 
 
 def rival_activation():

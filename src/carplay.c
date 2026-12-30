@@ -378,7 +378,6 @@ static int sync_touch_and_size(u32 now, int check)
 
 static DWORD worker_wait_ms(void)
 {
-  if (missed) return 0;
   if (usb_waiting() || usb_phase == USB_ASKED ||
       (usb_phase == USB_PROMPT && dipo_st.session == 2 && GetTickCount() - usb_started < USB_CONNECT_MS)) return 4;
   if (draining) return 10;
@@ -405,6 +404,7 @@ static int playing_undisturbed(u32 now)
 
 static void worker_wait(void)
 {
+  if (missed) return;
   ring_wait(worker_wait_ms());
   if (wait_for_poll != WAIT_PICTURE) return;
   for (u32 now; now = GetTickCount(), now - looked < ACTIVE_POLL_MS && playing_undisturbed(now);) {
@@ -661,7 +661,7 @@ static int ready_for_phone(u32 now)
     if (size == DIPO_UNAVAILABLE) phone_missed();
     else if (size == DIPO_COVERED || size == DIPO_SIZE_RETRY) looked = now - 250;
     else if (size < 0) refuse();
-    if (size < 0 || size == DIPO_SIZE_RETRY) return 0;
+    if (size < 0) return 0;
     carplay_size = size;
     if (dipo_st.session <= 1) usb_started = now;
     if (dipo_st.session <= 2 && size == 2) usb_phase = USB_PROMPT;
@@ -927,12 +927,13 @@ static DWORD carplay_worker(void *unused)
     if (dipo_resized && (ending || rival || (!active && carplay_fault()))) give_back_sizes();
     if (factory_until && !active) show_factory(now);
     drain();
-    if (draining && (ending || rival || release_after_loss)) continue;
-    if (ending && active) continue;
-    if (ending || rival) {
+    int closing = ending;
+    if (draining && (closing || rival || release_after_loss)) continue;
+    if (closing && active) continue;
+    if (closing || rival) {
       leave_adapter();
       pinch_close();
-      if (ending) break;
+      if (closing) break;
       into_gone();
       camera_back = CAMERA_NONE;
       rival = 0;
@@ -941,6 +942,7 @@ static DWORD carplay_worker(void *unused)
         dipo_release_owner();
         carplay_live = CARPLAY_LIVE_IDLE;
         carplay_link = CARPLAY_LINK_RIVAL;
+        wanted = 0;
         searched = GetTickCount();
         continue;
       }
