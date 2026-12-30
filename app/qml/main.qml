@@ -20,6 +20,7 @@ Item {
     property int pictureHeight: 0
     property int launching: 0
     property int canRestart: 0
+@REPORT_CONTROL@
 
     signal fullScreenAsked()
     signal command(int what, int value)

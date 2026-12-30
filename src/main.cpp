@@ -63,6 +63,7 @@ extern "C" int ihu_main(void)
   build_args(&args);
 
   wsprintfW(path, L"%sqml\\main.qml", app_dir);
+  diag_checkpoint(DIAG_QT);
   new (ihu_alloc(1024)) QGuiApplication(args.argc, args.argv, 0x050100);
   QQuickView *view = new (ihu_alloc(1024)) QQuickView(0);
   view->setResizeMode(QQuickView::SizeRootObjectToView);
@@ -75,13 +76,19 @@ extern "C" int ihu_main(void)
     view->quickWindow()->setClearBeforeRendering(true);
   }
 
+  diag_checkpoint(DIAG_SHELL);
   Shell *shell = shell_create(view);
   if (!shell) return 1;
+  diag_checkpoint(DIAG_CLUSTER);
   cluster_init();
+  diag_checkpoint(DIAG_QML);
   view->setSource(QUrl::fromLocalFile(to_qstring(path)));
   if (!shell_attach_qml(shell)) return 1;
+  diag_checkpoint(DIAG_WORKER);
   carplay_start();
+  diag_checkpoint(DIAG_EVENT_LOOP);
   int rc = QGuiApplication::exec();
+  diag_checkpoint(DIAG_SHUTDOWN);
   u32 start = GetTickCount();
   view->window()->hide();
   gl_view_shutdown();
@@ -89,5 +96,6 @@ extern "C" int ihu_main(void)
   int carplay_restored = carplay_shutdown();
   diag_flush();
   if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
+  diag_checkpoint(DIAG_EXIT);
   return rc;
 }

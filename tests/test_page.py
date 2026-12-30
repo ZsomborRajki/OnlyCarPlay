@@ -15,6 +15,7 @@ from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
 PKG = str(Path(__file__).resolve().parents[1] / "build" / "iplayview" / "pkg")
+HAS_REPORT = any((Path(PKG).parent / flag).read_text() == "1" for flag in ("diag", "graphics-diag"))
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 warnings, failed, commands, full = [], [], [], []
 
@@ -130,6 +131,11 @@ check("no settings or cluster toggle properties or controls remain",
 
 place(3)
 look("checking")
+export_button = part("exportButton")
+if HAS_REPORT:
+    check("export hidden on tile", export_button and not export_button.isVisible())
+else:
+    check("ordinary package omits report control", not export_button and not hasattr(root, "reportStatus"))
 tap("action")
 check("disabled while checking", not full and not commands and not part("action").isEnabled())
 
@@ -153,6 +159,18 @@ tell(size=2, requested=1)
 look("waiting")
 check("waiting full screen shows USB hint and Cancel",
       "USB" in says() and label() == "Cancel")
+if HAS_REPORT:
+    check("manual export available without a phone", export_button.isVisible() and export_button.isEnabled())
+    tap("exportButton")
+    did("export sends only the report command", (9, 1))
+    for status, expected in ((1, "Exporting"), (2, "saved"), (3, "No USB"), (4, "not ready"), (5, "failed")):
+        tell(reportStatus=status)
+        look("export-%d" % status)
+        check("export result %d is visible" % status, expected in part("exportLabel").property("text"))
+        if status == 1:
+            tap("exportButton")
+            did("duplicate export disabled while busy")
+    tell(reportStatus=0)
 
 
 def test_startup():
@@ -260,6 +278,8 @@ tap("action")
 did("full view action starts CarPlay", (2, 1))
 tell(live=1, requested=1, size=1)
 look("connecting")
+if HAS_REPORT:
+    check("export hidden during connection", not export_button.isVisible())
 tell(live=2, pictureHeight=480)
 look("reconnect")
 check("stock picture keeps black letterbox and reconnect hint",
@@ -272,6 +292,8 @@ did("touch inside stock picture sends single press", (3, (375 << 16) | 240))
 
 tell(size=2, pictureHeight=856)
 look("live")
+if HAS_REPORT:
+    check("export hidden during playback", not export_button.isVisible())
 check("full picture uses transparent box with no overlays",
       part("box").property("color").alpha() == 0 and not part("launcher").isVisible() and not part("reconnect").isVisible())
 check("touch covers full 748x856 picture",
@@ -302,6 +324,8 @@ did("touch error retry sends start", (2, 1))
 
 tell(live=-6, car=-1, canRestart=0)
 look("restore-failed-full")
+if HAS_REPORT:
+    check("restoration failures can be exported", export_button.isVisible() and export_button.isEnabled())
 check("non-restartable restore failed advises switching apps and disables action",
       "Switch to another app" in says() and "Unplug" not in says() and not part("action").isEnabled())
 place(3)

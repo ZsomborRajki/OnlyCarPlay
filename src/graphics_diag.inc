@@ -284,16 +284,20 @@ static void collect_graphics(int current, const char *version, int prior_errors)
   if (gl_ready < 0 && !gl_view_state) line("context", "lost");
 }
 
+static u32 snapshot_length;
+
+u32 report_snapshot(const char **data)
+{
+  *data = graphics_report;
+  return __atomic_load_n(&snapshot_length, __ATOMIC_ACQUIRE);
+}
+
 static DWORD write_graphics(void *unused)
 {
   (void)unused;
   wchar_t path[320];
   wsprintfW(path, L"%sgraphics.txt", g_data_dir);
   sys_write_file(path, graphics_report, graphics_length);
-  export_report(L"graphics", graphics_report, graphics_length);
-#if IPLAYVIEW_DIAG
-  export_performance(0);
-#endif
   return 0;
 }
 
@@ -304,6 +308,7 @@ static void graphics_capture(int current, const char *version, int prior_errors)
   if (!graphics_length) {
     collect_graphics(current, version, prior_errors);
     line("report_complete", "1");
+    __atomic_store_n(&snapshot_length, graphics_length, __ATOMIC_RELEASE);
   }
   attempts_left--;
   if (sys_spawn_thread(write_graphics, 0, 64 * 1024, 253)) attempts_left = 0;

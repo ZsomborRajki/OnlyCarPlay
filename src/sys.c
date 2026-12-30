@@ -98,7 +98,14 @@ int sys_write_file(const wchar_t *path, const void *data, DWORD n)
   return ok;
 }
 
-#if IPLAYVIEW_GRAPHICS_DIAG
+#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+static int export_status;
+
+int report_status(void)
+{
+  return __atomic_load_n(&export_status, __ATOMIC_ACQUIRE);
+}
+
 static int usb_mount(const wchar_t *name)
 {
   if (name[0] != L'U' || name[1] != L'H' || !name[2]) return 0;
@@ -108,18 +115,43 @@ static int usb_mount(const wchar_t *name)
   return 1;
 }
 
-void export_report(const wchar_t *name, const void *data, DWORD size)
+static int save_report(void)
 {
+  const char *data;
+  u32 size = report_snapshot(&data);
+  if (!size) return REPORT_NOT_READY;
+#if IPLAYVIEW_DIAG
+  const wchar_t *name = L"performance";
+#else
+  const wchar_t *name = L"graphics";
+#endif
   wchar_t path[320];
   WIN32_FIND_DATAW fd;
+  int result = REPORT_NO_DRIVE;
   HANDLE search = FindFirstFileW(L"\\UH*", &fd);
   if (search != INVALID_HANDLE_VALUE) {
     do {
       if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !usb_mount(fd.cFileName)) continue;
       wsprintfW(path, L"\\%s\\iPlayView-%s.txt", fd.cFileName, name);
-      if (sys_write_file(path, data, size)) break;
+      result = sys_write_file(path, data, size) ? REPORT_SAVED : REPORT_FAILED;
+      if (result == REPORT_SAVED) break;
     } while (FindNextFileW(search, &fd));
     FindClose(search);
   }
+  return result;
+}
+
+static DWORD export_worker(void *unused)
+{
+  (void)unused;
+  __atomic_store_n(&export_status, save_report(), __ATOMIC_RELEASE);
+  return 0;
+}
+
+void report_export(void)
+{
+  if (__atomic_exchange_n(&export_status, REPORT_BUSY, __ATOMIC_ACQ_REL) == REPORT_BUSY) return;
+  if (!sys_spawn_thread(export_worker, 0, 64 * 1024, 253))
+    __atomic_store_n(&export_status, REPORT_FAILED, __ATOMIC_RELEASE);
 }
 #endif

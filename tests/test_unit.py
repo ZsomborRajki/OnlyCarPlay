@@ -64,6 +64,8 @@ STORIES = [
     "camerasilent", "cameraslowgrant", "cameraidle", "cameranewinput", "camerabounce",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
+    "unpluginput", "unplugscreen", "unplugboth", "unplugprevious", "unplugpending",
+    "unplugowner", "unplugstream", "unplugread", "unplugreplace", "unplugnewscreen", "unplugconnected",
     "frameburst", "framebounds", "frameresize", "frame_delay", "frame_delay8",
     "submitstop", "submitresize", "submitstuck",
     "inputstop", "inputresize", "retrystop", "retryresize", "inputstuck",
@@ -137,6 +139,8 @@ DIRECT_STORIES = [
 STORIES.extend(DIRECT_STORIES)
 
 DIAG_STORIES = [
+    "diag_export",
+    "diag_export_error",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",
@@ -399,16 +403,17 @@ props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
 diag_writes = []
+usb_scans = []
 qpc_freq = 24_000_000 if STORY == "diag_qpc_non1mhz" else 1_000_000
 qpc_fail_until = 0
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(
     r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:full-try|plain-try|plane\.(?:try|own|fix)|direct\.(?:try|try2|good|bad)"
-    + (r"|diag\.txt" if diag_enabled else r"")
+    + (r"|diag\.txt|startup(?:\.prev)?\.txt" if diag_enabled else r"")
     + (r"|graphics\.txt" if graphics_enabled else r"")
     + r"))?"
-    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled else r"")
-    + (r"|\\UH[0-9]+\\iPlayView-performance\.txt" if graphics_enabled and diag_enabled else r""),
+    + (r"|\\UH[0-9]+\\iPlayView-graphics\.txt" if graphics_enabled and STORY == "graphics" else r"")
+    + (r"|\\UH[0-9]+\\iPlayView-performance\.txt" if diag_enabled and STORY.startswith("diag_export") else r""),
     re.I,
 )
 
@@ -697,7 +702,7 @@ gl_calls = [] if STORY in ("glhome", "glcamera", "glcontextwait", "glqueryloss",
 def on_call(_uc, at, _size, _):
     global updates, last_error
     n = names[(at - STUBS) // 4]
-    if STORY in GRAPHICS_STORIES and n.startswith(("gl", "egl")):
+    if (STORY in GRAPHICS_STORIES or STORY.startswith("diag_export")) and n.startswith(("gl", "egl")):
         Graphics.calls[n] += 1
     if gl_calls is not None and n.startswith("gl"):
         gl_calls.append(n)
@@ -866,6 +871,8 @@ def on_call(_uc, at, _size, _):
             try:
                 if STORY == "nomarker" and name.endswith("full-try"):
                     raise OSError()
+                if w and name.startswith("\\UH") and STORY == "diag_export_error":
+                    raise OSError()
                 if w and name.lower().endswith("\\diag.txt"):
                     diag_writes.append(now)
                 if w and name.endswith("graphics.txt"):
@@ -975,6 +982,9 @@ def on_call(_uc, at, _size, _):
         p = real(wstr(arg(0)))
         r = 0xFFFFFFFF if not os.path.exists(p) else 0x10 if os.path.isdir(p) else 0x80
     elif n == "FindFirstFileW":
+        if wstr(arg(0)) == "\\UH*":
+            assert current is not gui and not Direct.in_render
+            usb_scans.append(now)
         d, _, pat = wstr(arg(0)).rpartition("\\")
         d = real(d)
         pat = pat.rstrip("*").lower()
@@ -2366,8 +2376,6 @@ def graphics():
         for mount in ("UH", "UH0other", "UH12", "UH13"):
             put("\\" + mount + "\\keep", b"test")
         put("\\UH1", b"regular file")
-    if STORY == "graphics" and diag_enabled:
-        put(HOME + r"data\diag.txt", b"=== iPlayView diag previous ===\n")
     if STORY == "graphics_fence_retry":
         Direct.destroy_sync_failures = 1
     if STORY in ("graphics_error", "graphics_lost"):
@@ -2393,7 +2401,7 @@ def graphics():
     sys.path.insert(0, str(OUT.parents[1]))
     from ihu import manifest
     version = manifest.read_conf(OUT.parents[1] / "app" / "app.conf")["VersionName"]
-    version += "-graphics-perf" if diag_enabled else "-graphics"
+    version += "-graphics"
     check("bounded report before phone connection", len(raw) <= 32768 and raw.startswith(f"iPlayView={version}\n".encode())
           and not Car.written and not Car.says and not Direct.reads and not Direct.finishes)
     report = dict(line.split("=", 1) for line in raw.decode("ascii").splitlines())
@@ -2471,11 +2479,13 @@ def graphics():
               and report["native_pixmap.NV12_import"] == "untested" and calls["glReadPixels"] == calls["glDeleteProgram"] == 2
               and calls["glDeleteShader"] == 4 and calls["glDeleteTextures"] == 5
               and all(calls[n] == 1 for n in ("glDeleteVertexArrays", "glDeleteSync", "eglClientWaitSyncKHR", "eglDestroySyncKHR")))
-        if diag_enabled:
-            check("startup exports prior session", Path(real(r"\UH12\iPlayView-performance.txt")).read_bytes() == b"=== iPlayView diag previous ===\n")
-        check("first valid USB mount receives identical bytes", Path(real("\\UH12\\iPlayView-graphics.txt")).read_bytes() == raw)
+        check("graphics startup only captures locally", not usb_scans and Graphics.writes == [path])
         place(4)
-        advance(600)
+        press(9, 1)
+        advance(400)
+        check("first valid USB mount receives identical bytes", Path(real("\\UH12\\iPlayView-graphics.txt")).read_bytes() == raw)
+        check("graphics export confirmed", props["reportStatus"] == 2 and len(usb_scans) == 1)
+        advance(200)
         Car.connect()
         live()
         place(3)
@@ -2927,10 +2937,7 @@ def show():
     os.makedirs(real("\\UH1"))
     place(3)
     advance(7000)
-    if graphics_enabled and diag_enabled:
-        check("end of session exports timing log", Path(real(r"\UH1\iPlayView-performance.txt")).read_bytes() == Path(real(HOME + r"data\diag.txt")).read_bytes())
-    else:
-        check("nothing is written to a stick", not os.listdir(real("\\UH1")))
+    check("no USB scan or write on session end", not os.listdir(real("\\UH1")) and not usb_scans)
     check("the call queue is free and the unit is not waiting for a signal", not Car.waits and not Car.locked and u32(Car.QUEUE + 16) == 0)
     Car.unplug()
     advance(600)
@@ -3490,6 +3497,8 @@ def remove():
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
     expected_data = (["diag.txt"] if diag_enabled else []) + (["graphics.txt"] if graphics_enabled else []) + ["out"]
+    if diag_enabled:
+        expected_data.append("startup.txt")
     check("no recovery markers remain", sorted(os.listdir(real(HOME + "data"))) == expected_data, os.listdir(real(HOME + "data")))
 
 
@@ -3920,6 +3929,76 @@ def unplugthread():
     Car.connect()
     check("reconnecting after thread teardown brings up full screen", until(lambda: props["pictureHeight"] == 856, 6000), props)
     edge(748, 856)
+
+
+def unpluginput():
+    connected()
+    if STORY == "unplugprevious":
+        Car.put(Car.STATUS, 3)
+    if STORY == "unplugpending":
+        check("claim awaiting grant", until(lambda: Car.asked_phone, 1200) and not Car.stream)
+    else:
+        live()
+    before = len(Car.written)
+    if STORY != "unplugconnected":
+        Car.unplug()
+    if STORY not in ("unplugscreen", "unplugprevious"):
+        Car.put(Car.INPUT_PTR, 0)
+    if STORY in ("unplugscreen", "unplugboth", "unplugpending", "unplugstream"):
+        Car.put(Car.SCREEN_PTR, 0)
+    if STORY == "unplugowner":
+        Car.put(Car.SCREEN + 0x1C, 3)
+    elif STORY == "unplugstream":
+        Car.mem[Car.STREAM] = 1
+    elif STORY == "unplugread":
+        Car.blocked_read, Car.failed_reads = Car.INPUT_PTR, 1000
+    elif STORY == "unplugreplace":
+        Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
+    elif STORY == "unplugnewscreen":
+        Car.put(Car.SCREEN_PTR, Car.SCREEN + 0x400)
+    elif STORY == "unplugconnected":
+        press(2, 0)
+    advance(2200)
+    failures = {
+        "unplugowner": "display_owner", "unplugstream": "display_stream", "unplugread": "input_read",
+        "unplugreplace": "input_changed", "unplugnewscreen": "display_identity",
+        "unplugconnected": "disconnect_uncertain",
+    }
+    if STORY != "unplugconnected":
+        forbidden = {Car.SCREEN + 0x1C, Car.SCREEN + 0x41C, Car.ASK, Car.STATUS}
+        if STORY not in ("unplugscreen", "unplugprevious"):
+            forbidden.update((Car.INPUT + 0xC, Car.THREAD + 0xF0, Car.INPUT + 0x40C))
+        check("disconnect sends no stale stop or writes through vanished objects",
+              Car.says == [3] and not any(a in forbidden for a, _ in Car.written[before:]),
+              (Car.says, Car.written[before:]))
+    if STORY in failures:
+        check("unconfirmed recovery stays blocked",
+              now_is("car", "live", "requested", "stopping") == (-1, -6, 0, 0) and
+              owned_mutexes["CarPlayCoreOwner"] == 1, props)
+        if diag_enabled:
+            run = parse_diag_runs()[1][-1]
+            check("report identifies the failed restoration",
+                  run["session"]["reason"] == "restore_failed" and
+                  run["restore_failures"].get(failures[STORY]) == 1, run)
+        return
+    check("confirmed teardown returns to USB wait without Home",
+          now_is("car", "live", "requested", "stopping") == (1, 0, 1, 0) and
+          not Direct.images and not Direct.syncs and not Cluster.reserved, props)
+    if diag_enabled:
+        check("report identifies a clean unplug", parse_diag_runs()[1][-1]["session"]["reason"] == "disconnected")
+    Car.put(Car.SCREEN_PTR, Car.SCREEN, Car.INPUT)
+    Car.put(Car.INPUT + 8, 0, 10, 424, 748, 480)
+    Car.connect()
+    check("a fresh phone connection plays and accepts touch",
+          until(lambda: props["pictureHeight"] == 856, 6000) and tap(), props)
+    place(3)
+    advance(1000)
+    check("Home restores factory geometry and ownership after reconnect",
+          picture_size() == Car.UNIT and told() == Car.UNIT[:4] and not Car.stream and props["live"] == 0, props)
+
+
+unplugscreen = unplugboth = unplugprevious = unplugpending = unpluginput
+unplugowner = unplugstream = unplugread = unplugreplace = unplugnewscreen = unplugconnected = unpluginput
 
 
 def abandoned():
@@ -8977,6 +9056,69 @@ def check_diag_run_schema(run, label):
                 ok = (st["min"] is not None and st["p50"] is not None and st["p95"] is not None and st["max"] is not None
                       and st["min"] <= st["p50"] <= st["p95"] <= st["max"])
             check(f"{label}: valid quantiles for {metric}", ok, st)
+
+
+def diag_export():
+    startup = HOME + r"data\startup.txt"
+    prior = b"=== iPlayView startup vprevious ===\ntick_ms=300 stage=show\n"
+    put(startup, prior + b"tick_ms=303 stage=inter")
+    for mount in ("UH", "UH0other", "UH12", "UH13"):
+        put("\\" + mount + "\\keep", b"test")
+    put(r"\UH1", b"regular file")
+    out = Path(real(r"\UH12\iPlayView-performance.txt"))
+    start()
+    press(9, 1)
+    advance(400)
+    check("no USB scan on launch or tile command", not usb_scans and not out.exists())
+    check("no synthetic GPU tests before playback",
+          not any(Graphics.calls[n] for n in ("glReadPixels", "glCreateShader", "glGenVertexArrays", "glGetStringi",
+                                            "eglQueryString", "glFenceSync", "eglCreateSyncKHR")), Graphics.calls)
+    check("preceding startup milestones survive an incomplete last write",
+          Path(real(HOME + r"data\startup.prev.txt")).read_bytes() == prior)
+    place(4)
+    advance(600)
+    log = Path(real(startup)).read_bytes()
+    check("durable launch milestones before first phone",
+          all(log.count(b"stage=" + stage + b"\n") == 1 for stage in
+              (b"launch", b"qt", b"shell", b"cluster", b"qml", b"show", b"worker", b"event_loop",
+               b"first_swap", b"fullscreen_request", b"fullscreen")), log)
+    press(9, 1)
+    press(9, 1)
+    check("export starts asynchronously", props["reportStatus"] == 1 and not out.exists())
+    advance(400)
+    if STORY == "diag_export_error":
+        check("write failure is visible", props["reportStatus"] == 5 and not out.exists())
+        return
+    check("one tap exports startup evidence before any playback",
+          props["reportStatus"] == 2 and len(usb_scans) == 1 and prior in out.read_bytes() and
+          log in out.read_bytes() and out.read_bytes().endswith(b"report_complete=1\n") and
+          not Path(real(r"\UH13\iPlayView-performance.txt")).exists())
+    original = out.read_bytes()
+    Car.connect()
+    live()
+    press(9, 1)
+    advance(400)
+    Car.unplug()
+    advance(1000)
+    check("active command and session end leave the stick alone",
+          len(usb_scans) == 1 and out.read_bytes() == original and Path(real(startup)).read_bytes() == log)
+    press(9, 1)
+    advance(400)
+    check("fresh manual export includes completed session and startup milestones",
+          props["reportStatus"] == 2 and len(usb_scans) == 2 and b"reason=disconnected" in out.read_bytes()
+          and log in out.read_bytes() and prior in out.read_bytes() and len(out.read_bytes()) < 19 * 1024)
+    for mount in ("UH12", "UH13"):
+        os.rename(real("\\" + mount), real("\\removed" + mount))
+    press(9, 1)
+    advance(400)
+    check("missing drive is visible", props["reportStatus"] == 3 and len(usb_scans) == 3)
+    host_quit()
+    advance(2000)
+    check("shutdown recorded once without scanning for USB", len(usb_scans) == 3 and
+          Path(real(startup)).read_bytes().endswith(b"stage=exit\n"))
+
+
+diag_export_error = diag_export
 
 
 def diag_matched_runs():

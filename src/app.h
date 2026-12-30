@@ -23,11 +23,11 @@ void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
 void *sys_sym(HANDLE dll, const char *name);
-#if IPLAYVIEW_GRAPHICS_DIAG
-void export_report(const wchar_t *name, const void *data, DWORD size);
-#if IPLAYVIEW_DIAG
-DWORD export_performance(void *unused);
-#endif
+#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+enum { REPORT_IDLE, REPORT_BUSY, REPORT_SAVED, REPORT_NO_DRIVE, REPORT_NOT_READY, REPORT_FAILED };
+u32 report_snapshot(const char **data);
+int report_status(void);
+void report_export(void);
 #endif
 int sys_write_file(const wchar_t *path, const void *data, DWORD n);
 

@@ -9,7 +9,8 @@ enum {
   HIST_GROUPS = 16,
   HIST_BUCKETS = HIST_SUB * (HIST_GROUPS + 1) + 1,
   DIAG_FILE_CAP = 16384,
-  DIAG_ENTRY_CAP = 3072
+  DIAG_ENTRY_CAP = 4096,
+  STARTUP_CAP = 1024
 };
 
 enum {
@@ -50,6 +51,8 @@ typedef struct {
   int ended;
   int has_data;
   int end_reason;
+  u32 restore_issues;
+  int disconnected;
   int width;
   int height;
   int mirror_mode;
@@ -92,6 +95,8 @@ typedef struct {
 typedef struct {
   u32 run_id;
   int end_reason;
+  u32 restore_issues;
+  int disconnected;
   int width;
   int height;
   int mirror_mode;
@@ -135,9 +140,11 @@ typedef struct {
 typedef BOOL (*qpc_fn)(u64 *);
 
 static sys_lock diag_lock, clock_lock, flush_lock;
-#if IPLAYVIEW_GRAPHICS_DIAG
-static sys_lock export_lock;
-#endif
+static char startup[STARTUP_CAP], previous[STARTUP_CAP];
+static u32 startup_len, previous_len, milestones;
+static int startup_writable;
+static const char startup_header[] = "=== iPlayView startup v";
+static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header);
 static int diag_ready;
 static qpc_fn qpc_counter, qpc_freq_fn;
 static u64 clock_freq = 1000u;
@@ -316,9 +323,7 @@ void diag_init(void)
   sys_lock_init(&diag_lock);
   sys_lock_init(&clock_lock);
   sys_lock_init(&flush_lock);
-#if IPLAYVIEW_GRAPHICS_DIAG
-  sys_lock_init(&export_lock);
-#endif
+  diag_checkpoint(DIAG_LAUNCH);
   HANDLE core = sys_load_dll("coredll.dll");
   if (core) {
     qpc_counter = (qpc_fn)sys_sym(core, "QueryPerformanceCounter");
@@ -383,6 +388,26 @@ void diag_session_end(int reason)
     cur.end_reason = reason;
     cur.end_t = now;
   }
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_restore_issue(unsigned issue)
+{
+  sys_lock_enter(&diag_lock);
+  if (!cur.active) {
+    memset(&cur, 0, sizeof cur);
+    cur.active = 1;
+  }
+  cur.restore_issues |= 1u << issue;
+  cur.has_data = 1;
+  sys_lock_leave(&diag_lock);
+}
+
+void diag_disconnected(void)
+{
+  sys_lock_enter(&diag_lock);
+  cur.disconnected = 1;
+  cur.has_data = 1;
   sys_lock_leave(&diag_lock);
 }
 
@@ -591,6 +616,52 @@ static void buf_u64(text_buf *b, u64 v)
   while (n > 0) buf_ch(b, tmp[--n]);
 }
 
+void diag_checkpoint(unsigned stage)
+{
+  static const char *const labels[] = {
+    "launch", "qt", "shell", "cluster", "qml", "show", "worker", "event_loop",
+    "first_swap", "fullscreen_request", "fullscreen", "shutdown", "exit"
+  };
+  wchar_t path[320];
+  if (!g_data_dir) return;
+  sys_lock_enter(&flush_lock);
+  if (milestones & (1u << stage)) {
+    sys_lock_leave(&flush_lock);
+    return;
+  }
+  milestones |= 1u << stage;
+  wsprintfW(path, L"%sstartup.txt", g_data_dir);
+  text_buf b = { startup, startup_len, sizeof startup };
+  if (!startup_len) {
+    wchar_t backup[320];
+    wsprintfW(backup, L"%sstartup.prev.txt", g_data_dir);
+    previous_len = read_log(path, previous, sizeof previous, startup_header);
+    startup_writable = !previous_len || sys_write_file(backup, previous, previous_len);
+    if (!previous_len) previous_len = read_log(backup, previous, sizeof previous, startup_header);
+    buf_str(&b, startup_header);
+    buf_str(&b, APP_VERSION " ===\n");
+  }
+  buf_str(&b, "tick_ms=");
+  buf_u32(&b, GetTickCount());
+  buf_str(&b, " stage=");
+  buf_str(&b, labels[stage]);
+  buf_ch(&b, '\n');
+  if (startup_writable) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, startup_len ? OPEN_EXISTING : CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | 0x80000000u, 0);
+    if (h != INVALID_HANDLE_VALUE) {
+      DWORD written = 0;
+      if (!startup_len || SetFilePointer(h, 0, 0, FILE_END) == startup_len) {
+        WriteFile(h, startup + startup_len, b.len - startup_len, &written, 0);
+        FlushFileBuffers(h);
+      }
+      CloseHandle(h);
+    }
+  }
+  startup_len = b.len;
+  sys_lock_leave(&flush_lock);
+}
+
 static const char *reason_name(int reason)
 {
   switch (reason) {
@@ -652,7 +723,7 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_str(&b, "=== iPlayView diag v" APP_VERSION " run=");
   buf_u32(&b, s->run_id);
   buf_str(&b, " ===\nsession: reason=");
-  buf_str(&b, reason_name(s->end_reason));
+  buf_str(&b, s->disconnected && !s->end_reason ? "disconnected" : reason_name(s->end_reason));
   buf_str(&b, " duration_ms=");
   buf_u64(&b, s->duration_ms);
   buf_str(&b, " size=");
@@ -665,6 +736,21 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_str(&b, clock_is_qpc ? "qpc" : "tick");
   buf_str(&b, " freq_hz=");
   buf_u64(&b, clock_freq);
+  if (s->restore_issues) {
+    static const char *const issues[] = {
+      "input_read", "input_changed", "input_rect", "thread_read", "thread_changed", "thread_rect",
+      "disconnect_uncertain", "display_identity", "display_read", "display_owner", "display_stream",
+      "display_handoff", "grant_timeout", "grant_changed", "grant_unanswered", "connect_mark",
+      "size", "dipo_lost", "reclaim", "claim", "decoder_failed", "decoder_timeout", "cluster_timeout"
+    };
+    buf_str(&b, "\nrestore_failures:");
+    for (unsigned i = 0; i < sizeof issues / sizeof issues[0]; i++) {
+      if (!(s->restore_issues & (1u << i))) continue;
+      buf_ch(&b, ' ');
+      buf_str(&b, issues[i]);
+      buf_str(&b, "=1");
+    }
+  }
   buf_str(&b, "\ncenter_frames: arrived=");
   buf_u32(&b, s->arrived);
   buf_str(&b, " decoded=");
@@ -745,47 +831,50 @@ static u32 find_next_entry(const char *buf, u32 len)
   return 0;
 }
 
-static u32 read_log(const wchar_t *path, char *buf)
+static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header)
 {
   u32 kept = 0;
   HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if (h != INVALID_HANDLE_VALUE) {
     DWORD sz = GetFileSize(h, 0), got = 0;
-    if (sz > 0 && sz <= DIAG_FILE_CAP && ReadFile(h, buf, sz, &got, 0) && got == sz) {
+    if (sz > 0 && sz <= cap && ReadFile(h, buf, sz, &got, 0) && got == sz) {
       kept = got;
     }
     CloseHandle(h);
   }
-  if (kept < 19u || memcmp(buf, "=== iPlayView diag ", 19u) != 0 || buf[kept - 1u] != '\n') {
-    kept = 0;
-  }
-  return kept;
+  if (header == startup_header) while (kept && buf[kept - 1] != '\n') kept--;
+  u32 len = strlen(header);
+  return kept >= len && !memcmp(buf, header, len) && buf[kept - 1] == '\n' ? kept : 0;
 }
 
-#if IPLAYVIEW_GRAPHICS_DIAG
-DWORD export_performance(void *unused)
+u32 report_snapshot(const char **data)
 {
-  (void)unused;
   if (!diag_ready || !g_data_dir) return 0;
-  static char snapshot[DIAG_FILE_CAP];
+  static char snapshot[DIAG_FILE_CAP + 2 * STARTUP_CAP + 128];
   wchar_t path[320];
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
-  sys_lock_enter(&export_lock);
   sys_lock_enter(&flush_lock);
-  u32 size = read_log(path, snapshot);
+  text_buf b = { snapshot, read_log(path, snapshot, DIAG_FILE_CAP, "=== iPlayView diag "), sizeof snapshot };
+  if (previous_len) {
+    buf_str(&b, "previous startup\n");
+    memcpy(snapshot + b.len, previous, previous_len);
+    b.len += previous_len;
+  }
+  buf_str(&b, "current startup\n");
+  memcpy(snapshot + b.len, startup, startup_len);
+  b.len += startup_len;
+  buf_str(&b, "report_complete=1\n");
   sys_lock_leave(&flush_lock);
-  if (size) export_report(L"performance", snapshot, size);
-  sys_lock_leave(&export_lock);
-  return 0;
+  *data = snapshot;
+  return b.len;
 }
-#endif
 
 static void write_bounded_log(const char *entry, u32 entry_len)
 {
   wchar_t path[320];
   if (!g_data_dir || !entry_len || entry_len > DIAG_FILE_CAP) return;
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
-  u32 kept = read_log(path, diag_file_buf);
+  u32 kept = read_log(path, diag_file_buf, sizeof diag_file_buf, "=== iPlayView diag ");
   while (kept > 0 && kept + entry_len > DIAG_FILE_CAP) {
     u32 next = find_next_entry(diag_file_buf, kept);
     if (!next || next >= kept) {
@@ -812,7 +901,9 @@ void diag_flush(void)
   }
   memset(&s, 0, sizeof s);
   s.run_id = ++run_counter;
-  s.end_reason = cur.ended ? cur.end_reason : 99;
+  s.end_reason = cur.restore_issues ? CARPLAY_LIVE_RESTORE_FAILED : cur.ended ? cur.end_reason : 99;
+  s.restore_issues = cur.restore_issues;
+  s.disconnected = cur.disconnected;
   s.width = cur.width;
   s.height = cur.height;
   s.mirror_mode = cur.mirror_mode;
@@ -859,9 +950,6 @@ void diag_flush(void)
   u32 entry_len = format_summary(&s, diag_entry, sizeof diag_entry);
   write_bounded_log(diag_entry, entry_len);
   sys_lock_leave(&flush_lock);
-#if IPLAYVIEW_GRAPHICS_DIAG
-  sys_spawn_thread(export_performance, 0, 64 * 1024, 253);
-#endif
 }
 
 #endif

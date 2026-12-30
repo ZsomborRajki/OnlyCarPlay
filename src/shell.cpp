@@ -117,7 +117,11 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_CAN_RESTART, P_COUNT
+    P_LAUNCHING, P_CAN_RESTART,
+#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+    P_REPORT_STATUS,
+#endif
+    P_COUNT
   };
 
   QObject *root() { return reinterpret_cast<QObject *>(view->rootObject()); }
@@ -187,7 +191,10 @@ public:
   {
     gl_view_poll_direct();
     awaiting_frame = false;
-    if (!frames++ && plain_surface) DeleteFileW(plain_marker);
+    if (!frames++) {
+      diag_checkpoint(DIAG_FIRST_SWAP);
+      if (plain_surface) DeleteFileW(plain_marker);
+    }
   }
 
   void onFull()
@@ -213,6 +220,14 @@ public:
   {
     if (!a || !a[1] || !a[2]) return;
     int what = *(int *)a[1], val = *(int *)a[2];
+#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+    if (what == 9 && val == 1) {
+      if (changing || covered || carplay_busy || !fullView() || carplay_stopping() || carplay_live > 0) return;
+      setProp(P_REPORT_STATUS, "reportStatus", REPORT_BUSY);
+      report_export();
+      return;
+    }
+#endif
     if (what == 2 && !val) {
       cancelUsbReturn();
       clearAutoFull(false);
@@ -346,6 +361,7 @@ private:
     auto_full_last_at = now;
     syncLaunching();
     armWatch();
+    diag_checkpoint(DIAG_FULL_REQUEST);
     sysui->requestFullScreenView();
   }
 
@@ -470,6 +486,7 @@ private:
     unsigned prev = last.layoutState;
     bool was_full = fullView();
     last = l;
+    if (fullView()) diag_checkpoint(DIAG_FULL_VIEW);
     if (l.layoutState < 2 || l.layoutState > 4) {
       usb_return = USB_RETURN_NONE;
     } else if (prev == 2 && l.layoutState == 3) {
@@ -576,6 +593,7 @@ private:
       HANDLE h = CreateFileW(plain_marker, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
       if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     }
+    diag_checkpoint(DIAG_SHOW);
     view->window()->show();
     view->window()->requestActivate();
   }
@@ -607,6 +625,9 @@ private:
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
+#if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
+    setProp(P_REPORT_STATUS, "reportStatus", report_status());
+#endif
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();
       syncLayout();
