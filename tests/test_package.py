@@ -92,6 +92,24 @@ class PackageTests(unittest.TestCase):
         relocations, _, entry = pe_info(PACKAGE / EXE)
         self.assertTrue(relocations <= {0, 3} and entry and entry % 4 == 0)
 
+    def test_injected_code_reaches_nothing_outside(self):
+        obj = (OUT / "obj" / "inside.o").read_bytes()
+        sections, _, symbols, count = struct.unpack_from("<HIII", obj, 2)
+        injected, places = set(), []
+        for i in range(sections):
+            name, *_, at, _, many, _, _ = struct.unpack_from("<8s6I2HI", obj, 20 + 40 * i)
+            if name.startswith(b"/"):
+                name = obj[symbols + 18 * count + int(name[1:].rstrip(b"\0")):]
+            if name.startswith(b".text$in_"):
+                injected.add(i + 1)
+                places += [struct.unpack_from("<IIH", obj, at + 10 * k) for k in range(many)]
+        self.assertEqual(len(injected), 3)
+        self.assertTrue(places)
+        for at, symbol, kind in places:
+            place = "relocation at %x" % at
+            self.assertIn(kind, (0x12, 0x14, 0x15), place)
+            self.assertIn(struct.unpack_from("<h", obj, symbols + 18 * symbol + 12)[0], injected, place)
+
     def test_static_imports_and_clean_binary(self):
         _, imports, _ = pe_info(PACKAGE / EXE)
         self.assertEqual(set(imports), {"COREDLL.dll", "Qt5Core.dll", "Qt5Gui.dll", "Qt5Quick.dll"})
