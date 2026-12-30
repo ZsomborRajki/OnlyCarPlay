@@ -1,16 +1,25 @@
 # Collect a diagnostic report on IHU 3.2
 
-For the direct BGRA beta, use `iPlayView_v1.2.6-beta.1-perf.vbf` in the playback steps below. Check the latest `v1.2.6-beta.1-perf` session for `cluster_bgra`. The `direct` and `staged` counts sum to the number of successful mirror flips. Compare `mirror_convert`, `draw_interval` and `center_superseded` with a similar v1.2.5-perf session. Reinstall stable v1.2.5 after testing.
+The [beta.2 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.2) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
 
-For playback or disconnect problems, use **v1.2.5-perf**. It records timings, restoration results and startup progress. The separate **v1.2.5-graphics** build runs synthetic graphics checks. Both use the same ES 3 playback renderer as the Homebrew release. They share package ID `0x000000E5` and version code 13, so installing one replaces the current copy.
+## Compare the beta builds
+
+Start with `-perf`. Its report records which mirror buffers qualified for direct BGRA writes. This first run is useful even if you have time for only one installation.
+
+| Test | What to keep the same | What to compare |
+| --- | --- | --- |
+| `-perf` and `-perf-nomirror` | Phone, app, interactions, session length | Center frame pacing, superseded frames as a share of arrivals, and arrival-to-draw latency |
+| `-perf` and `-perf-pipelined` | Same as above, plus the same direct or staged buffer path | Median and p95 `mirror_convert`, mirror flip intervals and center pacing |
+
+For each run, aim for about 90 seconds of similar, changing content while parked. Verify `size=748x856` in the report. Compare runs with similar arrival intervals. Periods of static content can make whole-session frame counts misleading. If practical, repeat the first build after the comparison.
 
 ## Collect playback data
 
-1. While parked, copy `iPlayView_v1.2.5-perf.vbf` to the root of a writable FAT32 USB stick. Save any existing reports elsewhere. In Homebrew, choose **Repositories → Install from USB** and select the file. Choose **Reinstall** if prompted.
+1. While parked, copy the chosen performance VBF to the root of a writable FAT32 USB stick. Save any existing reports elsewhere. In Homebrew, choose **Repositories → Install from USB** and select the file. Choose **Reinstall** if prompted.
 2. Remove the stick after installation. Open iPlayView with the phone disconnected. Check the version label and wait for the full-screen USB prompt before connecting the iPhone. If the phone connected early, Sensus may have negotiated 748 × 480 instead of 748 × 856.
-3. When finished, disconnect the phone and wait for playback to stop. If documenting a problem, note whether you pressed Home first and what appeared on the display. Avoid deliberately repeating a restart.
-4. Insert the stick and let Sensus recognize it. From the full-screen launcher, tap **Export report to USB**. If Sensus CarPlay is unavailable and the tile action is disabled, use the export button in the tile. Wait for confirmation and for USB activity to stop before removing the stick. If the drive was unavailable, check that it is mounted and writable, then tap again. Launching the app and ending a session do not export anything automatically.
-5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.5**.
+3. When finished, press Home, switch to another Sensus app, then disconnect the phone. If documenting a problem, note whether you pressed Home first and what appeared on the display. Avoid deliberately repeating a restart.
+4. Insert the stick and let Sensus recognize it. Reopen iPlayView. From the full-screen launcher, tap **Export report to USB**. If Sensus CarPlay is unavailable and the tile action is disabled, use the export button in the tile. Wait for confirmation and for USB activity to stop before removing the stick. If the drive was unavailable, check that it is mounted and writable, then tap again. Launching the app and ending a session do not export anything automatically.
+5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. Save each export under its own name before the next test. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.5**.
 
 ## Read the performance report
 
@@ -24,7 +33,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-Use `iPlayView_v1.2.5-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.5-graphics` and the last reads `report_complete=1`.
+Use `iPlayView_v1.2.6-beta.2-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.2-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -39,7 +48,7 @@ Use `iPlayView_v1.2.5-graphics.vbf` only when investigating graphics support. Ke
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb AZ
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BE
 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 
