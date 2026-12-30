@@ -1,19 +1,22 @@
-# Collect graphics and playback reports on IHU 3.2
+# Collect a diagnostic report on IHU 3.2
 
-The normal and diagnostic builds use the same OpenGL ES 3 renderer and automatic full-screen return after USB connection. The graphics diagnostic checks the shaders with synthetic pixels before phone connection. The combined build also exports playback timings. Both replace the installed app because they share its package ID and numeric version (12 for v1.2.4). Keep the normal package available for rollback.
+For playback or disconnect problems, use **v1.2.5-perf**. It records timings, restoration results and startup progress. The separate **v1.2.5-graphics** build runs synthetic graphics checks. Both use the same ES 3 playback renderer as the Homebrew release. They share package ID `0x000000E5` and version code 13, so installing one replaces the current copy.
 
-## Collect with a USB stick
+## Collect playback data
 
-1. While parked, disconnect the iPhone. Copy `iPlayView_v1.2.4-graphics.vbf` to the root of a writable FAT32 USB stick. For timing data, use `iPlayView_v1.2.4-graphics-perf.vbf` instead and include `-perf` in the version checks below. Move any existing `iPlayView-graphics.txt` and `iPlayView-performance.txt` off the stick first.
-2. Connect only this stick. In Homebrew use **Repositories → Install from USB** and select the diagnostic package. If offered a same-version choice, use **Reinstall**.
-3. Leave the stick connected and open iPlayView. Check that the launcher shows **v1.2.4-graphics**. Leave it open for about ten seconds to allow the background write to finish, then press Home. A phone and a playback session are unnecessary.
-4. After USB activity stops, remove the stick. Open `iPlayView-graphics.txt` in its root and check that the first line is `iPlayView=1.2.4-graphics` and the last line is `report_complete=1`. Keep the complete file, including any extension lists. If the file or its completion marker is missing, verify free space and write access, then start a fresh iPlayView process with the stick already mounted. Returning to a running tile does not repeat the capture.
-5. For the combined build, run a parked playback session. If the phone connected before the first draw, Sensus may have negotiated 748 × 480. Reconnect at the full-screen USB prompt for 748 × 856. Press Home to end playback. A worker copies the bounded 16 KiB timing log to `iPlayView-performance.txt` if a writable stick is mounted. Wait for writes to finish before removal. With a single port, disconnect the phone and start a fresh iPlayView process with the stick mounted. The combined build also exports the saved timing log at startup, so check the latest session entry. Timing-only builds keep the log on the head unit.
-6. Restore the normal build using Homebrew rollback if available, or reinstall the stable USB package. Verify the launcher version.
+1. While parked, copy `iPlayView_v1.2.5-perf.vbf` to the root of a writable FAT32 USB stick. Save any existing reports elsewhere. In Homebrew, choose **Repositories → Install from USB** and select the file. Choose **Reinstall** if prompted.
+2. Remove the stick after installation. Open iPlayView with the phone disconnected. Check the version label and wait for the full-screen USB prompt before connecting the iPhone. If the phone connected early, Sensus may have negotiated 748 × 480 instead of 748 × 856.
+3. When finished, disconnect the phone and wait for playback to stop. If documenting a problem, note whether you pressed Home first and what appeared on the display. Avoid deliberately repeating a restart.
+4. Insert the stick and let Sensus recognize it. From the full-screen launcher, tap **Export report to USB**. Wait for confirmation and for USB activity to stop before removing the stick. If the drive was unavailable, check that it is mounted and writable, then tap again. Launching the app and ending a session do not export anything automatically.
+5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.5**.
 
-The app takes one snapshot per process in Qt’s first `afterRendering` callback. A worker replaces `\HDD3\Qt\0x000000E5\data\graphics.txt` and exports the same bytes to the first writable `\UH<number>` directory it finds. If the worker cannot start, the app retries on up to two later renders using the same snapshot. The app does not poll for a stick inserted later. The graphics report is limited to 32 KiB. The snapshot contains driver strings and capability checks. Only the synthetic test textures are read back for the report. No pixels are saved. If a required playback function is missing, this build disables CarPlay and active probes but still records the available inventory. A missing graphics DLL or another launch failure before Qt renders prevents capture.
+An interrupted launch may leave no completed playback session. Export the report on the next launch to capture the previous process’s last recorded checkpoint. A checkpoint identifies how far startup progressed. It cannot establish why the interface restarted.
 
-## Interpret the checks
+## Collect a graphics report
+
+Use `iPlayView_v1.2.5-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Once the full-screen launcher is ready, tap **Export report to USB**. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.5-graphics` and the last reads `report_complete=1`.
+
+## Read a graphics report
 
 - Check `GL_VERSION`, `GL_SHADING_LANGUAGE_VERSION` and the numeric limits. `extensions.indexed` records whether `glGetStringi` enumerated the GL extension names. The report uses the unindexed string when indexed enumeration is unavailable. Lists are capped at 12 KiB each, other values at 256 bytes. Cut-off fields end in `[truncated]`.
 - `resolved` means a DLL or `eglGetProcAddress` supplied an entry point. The core VAO and R8/RG8 tests run independently of ES 2 extension names. They check a temporary VAO binding and its restoration, and one 1 × 1 allocation per format.
@@ -23,11 +26,11 @@ The app takes one snapshot per process in Qt’s first `afterRendering` callback
 
 ## Build and verify
 
-The package label comes from `VersionName` in `app/app.conf`. The graphics build adds `-graphics`, and the combined build adds `-graphics-perf`. Choose one command to create a VBF in `build/iplayview/usb/` with USB software version AW for the combined build or AX for graphics alone.
+Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb AX
-IPLAYVIEW_GRAPHICS_DIAG=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb AW
+IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb AZ
+IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 
 Run the emulator tests for the selected package, then rebuild and check the normal configuration.

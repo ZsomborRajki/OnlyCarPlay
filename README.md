@@ -34,14 +34,14 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a standalone USB package as installable on other generations when the repository listing is unavailable. Confirm your unit is IHU 3.2 before using USB installation.
 
-1. Download `iPlayView_v1.2.4.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
+1. Download `iPlayView_v1.2.5.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
-   build/tools/bin/python build.py usb AV
+   build/tools/bin/python build.py usb AY
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.4.vbf`.
-2. Copy `iPlayView_v1.2.4.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+   This creates `build/iplayview/usb/iPlayView_v1.2.5.vbf`.
+2. Copy `iPlayView_v1.2.5.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
-4. Select `iPlayView_v1.2.4.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
+4. Select `iPlayView_v1.2.5.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 
@@ -145,9 +145,9 @@ The Unicorn speed test reports work per second while idle and per frame during p
 
 See [frame scheduling measurements](docs/frame-delay.md) for ring-to-draw latency, skipped pictures and draw cadence under bursts, delayed fences and decoder backlog.
 
-See the [USB diagnostic guide](docs/graphics-diagnostic.md) to collect a GL and EGL report without a phone. To export playback timing to USB as well, build with both `IPLAYVIEW_GRAPHICS_DIAG=1` and `IPLAYVIEW_DIAG=1`.
+The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb AZ`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
 
-For on-device playback timing and dropped-frame diagnostics on IHU 3.2, build with `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py` (or `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb <AA-ZZ>`). Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Center playback stages (frame arrival, decoder feed/output, draw submission), superseded frames, failures, and cluster mirror conversion/flips are reported separately with median (`p50`) and `p95` timings in microseconds. For matched runs with cluster mirroring disabled on a 12.3-inch unit, either create `\HDD3\Qt\0x000000E5\data\diag.nomirror` between runs or build with `IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1`. Disabled builds compile out all diagnostic code and retain the default speed baseline; run `build/tools/bin/python tests/test_diag.py` to verify both modes and restore the default build.
+Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Center playback stages (frame arrival, decoder feed/output, draw submission), superseded frames, failures, and cluster mirror conversion/flips are reported separately with median (`p50`) and `p95` timings in microseconds. For matched runs with cluster mirroring disabled on a 12.3-inch unit, either create `\HDD3\Qt\0x000000E5\data\diag.nomirror` between runs or build with `IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1`. Disabled builds compile out all diagnostic code and retain the default speed baseline; run `build/tools/bin/python tests/test_diag.py` to verify both modes and restore the default build.
 
 Video playback uses zero-copy OMX-to-EGLImage rendering exclusively. Each OMX output buffer is imported once into a cached `EGLImage` and texture after a one-frame byte-order and fence verification, gated for decoder reuse via per-buffer `EGL_KHR_fence_sync` fences (with zero per-frame `glFinish`), and released on Qt's render thread or scene graph invalidation before freeing OMX storage.
 
