@@ -570,7 +570,7 @@ static DWORD decoder_thread(void *unused)
   (void)unused;
   sys_touch_stack(16);
   for (;;) {
-    WaitForSingleObject(ev_work, 250);
+    WaitForSingleObject(ev_work, running ? 250 : INFINITE);
     if (seen_gen != gen_asked) {
       seen_gen = gen_asked;
       if (!close_omx()) goto fail;
@@ -882,7 +882,7 @@ static DWORD capture_thread(void *unused)
 #endif
       u32 count = 0, pictures = 0;
       int need_poll = 0;
-      wait = 250;
+      wait = capture_on ? 250 : INFINITE;
       if (capture_active_locked()) {
         while (out_got != out_put && count < MAX_BUFS) {
           u32 idx = out_got++ % OUT_QUEUE;

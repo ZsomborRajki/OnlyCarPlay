@@ -72,7 +72,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
-    "inactivewait", "waitingpoll", "waitingconnect", "picturewait",
+    "inactivewait", "waitingpoll", "waitingconnect", "picturewait", "hiddenidle",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -344,7 +344,7 @@ gui, threads, current, stacks, born, pending = None, [], None, list(range(32)), 
 class Thread:
     def __init__(self, fn, args, name):
         self.name, self.wake, self.on, self.then, self.waits_for = name, now, None, None, None
-        self.observe_reads, self.handle, self.foreign = None, 0, False
+        self.observe_reads, self.handle, self.foreign, self.wakes = None, 0, False, 0
         self.place = stacks.pop(0)
         for r in R:
             uc.reg_write(r, 0)
@@ -367,6 +367,7 @@ def protect_app(allowed):
 def run(t, result=None):
     global current, stop
     work["wakes"] += 1
+    t.wakes += 1
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -7040,6 +7041,28 @@ def picturewait():
     check("camera pauses the picture", props["live"] == 3, props)
     Car.menu(6)
     check("camera return restores video", until(lambda: props["live"] == 2, 5000), props)
+
+
+def hiddenidle():
+    connected()
+    live()
+    beats = lambda: [t[0] for t in timers.values() if t[1] != NEVER and t[0] != 250]
+    check("the visible page keeps its fast beat", beats() == [25], beats())
+    place(3)
+    advance(100)
+    place(2)
+    advance(3000)
+    check("a hidden page slows its beat", beats() == [200] and now_is("live", "requested") == (0, 0), (beats(), props))
+    before = {t: t.wakes for t in threads}
+    advance(3000)
+    woken = sorted(t.wakes - n for t, n in before.items())
+    check("the ring guard and both decoder threads sleep while hidden", len(woken) >= 5 and woken[:3] == [0, 0, 0], woken)
+    check("the other threads stay at their status cadence", sum(woken) <= 36, woken)
+    place(4)
+    check("showing the page restores its fast beat at once", beats() == [25], beats())
+    live()
+    check("the sleeping guard hides the first picture of the next session", Car.played == Car.lost == 0,
+          (Car.played, Car.lost))
 
 
 def cameratouch():

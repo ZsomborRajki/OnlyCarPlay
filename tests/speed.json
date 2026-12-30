@@ -22,13 +22,13 @@
     "cluster_writes": 30
   },
   "hidden": {
-    "code": 96060,
+    "code": 53194,
     "copied": 0,
     "uploaded": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 639,
-    "wakes": 300,
+    "calls": 252,
+    "wakes": 41,
     "looks": 65,
     "cluster_writes": 0
   },

@@ -11,6 +11,7 @@ volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 enum {
   SETTLE_MS = 60000,
   ACTIVE_POLL_MS = 40,
+  IDLE_POLL_MS = 300,
   PICTURE_WAIT_MS = 20,
   SEARCH_MS = 2000,
   USB_CONNECT_MS = 12000,
@@ -375,7 +376,12 @@ static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
 {
   if (usb_waiting() || usb_phase == USB_ASKED || (usb_phase == USB_PROMPT && dipo_st.session == 2)) return 4;
   if (draining || reset_pending) return 10;
-  if (!ready || (!active && !wanted)) return camera_back >= CAMERA_OVER ? ACTIVE_POLL_MS : 100;
+  if (!ready) return 100;
+  if (!active && !wanted) {
+    if (camera_back >= CAMERA_OVER) return ACTIVE_POLL_MS;
+    u32 idle = GetTickCount() - looked;
+    return factory_until || try_started_at || idle >= IDLE_POLL_MS - 100 ? 100 : IDLE_POLL_MS - idle;
+  }
   if (!wait_for_poll || !wanted || ending || (dipo_st.stream && wait_for_poll != WAIT_PICTURE)) return 4;
   u32 elapsed = GetTickCount() - looked;
   if (elapsed >= ACTIVE_POLL_MS) return 0;

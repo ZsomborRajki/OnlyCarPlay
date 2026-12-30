@@ -11,7 +11,7 @@ typedef struct {
 } dipo_ring;
 
 static volatile dipo_ring *ring_mem;
-static HANDLE ring_mutex, ring_event, ev_ring;
+static HANDLE ring_mutex, ring_event, ev_ring, ev_guard;
 static u8 *frame_scratch;
 static u8 prefix[PREFIX_CAP];
 static u32 prefix_len;
@@ -68,7 +68,8 @@ static DWORD guard_thread(void *unused)
   sys_touch_stack(2);
   for (;;) {
     if (player_policy == PLAYER_ALL) {
-      Sleep(20);
+      if (ev_guard) WaitForSingleObject(ev_guard, INFINITE);
+      else Sleep(20);
       continue;
     }
     DWORD r = WaitForSingleObject(ring_event, 100);
@@ -104,6 +105,13 @@ static DWORD guard_thread(void *unused)
 void ring_init(void)
 {
   if (!ev_ring) ev_ring = CreateEventW(0, 0, 0, 0);
+  if (!ev_guard) ev_guard = CreateEventW(0, 0, 0, 0);
+}
+
+static void guard_next_picture(void)
+{
+  player_policy = PLAYER_FIRST;
+  if (ev_guard) SetEvent(ev_guard);
 }
 
 void ring_wake(void)
@@ -147,7 +155,7 @@ int ring_open(void)
   if (!guard_used) return 0;
   u32 put = ring_mem->put;
   if (put > RING_SIZE || (put & 3)) return 0;
-  if (!dipo_st.stream) player_policy = PLAYER_FIRST;
+  if (!dipo_st.stream) guard_next_picture();
   ring_at = ring_seen = put;
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
@@ -189,7 +197,7 @@ void ring_mark_covered(u32 covered_ts)
 void ring_on_poll(int active, u32 stream)
 {
   if (active && guard_used && !stream && (player_policy == PLAYER_ALL || !*guard_used)) {
-    player_policy = PLAYER_FIRST;
+    guard_next_picture();
   }
 }
 
