@@ -325,7 +325,7 @@ static DWORD carplay_worker(void *unused)
       rival = dipo_rival_running();
     }
     if (rival) wanted = 0;
-    if (active && gl_view_state < 0) {
+    if (gl_view_state < 0) {
       refused = 1;
       carplay_link = CARPLAY_LINK_CLOSED;
       wanted = 0;

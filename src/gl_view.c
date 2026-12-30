@@ -2,17 +2,14 @@
 
 enum {
   GL_CONTEXT_LOST = 0x0507,
-  GL_TRIANGLE_STRIP = 5,
+  GL_VERSION = 0x1F02,
+  GL_TRIANGLES = 4,
   GL_UNSIGNED_BYTE = 0x1401,
-  GL_FLOAT = 0x1406,
   GL_RGBA = 0x1908,
   GL_TEXTURE_2D = 0x0DE1,
   GL_NEAREST = 0x2600,
-  GL_CLAMP_TO_EDGE = 0x812F,
-  GL_TEXTURE_MAG_FILTER = 0x2800,
   GL_TEXTURE_MIN_FILTER = 0x2801,
-  GL_TEXTURE_WRAP_S = 0x2802,
-  GL_TEXTURE_WRAP_T = 0x2803,
+  GL_SAMPLER_BINDING = 0x8919,
   GL_BLEND = 0x0BE2,
   GL_DEPTH_TEST = 0x0B71,
   GL_SCISSOR_TEST = 0x0C11,
@@ -20,26 +17,30 @@ enum {
   GL_STENCIL_TEST = 0x0B90,
   GL_VIEWPORT = 0x0BA2,
   GL_CURRENT_PROGRAM = 0x8B8D,
-  GL_ARRAY_BUFFER = 0x8892,
-  GL_ARRAY_BUFFER_BINDING = 0x8894,
-  GL_BUFFER_SIZE = 0x8764,
-  GL_STATIC_DRAW = 0x88E4,
   GL_TEXTURE0 = 0x84C0,
   GL_ACTIVE_TEXTURE = 0x84E0,
   GL_TEXTURE_BINDING_2D = 0x8069,
-  GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622,
-  GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623,
-  GL_VERTEX_ATTRIB_ARRAY_STRIDE = 0x8624,
-  GL_VERTEX_ATTRIB_ARRAY_TYPE = 0x8625,
-  GL_VERTEX_ATTRIB_ARRAY_POINTER = 0x8645,
-  GL_VERTEX_ATTRIB_ARRAY_NORMALIZED = 0x886A,
-  GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F,
+  GL_PIXEL_PACK_BUFFER = 0x88EB,
+  GL_PIXEL_UNPACK_BUFFER = 0x88EC,
+  GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED,
+  GL_PIXEL_UNPACK_BUFFER_BINDING = 0x88EF,
+  GL_PACK_ROW_LENGTH = 0x0D02,
+  GL_PACK_SKIP_ROWS = 0x0D03,
+  GL_PACK_SKIP_PIXELS = 0x0D04,
+  GL_PACK_ALIGNMENT = 0x0D05,
+  GL_UNPACK_ROW_LENGTH = 0x0CF2,
+  GL_UNPACK_SKIP_ROWS = 0x0CF3,
+  GL_UNPACK_SKIP_PIXELS = 0x0CF4,
+  GL_UNPACK_ALIGNMENT = 0x0CF5,
   GL_FRAGMENT_SHADER = 0x8B30,
   GL_VERTEX_SHADER = 0x8B31,
   GL_COMPILE_STATUS = 0x8B81,
   GL_LINK_STATUS = 0x8B82,
   GL_FRAMEBUFFER = 0x8D40,
-  GL_FRAMEBUFFER_BINDING = 0x8CA6,
+  GL_READ_FRAMEBUFFER = 0x8CA8,
+  GL_DRAW_FRAMEBUFFER = 0x8CA9,
+  GL_READ_FRAMEBUFFER_BINDING = 0x8CAA,
+  GL_DRAW_FRAMEBUFFER_BINDING = 0x8CA6,
   GL_COLOR_ATTACHMENT0 = 0x8CE0,
   GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
   EGL_NATIVE_PIXMAP_KHR = 0x30B0,
@@ -56,6 +57,7 @@ enum {
 };
 
 #define GL_FUNCS(X) \
+  X(const char *, GetString, (unsigned)) \
   X(unsigned, GetError, (void)) \
   X(void, Finish, (void)) \
   X(unsigned, CreateShader, (unsigned)) \
@@ -64,14 +66,14 @@ enum {
   X(void, GetShaderiv, (unsigned, unsigned, int *)) \
   X(unsigned, CreateProgram, (void)) \
   X(void, AttachShader, (unsigned, unsigned)) \
-  X(void, BindAttribLocation, (unsigned, unsigned, const char *)) \
+  X(void, DeleteShader, (unsigned)) \
+  X(void, DeleteProgram, (unsigned)) \
   X(void, LinkProgram, (unsigned)) \
   X(void, GetProgramiv, (unsigned, unsigned, int *)) \
   X(void, UseProgram, (unsigned)) \
   X(int, GetUniformLocation, (unsigned, const char *)) \
-  X(void, Uniform1i, (int, int)) \
-  X(void, Uniform2fv, (int, int, const float *)) \
-  X(void, Uniform3fv, (int, int, const float *)) \
+  X(void, Uniform4i, (int, int, int, int, int)) \
+  X(void, BindSampler, (unsigned, unsigned)) \
   X(void, DeleteTextures, (int, const unsigned *)) \
   X(void, GenTextures, (int, unsigned *)) \
   X(void, BindTexture, (unsigned, unsigned)) \
@@ -83,16 +85,8 @@ enum {
   X(unsigned char, IsEnabled, (unsigned)) \
   X(void, Enable, (unsigned)) \
   X(void, Disable, (unsigned)) \
-  X(void, GenBuffers, (int, unsigned *)) \
-  X(void, DeleteBuffers, (int, const unsigned *)) \
-  X(void, BufferData, (unsigned, int, const void *, unsigned)) \
-  X(void, GetBufferParameteriv, (unsigned, unsigned, int *)) \
   X(void, BindBuffer, (unsigned, unsigned)) \
-  X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) \
-  X(void, GetVertexAttribPointerv, (unsigned, unsigned, void **)) \
-  X(void, EnableVertexAttribArray, (unsigned)) \
-  X(void, DisableVertexAttribArray, (unsigned)) \
-  X(void, VertexAttribPointer, (unsigned, int, unsigned, unsigned char, int, const void *)) \
+  X(void, PixelStorei, (unsigned, int)) \
   X(void, DrawArrays, (unsigned, int, int)) \
   X(void, GenFramebuffers, (int, unsigned *)) \
   X(void, BindFramebuffer, (unsigned, unsigned)) \
@@ -108,14 +102,13 @@ GL_FUNCS(DECL_GL)
 
 typedef struct {
   unsigned id;
-  int part;
-  int size;
-  int layout;
-  int width, height, stride, rows;
+  int frame;
+  int x, top, width, height;
 } direct_prog_t;
 
 static struct {
   void *(*get_display)(void);
+  void *(*get_context)(void);
   void *(*create_image)(void *, void *, unsigned, void *, const int *);
   unsigned (*destroy_image)(void *, void *);
   void *(*create_sync)(void *, unsigned, const int *);
@@ -126,9 +119,6 @@ static struct {
 static sys_lock view_lock, draw_lock;
 static int vx, vy, vw, vh;
 static int gl_inited, gl_ready, gl_closed, gl_visible;
-static unsigned gl_vbo;
-static const float quad_verts[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
-
 static direct_prog_t direct_progs[2];
 static int direct_order = -1;
 static int direct_looks;
@@ -165,13 +155,15 @@ static int load_egl(void)
 {
   HANDLE dll = sys_load_dll("libEGL.dll");
   if (!dll) return 0;
+  egl_api.get_context = sys_sym(dll, "eglGetCurrentContext");
   egl_api.get_display = sys_sym(dll, "eglGetCurrentDisplay");
   void *(*get_proc)(const char *) = sys_sym(dll, "eglGetProcAddress");
 #if IPLAYVIEW_GRAPHICS_DIAG
   graphics_egl = dll;
   graphics_proc = get_proc;
 #endif
-  if (!egl_api.get_display || !get_proc) return 0;
+  if (!egl_api.get_context || !egl_api.get_display || !get_proc) return 0;
+  if (!glBindSampler) glBindSampler = get_proc("glBindSampler");
   egl_api.create_image = get_proc("eglCreateImageKHR");
   egl_api.destroy_image = get_proc("eglDestroyImageKHR");
   egl_api.create_sync = get_proc("eglCreateSyncKHR");
@@ -187,19 +179,18 @@ int gl_view_init(void)
   sys_lock_init(&draw_lock);
   HANDLE dll = sys_load_dll("libGLESv2.dll");
   if (!dll) return 0;
-#if IPLAYVIEW_GRAPHICS_DIAG
-  graphics_gl = dll;
-  int complete = 1;
-#define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) complete = 0;
-#else
-#define LOAD_GL(ret, name, args) if (!(gl##name = sys_sym(dll, "gl" #name))) return 0;
-#endif
+#define LOAD_GL(ret, name, args) gl##name = sys_sym(dll, "gl" #name);
   GL_FUNCS(LOAD_GL)
 #undef LOAD_GL
+  int complete = load_egl();
+#define CHECK_GL(ret, name, args) if (!gl##name) complete = 0;
+  GL_FUNCS(CHECK_GL)
+#undef CHECK_GL
 #if IPLAYVIEW_GRAPHICS_DIAG
-  if (!load_egl() || !complete) return graphics_egl != 0;
+  graphics_gl = dll;
+  if (!complete) return graphics_egl != 0;
 #else
-  if (!load_egl()) return 0;
+  if (!complete) return 0;
 #endif
   ev_direct_released = CreateEventW(0, 1, 0, 0);
   gl_inited = 1;
@@ -236,7 +227,6 @@ void gl_view_invalidate(void)
   sys_lock_enter(&draw_lock);
   gl_view_state = 0;
   gl_ready = 0;
-  gl_vbo = 0;
   memset(direct_progs, 0, sizeof direct_progs);
   int ok = destroy_direct_syncs_locked(), remaining = 0;
   for (int i = 0; i < DECODER_MAX_DIRECT; i++) {
@@ -275,55 +265,78 @@ void gl_view_place(int x, int y, int w, int h)
 }
 
 static const char direct_vert_src[] =
-  "attribute highp vec2 p; uniform highp vec2 part; varying highp vec2 v;"
-  "void main() { v = vec2(p.x * 0.5 + 0.5, part.x + (0.5 - p.y * 0.5) * part.y); gl_Position = vec4(p, 0.0, 1.0); }";
+  "#version 300 es\n"
+  "void main() {"
+  "  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);"
+  "  gl_Position = vec4(p, 0.0, 1.0);"
+  "}";
 
 #define DIRECT_FRAG_BODY \
-  "uniform sampler2D y; uniform highp vec2 size; uniform highp vec3 layout; varying highp vec2 v;" \
-  "mediump vec4 four(highp float at, highp float row) { return texture2D(y, vec2((at + 0.5) / layout.x, (row + 0.5) / layout.z)).BYTES; }" \
-  "mediump vec2 pair(highp vec2 p) {" \
-  "  p = clamp(p, vec2(0.0), size * 0.5 - 1.0);" \
-  "  highp float at = floor(p.x * 0.5); mediump vec4 t = four(at, layout.y + p.y);" \
-  "  return p.x - at * 2.0 < 0.5 ? t.xy : t.zw;" \
+  "precision highp float; precision highp int;" \
+  "uniform highp sampler2D y; uniform ivec4 frame; out vec4 color;" \
+  "vec2 chroma(ivec2 p) {" \
+  "  p = clamp(p, ivec2(0), frame.zw / 2 - 1);" \
+  "  vec4 uv = texelFetch(y, ivec2(p.x >> 1, textureSize(y, 0).y * 2 / 3 + p.y), 0).BYTES;" \
+  "  return (p.x & 1) == 0 ? uv.xy : uv.zw;" \
   "}" \
   "void main() {" \
-  "  highp vec2 spot = floor(v * size); highp float at = floor(spot.x * 0.25), k = spot.x - at * 4.0;" \
-  "  mediump vec4 t = four(at, spot.y);" \
-  "  mediump float l = k < 1.5 ? (k < 0.5 ? t.x : t.y) : (k < 2.5 ? t.z : t.w);" \
-  "  highp vec2 p = spot * 0.5 - 0.25, p0 = floor(p); mediump vec2 f = p - p0;" \
-  "  mediump vec2 d = mix(mix(pair(p0), pair(p0 + vec2(1.0, 0.0)), f.x), mix(pair(p0 + vec2(0.0, 1.0)), pair(p0 + vec2(1.0, 1.0)), f.x), f.y);" \
-  "  l = (l - 0.0627) * 1.1644; d -= 0.502;" \
-  "  gl_FragColor = vec4(l + 1.596 * d.y, l - 0.3918 * d.x - 0.813 * d.y, l + 2.0172 * d.x, 1.0);" \
+  "  ivec2 p = (ivec2(gl_FragCoord.xy) - frame.xy) * ivec2(1, -1);" \
+  "  vec4 bytes = texelFetch(y, ivec2(p.x >> 2, p.y), 0).BYTES;" \
+  "  float l = (bytes[p.x & 3] - 16.0 / 255.0) * 1.1644;" \
+  "  ivec2 a = p >> 1, b = a + (p & 1) * 2 - 1;" \
+  "  vec2 d = mix(mix(chroma(a), chroma(ivec2(b.x, a.y)), 0.25)," \
+  "               mix(chroma(ivec2(a.x, b.y)), chroma(b), 0.25), 0.25) - 128.0 / 255.0;" \
+  "  color = vec4(l + 1.596 * d.y, l - 0.3918 * d.x - 0.813 * d.y, l + 2.0172 * d.x, 1.0);" \
   "}"
 
 static const char *const direct_frag_src[2] = {
-  "#define BYTES bgra\n" DIRECT_FRAG_BODY,
-  "#define BYTES rgba\n" DIRECT_FRAG_BODY
+  "#version 300 es\n#define BYTES bgra\n" DIRECT_FRAG_BODY,
+  "#version 300 es\n#define BYTES rgba\n" DIRECT_FRAG_BODY
 };
 
-static unsigned compile_shader(unsigned kind, const char *src)
+static int attach_shader(unsigned program, unsigned kind, const char *src)
 {
+  unsigned shader = glCreateShader(kind);
+  if (!shader) return 0;
   int ok = 0;
-  unsigned s = glCreateShader(kind);
-  glShaderSource(s, 1, &src, 0);
-  glCompileShader(s);
-  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-  return ok ? s : 0;
+  glShaderSource(shader, 1, &src, 0);
+  glCompileShader(shader);
+  glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+  if (ok) glAttachShader(program, shader);
+  glDeleteShader(shader);
+  return ok;
 }
 
-static unsigned link_program_vs(const char *vsrc, const char *fsrc)
+static int build_program(direct_prog_t *dp, int order)
 {
+  unsigned id = glCreateProgram();
+  if (!id) return 0;
   int ok = 0;
-  unsigned vs = compile_shader(GL_VERTEX_SHADER, vsrc);
-  unsigned fs = compile_shader(GL_FRAGMENT_SHADER, fsrc);
-  if (!vs || !fs) return 0;
-  unsigned prog = glCreateProgram();
-  glAttachShader(prog, vs);
-  glAttachShader(prog, fs);
-  glBindAttribLocation(prog, 0, "p");
-  glLinkProgram(prog);
-  glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-  return ok ? prog : 0;
+  if (attach_shader(id, GL_VERTEX_SHADER, direct_vert_src) &&
+      attach_shader(id, GL_FRAGMENT_SHADER, direct_frag_src[order])) {
+    glLinkProgram(id);
+    glGetProgramiv(id, GL_LINK_STATUS, &ok);
+  }
+  if (!ok || (dp->frame = glGetUniformLocation(id, "frame")) < 0) {
+    glDeleteProgram(id);
+    return 0;
+  }
+  dp->id = id;
+  return 1;
+}
+
+static void draw_nv12(direct_prog_t *dp, unsigned tex, int x, int top, int w, int h)
+{
+  glUseProgram(dp->id);
+  if (dp->x != x || dp->top != top || dp->width != w || dp->height != h) {
+    glUniform4i(dp->frame, x, top - 1, w, h);
+    dp->x = x;
+    dp->top = top;
+    dp->width = w;
+    dp->height = h;
+  }
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 static int drain_errors(void)
@@ -340,20 +353,6 @@ static int drain_errors(void)
   return 8;
 }
 
-static int ensure_direct_prog(int order)
-{
-  if (direct_progs[order].id) return 1;
-  unsigned id = link_program_vs(direct_vert_src, direct_frag_src[order]);
-  if (!id) return 0;
-  glUseProgram(id);
-  glUniform1i(glGetUniformLocation(id, "y"), 0);
-  direct_progs[order].id = id;
-  direct_progs[order].part = glGetUniformLocation(id, "part");
-  direct_progs[order].size = glGetUniformLocation(id, "size");
-  direct_progs[order].layout = glGetUniformLocation(id, "layout");
-  return 1;
-}
-
 static void *make_egl_image(void *dpy, u32 addr, int stride, int total_rows)
 {
   static const int keep[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
@@ -365,11 +364,9 @@ static void *make_egl_image(void *dpy, u32 addr, int stride, int total_rows)
 static void make_nearest_tex(unsigned *tex)
 {
   glGenTextures(1, tex);
+  if (!*tex) return;
   glBindTexture(GL_TEXTURE_2D, *tex);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 static void poll_direct_fences_locked(void)
@@ -536,20 +533,92 @@ static int ref_chroma(int x, int y, int start_row, int cw, int ch, int comp)
          3 * want_c[r1][px * 2 + comp] + want_c[r1][qx * 2 + comp] - 128 * 16;
 }
 
-static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, int stride, int rows, u8 *got)
+static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
+
+typedef struct {
+  int viewport[4], program, unit, texture, sampler;
+  unsigned char enabled[sizeof caps / sizeof *caps];
+} qt_state;
+
+static void save_qt(qt_state *q)
 {
-  if (!ensure_direct_prog(order)) return -1;
-  const direct_prog_t *dp = &direct_progs[order];
-  const float part[2] = { (float)start_row / (float)ch, (float)TEST_H / (float)ch };
-  const float size[2] = { (float)cw, (float)ch };
-  const float layout[3] = { (float)(stride / 4), (float)rows, (float)(rows * 3 / 2) };
-  glUseProgram(dp->id);
-  glUniform2fv(dp->part, 1, part);
-  glUniform2fv(dp->size, 1, size);
-  glUniform3fv(dp->layout, 1, layout);
-  glBindTexture(GL_TEXTURE_2D, tex);
+  glGetIntegerv(GL_VIEWPORT, q->viewport);
+  glGetIntegerv(GL_CURRENT_PROGRAM, &q->program);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &q->unit);
+  if (q->unit != GL_TEXTURE0) glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &q->texture);
+  glGetIntegerv(GL_SAMPLER_BINDING, &q->sampler);
+  if (q->sampler) glBindSampler(0, 0);
+  for (unsigned i = 0; i < sizeof q->enabled; i++) {
+    q->enabled[i] = glIsEnabled(caps[i]);
+    if (q->enabled[i]) glDisable(caps[i]);
+  }
+}
+
+static void restore_qt(const qt_state *q)
+{
+  for (unsigned i = 0; i < sizeof q->enabled; i++) {
+    if (q->enabled[i]) glEnable(caps[i]);
+  }
+  glBindTexture(GL_TEXTURE_2D, q->texture);
+  if (q->sampler) glBindSampler(0, q->sampler);
+  if (q->unit != GL_TEXTURE0) glActiveTexture(q->unit);
+  glUseProgram(q->program);
+  glViewport(q->viewport[0], q->viewport[1], q->viewport[2], q->viewport[3]);
+}
+
+static const unsigned pixel_store[] = {
+  GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_ALIGNMENT,
+  GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_ALIGNMENT
+};
+
+typedef struct {
+  int draw, read, pack, unpack, pixel[sizeof pixel_store / sizeof *pixel_store];
+  unsigned fbo, texture;
+} probe_target;
+
+static int begin_probe(probe_target *t, int width)
+{
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &t->draw);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &t->read);
+  glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &t->pack);
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &t->unpack);
+  if (t->pack) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  if (t->unpack) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  for (unsigned i = 0; i < sizeof pixel_store / sizeof *pixel_store; i++) {
+    glGetIntegerv(pixel_store[i], &t->pixel[i]);
+    int alignment = pixel_store[i] == GL_PACK_ALIGNMENT || pixel_store[i] == GL_UNPACK_ALIGNMENT;
+    glPixelStorei(pixel_store[i], alignment ? 4 : 0);
+  }
+  glGenFramebuffers(1, &t->fbo);
+  if (drain_errors() || !t->fbo) return 0;
+  glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+  make_nearest_tex(&t->texture);
+  if (drain_errors() || !t->texture) return 0;
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, TEST_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
+  unsigned status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  return !drain_errors() && status == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static void end_probe(const probe_target *t)
+{
+  if (gl_ready < 0) return;
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t->draw);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, t->read);
+  if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
+  if (t->texture) glDeleteTextures(1, &t->texture);
+  if (t->pack) glBindBuffer(GL_PIXEL_PACK_BUFFER, t->pack);
+  if (t->unpack) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, t->unpack);
+  for (unsigned i = 0; i < sizeof pixel_store / sizeof *pixel_store; i++) {
+    glPixelStorei(pixel_store[i], t->pixel[i]);
+  }
+}
+
+static int verify_pixels(direct_prog_t *dp, unsigned tex, int start_row, int cw, int ch, u8 *got)
+{
   glViewport(0, 0, cw, TEST_H);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  draw_nv12(dp, tex, 0, start_row + TEST_H, cw, ch);
   memset(got, 0, (size_t)cw * TEST_H * 4u);
   glReadPixels(0, 0, cw, TEST_H, GL_RGBA, GL_UNSIGNED_BYTE, got);
   if (drain_errors()) return -1;
@@ -566,6 +635,15 @@ static int verify_order(int order, unsigned tex, int start_row, int cw, int ch, 
     }
   }
   return 1;
+}
+
+static int test_egl_fence(void *display, void **live)
+{
+  *live = egl_api.create_sync(display, EGL_SYNC_FENCE_KHR, 0);
+  if (!*live) return -1;
+  int status = egl_api.client_wait_sync(display, *live, 0, 0);
+  if (egl_api.destroy_sync(display, *live)) *live = 0;
+  return status;
 }
 
 static int direct_verify(const decoder_image *image, direct_slot *slot, int cw, int ch)
@@ -606,40 +684,22 @@ static int direct_verify(const decoder_image *image, direct_slot *slot, int cw, 
   }
   u8 *got = LocalAlloc(LMEM_FIXED, (DWORD)(cw * TEST_H * 4));
   if (!got) return -2;
-  int prev_fbo = 0, result = -2;
-  unsigned fbo = 0, fbo_tex = 0;
-  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-  make_nearest_tex(&fbo_tex);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, TEST_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
-  glGenFramebuffers(1, &fbo);
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fbo_tex, 0);
-  unsigned status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-  if (!drain_errors() && status == GL_FRAMEBUFFER_COMPLETE) {
-    int bgra = verify_order(0, slot->tex, best_start, cw, ch, stride, rows, got);
-    int rgba = gl_ready > 0 ? verify_order(1, slot->tex, best_start, cw, ch, stride, rows, got) : -1;
+  int result = -2;
+  probe_target target = {0};
+  if (begin_probe(&target, cw)) {
+    int bgra = verify_pixels(&direct_progs[0], slot->tex, best_start, cw, ch, got);
+    int rgba = gl_ready > 0 ? verify_pixels(&direct_progs[1], slot->tex, best_start, cw, ch, got) : -1;
     if (bgra >= 0 && rgba >= 0 && (bgra || rgba)) result = bgra && rgba ? -1 : rgba;
     if (result >= 0) {
-      void *sync = slot->display ? egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0) : 0;
-      if (!sync) {
-        result = -3;
-      } else {
-        int st = egl_api.client_wait_sync(slot->display, sync, 0, 0);
-        if (st != EGL_CONDITION_SATISFIED_KHR && st != EGL_TIMEOUT_EXPIRED_KHR) result = -3;
-        if (!egl_api.destroy_sync(slot->display, sync)) {
-          slot->sync = sync;
-          slot->sync_display = slot->display;
-          __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image->idx, __ATOMIC_RELEASE);
-          result = -3;
-        }
+      int status = test_egl_fence(slot->display, &slot->sync);
+      if (slot->sync) {
+        slot->sync_display = slot->display;
+        __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image->idx, __ATOMIC_RELEASE);
       }
+      if (slot->sync || (status != EGL_CONDITION_SATISFIED_KHR && status != EGL_TIMEOUT_EXPIRED_KHR)) result = -3;
     }
   }
-  if (gl_ready > 0) {
-    glBindFramebuffer(GL_FRAMEBUFFER, (unsigned)prev_fbo);
-    glDeleteFramebuffers(1, &fbo);
-    glDeleteTextures(1, &fbo_tex);
-  }
+  end_probe(&target);
   ihu_free(got);
   return result;
 }
@@ -653,45 +713,34 @@ static int service_direct_release_locked(void)
   return 1;
 }
 
-static int setup_pipeline(void)
-{
-  if (direct_order >= 0 && !ensure_direct_prog(direct_order)) {
-    return drain_errors() < 0 ? -1 : -2;
-  }
-  glGenBuffers(1, &gl_vbo);
-  if (gl_vbo) {
-    int buf_size = 0;
-    glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (int)sizeof quad_verts, quad_verts, GL_STATIC_DRAW);
-    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &buf_size);
-    if (buf_size != (int)sizeof quad_verts) {
-      glBindBuffer(GL_ARRAY_BUFFER, 0);
-      glDeleteBuffers(1, &gl_vbo);
-      gl_vbo = 0;
-    }
-  }
-  return drain_errors() < 0 ? -1 : 1;
-}
-
 #if IPLAYVIEW_GRAPHICS_DIAG
 #include "graphics_diag.inc"
 #endif
 
 static void draw_locked(void)
 {
-  static const unsigned caps[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_STENCIL_TEST };
   int x, y, w, h, fw = 0, fh = 0;
   decoder_image image;
+  int current = !gl_ready && egl_api.get_context && egl_api.get_context();
+  const char *version = current && glGetString ? glGetString(GL_VERSION) : 0;
+  if (current && gl_inited) {
+    static const char es3[] = "OpenGL ES 3.";
+    if (version && strlen(version) >= sizeof es3 && !memcmp(version, es3, sizeof es3 - 1)) gl_ready = 1;
+    else if (drain_errors() >= 0) gl_ready = gl_view_state = -1;
+  }
 #if IPLAYVIEW_GRAPHICS_DIAG
-  graphics_capture();
-  if (!gl_inited) return;
+  graphics_capture(current, version);
+  if (!gl_inited) {
+    gl_ready = -1;
+    return;
+  }
 #endif
   if (service_direct_release_locked()) return;
   poll_direct_fences_locked();
   sys_lock_enter(&view_lock);
   x = vx; y = vy; w = vw; h = vh;
   sys_lock_leave(&view_lock);
-  if (gl_ready < 0 || w <= 0 || h <= 0 || !carplay_is_showing()) return;
+  if (gl_ready <= 0 || w <= 0 || h <= 0 || !carplay_is_showing()) return;
   if (!decoder_take_gl(&fw, &fh, &image)) return;
   if (fw != w || fh != h) {
     diag_skip_gl_size();
@@ -700,52 +749,28 @@ static void draw_locked(void)
   }
 #if IPLAYVIEW_DIAG
   u64 draw_enter_t = diag_now(), draw_submit_t = 0;
+  int drew = 0;
 #endif
 
-  int vp[4], prev_prog, prev_buf, prev_unit, prev_tex0;
-  unsigned char prev_caps[5];
-  glGetIntegerv(GL_VIEWPORT, vp);
-  glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
-  glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_buf);
-  glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_unit);
-  if ((unsigned)prev_unit != GL_TEXTURE0) glActiveTexture(GL_TEXTURE0);
-  glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
-  for (int i = 0; i < 5; i++) {
-    prev_caps[i] = glIsEnabled(caps[i]);
-    if (prev_caps[i]) glDisable(caps[i]);
-  }
-
-  int gpu_slot = -1, fatal = 0, drew = 0;
-  if (!gl_ready) {
-    if (drain_errors() < 0) goto release;
-    int st = setup_pipeline();
-    if (st < 0) {
-      gl_ready = -1;
-      if (st == -2) gl_view_state = -1;
-      goto release;
-    }
-    gl_ready = 1;
-  }
+  int gpu_slot = -1, fatal = 0;
+  qt_state qt;
   if (drain_errors() < 0) goto release;
-
+  for (int i = 0; i < 2; i++) {
+    if (direct_order >= 0 && direct_order != i) continue;
+    if (!direct_progs[i].id) {
+      int ok = build_program(&direct_progs[i], i);
+      if (drain_errors() || !ok) {
+        fatal = 1;
+        goto release;
+      }
+    }
+  }
+  save_qt(&qt);
   direct_slot *slot = ensure_cached_slot(&image);
   if (!slot) {
     if (gl_ready > 0) fatal = 1;
-    goto release;
+    goto restore;
   }
-
-  int enabled, buf, size, type, normalized, stride;
-  void *ptr;
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buf);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &normalized);
-  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
-  glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &ptr);
-  glBindBuffer(GL_ARRAY_BUFFER, gl_vbo);
-  if (!enabled) glEnableVertexAttribArray(0);
-  glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, gl_vbo ? 0 : quad_verts);
 
   if (direct_order < 0) {
     if (direct_cur_gen != image.gen) {
@@ -753,41 +778,29 @@ static void draw_locked(void)
       direct_looks = 0;
     }
     int res = direct_verify(&image, slot, fw, fh);
-    if (gl_ready < 0) goto restore_attrib;
+    if (gl_ready < 0) goto release;
     if (res == -1) {
       if (++direct_looks >= PROBE_MAX_LOOKS) fatal = 1;
       else diag_skip_gl_probe();
-      goto restore_attrib;
+      goto restore;
     }
     if (res < 0) {
       fatal = 1;
-      goto restore_attrib;
+      goto restore;
     }
     direct_order = res;
     direct_looks = 0;
+    glDeleteProgram(direct_progs[1 - res].id);
+    direct_progs[1 - res].id = 0;
   }
 
-  direct_prog_t *dp = &direct_progs[direct_order];
-  glUseProgram(dp->id);
-  if (dp->width != fw || dp->height != fh || dp->stride != image.stride || dp->rows != image.rows) {
-    const float part[2] = { 0.0f, 1.0f };
-    const float size_u[2] = { (float)fw, (float)fh };
-    const float layout[3] = { (float)(image.stride / 4), (float)image.rows, (float)(image.rows * 3 / 2) };
-    glUniform2fv(dp->part, 1, part);
-    glUniform2fv(dp->size, 1, size_u);
-    glUniform3fv(dp->layout, 1, layout);
-    dp->width = fw;
-    dp->height = fh;
-    dp->stride = image.stride;
-    dp->rows = image.rows;
-  }
-  glBindTexture(GL_TEXTURE_2D, slot->tex);
-  glViewport(x, vp[3] - y - h, w, h);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  int top = qt.viewport[3] - y;
+  glViewport(x, top - h, w, h);
+  draw_nv12(&direct_progs[direct_order], slot->tex, x, top, w, h);
 #if IPLAYVIEW_DIAG
   draw_submit_t = diag_now();
-#endif
   drew = 1;
+#endif
 
   if (slot->sync) {
     if (slot->sync_display && egl_api.destroy_sync(slot->sync_display, slot->sync)) {
@@ -810,18 +823,13 @@ static void draw_locked(void)
     }
   }
 
-restore_attrib:
-  if (gl_ready > 0) {
-    if (!enabled) glDisableVertexAttribArray(0);
-    if ((unsigned)buf != gl_vbo) glBindBuffer(GL_ARRAY_BUFFER, (unsigned)buf);
-    glVertexAttribPointer(0, size, (unsigned)type, (unsigned char)normalized, stride, ptr);
-    int err = drew ? drain_errors() : 0;
-    if (err > 0) fatal = 1;
-    if (drew && !fatal && !direct_release_failed && gl_ready > 0) gl_view_state = 1;
-  }
+  if (drain_errors() > 0) fatal = 1;
+  if (!fatal && !direct_release_failed && gl_ready > 0) gl_view_state = 1;
 
+restore:
+  if (gl_ready > 0) restore_qt(&qt);
 release:
-  if (gl_ready < 0 && !gl_view_state) {
+  if (gl_ready < 0) {
     diag_fail_gl_draw();
     if (direct_cache_count || __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) direct_release_failed = 1;
     decoder_release_gl(!direct_release_failed, -1);
@@ -833,19 +841,8 @@ release:
   if (fatal || direct_release_failed) {
     diag_fail_gl_draw();
     gl_ready = gl_view_state = -1;
-  } else if (gl_ready < 0) {
-    diag_fail_gl_draw();
   }
   decoder_release_gl(!direct_release_failed, direct_release_failed ? -1 : gpu_slot);
-
-  for (int i = 0; i < 5; i++) {
-    if (prev_caps[i]) glEnable(caps[i]);
-  }
-  glBindTexture(GL_TEXTURE_2D, (unsigned)prev_tex0);
-  if ((unsigned)prev_unit != GL_TEXTURE0) glActiveTexture((unsigned)prev_unit);
-  glBindBuffer(GL_ARRAY_BUFFER, (unsigned)prev_buf);
-  glUseProgram((unsigned)prev_prog);
-  glViewport(vp[0], vp[1], vp[2], vp[3]);
 #if IPLAYVIEW_DIAG
   if (drew && !fatal && !direct_release_failed && gl_ready > 0) {
     diag_on_gl_draw(image.arrive_t, image.dec_out_t, draw_enter_t, draw_submit_t, diag_now(), image.is_fresh);

@@ -22,7 +22,7 @@ CONF = manifest.read_conf(APP / "app.conf")
 
 GRAPHICS_DIAG = os.environ.get("IPLAYVIEW_GRAPHICS_DIAG") == "1"
 if GRAPHICS_DIAG:
-    CONF["VersionName"] = "1.2.1-graphics"
+    CONF["VersionName"] = "1.2.2-graphics"
 
 SOURCES = (
     "sys.c",
