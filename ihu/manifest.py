@@ -12,7 +12,6 @@ TTS_LANGS = ("ARABIC CHINESE_SIMPLIED CHINESE_TRADITIONAL DANISH DUTCH ENG_AU EN
 
 
 def read_conf(path):
-    """the settings in app.conf, {name: text}"""
     conf = {}
     for ln in open(path, encoding="utf-8"):
         ln = ln.split(";", 1)[0]
@@ -23,9 +22,8 @@ def read_conf(path):
 
 
 def write_manifest(c, out):
-    """ManifestFile.ini from the settings c, in the layout of a package that is known to start on a unit:
-    UTF-16 with a byte-order mark, plain line feeds, this key order, AppStatus "Debug".
-    (The first car test showed a tile that would not open with the earlier layout.)"""
+    """Keep the layout of a package that is known to start on a unit: UTF-16 with a byte-order mark, plain
+    line feeds, this key order, AppStatus "Debug". With an earlier layout the tile did not open in the car."""
     name, exe = c["ApplicationName"], c["ViewProcess"]
     L = ["[Common]",
          "FormatVersion           = 4",

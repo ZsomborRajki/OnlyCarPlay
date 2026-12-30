@@ -29,7 +29,7 @@ static int shell_ready;
 static volatile int layout_pending, layout_changing, touch_pending;
 static volatile unsigned app_layout;
 enum { CAMERA_NONE, CAMERA_ON, CAMERA_OVER, CAMERA_TAKEN };
-static volatile int camera_back;                       /* whether the camera interrupted full-screen playback that has not come back yet */
+static volatile int camera_back;
 static dipo_state camera_source;
 static volatile int camera_selected;
 static volatile u32 camera_at;
@@ -138,7 +138,6 @@ static int same_identity(const dipo_state *before)
          before->session == dipo_st.session && before->screen == dipo_st.screen && before->input == dipo_st.input;
 }
 
-/* The factory player cannot play FULL_H: a phone that took it is kept from the factory page in the tile and the launcher too. */
 int carplay_lends(int full_phone)
 {
   return full_phone ? !ending && app_layout != 7 : is_requested() && !layout_changing;

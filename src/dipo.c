@@ -787,8 +787,6 @@ int dipo_check_status(u32 expected, int recheck)
   return 0;
 }
 
-/* DiPO.exe passes over a word that it has noted already. So "CarPlay" is noted while the camera or a call has the screen: the menu's closing
- * "CarPlay" then only sets the mark at input + 0x38, and cannot bring up the factory page. */
 static void lend(const dipo_state *s)
 {
   loan_echo = dipo_pending_echo == SAID_CARPLAY && ipc_q && ipc_q->data[1] == SAID_CARPLAY;
@@ -832,7 +830,7 @@ static void track_loan(dipo_state *s, int refused)
         s->selected = 1;
       } else if (s->owner != OWNER_CAR) {
         return;
-      } else if (is_cover_last()) { /* the connection has ended and come back */
+      } else if (is_cover_last()) {
         if (dipo_write_u32(s->screen + 0x1C, OWNER_CALL)) s->owner = OWNER_CALL;
         return;
       } else if (!dipo_write_u32(DIPO_STATUS, SAID_OTHER)) return;
