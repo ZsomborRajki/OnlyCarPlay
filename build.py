@@ -23,6 +23,7 @@ OUT = HERE / "build" / "iplayview"
 PKG = OUT / "pkg"
 METER = OUT / "meter"
 METER_EXE = "Meter.exe"
+MAIN_PRIORITY = 251
 CONF = manifest.read_conf(APP / "app.conf")
 
 SOURCES = (
@@ -182,7 +183,8 @@ def meter_header(tc, flags, exe, letters):
     threads = {}
     for path in sorted(SRC.glob("*.c*")):
         for name, priority in re.findall(r"sys_spawn_thread\((\w+),[^;]*?, (\d+)\)", path.read_text()):
-            threads.setdefault(int(priority), []).append(name)
+            if int(priority) != MAIN_PRIORITY:
+                threads.setdefault(int(priority), []).append(name)
     functions = {}
     for at, name, section in symbols:
         if section == "1" and not name.startswith((".L", "$")):
@@ -214,7 +216,7 @@ def build_meter(letters):
     tc.cflags += ["-ffunction-sections", "-fdata-sections"]
     tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
     flags = tc.cflags + ["-I", CORE / "h264", "-I", CORE / "core", "-Wall", "-Wextra", "-Wframe-larger-than=3900",
-                         "-ffile-prefix-map=%s=." % HERE, '-DAPP_NAME=""', '-DAPP_VERSION=""']
+                         "-ffile-prefix-map=%s=." % HERE, '-DAPP_NAME=""', '-DAPP_VERSION=""', '-DAPP_ID=""']
     meter_header(tc, flags, str(OUT / CONF["ViewProcess"]), letters)
     subprocess.run(tc.cc + flags + ["-c", "-o", METER / "meter.o", SRC / "meter.c"], check=True)
     exe = tc.link(METER_EXE, [str(METER / "meter.o")], ["coredll"])
