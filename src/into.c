@@ -12,22 +12,6 @@ static const part CODE_32[] = {
   { 0x1C79C, 9 }, { 0x1C840, 10 }, { 0x1C868, 10 }, { 0x1D88, 19 }, { 0x2D6C, 14 }, { 0x44040, 3 }, { 0x444F0, 21 }, { 0x44B80, 23 }, { 0x72E84, 9 }, { 0x7CA0C, 18 }, { 0x7CC44, 19 }, { 0x9F458, 18 }, { 0x7E384, 6 }, { 0x7E44C, 5 }, { 0x74D38, 6 }, { 0x74DF0, 8 },
 };
 #define SUM_32 0xFFAB90C8u
-static const part CODE_30[] = {
-  { 0x10D4, 141 }, { 0x14A0, 228 }, { 0x1910, 129 }, { 0x1C94, 689 }, { 0x28E4, 36 }, { 0x2F40, 337 }, { 0x34A0, 2 }, { 0x34AC, 1 }, { 0x34C8, 2 }, { 0x34D4, 1 }, { 0x4908, 594 }, { 0x5964, 3 }, { 0x5A70, 43 }, { 0x6064, 54 },
-  { 0x7214, 34 }, { 0x7F54, 211 }, { 0x82E0, 81 }, { 0x8440, 218 }, { 0x8854, 60 }, { 0x9BA4, 168 }, { 0xB5F0, 200 }, { 0xB94C, 515 }, { 0xE278, 56 }, { 0xFA74, 51 }, { 0x10354, 88 }, { 0x10950, 116 }, { 0x11128, 310 }, { 0x11F94, 56 },
-  { 0x1208C, 9 }, { 0x1210C, 10 }, { 0x12134, 9 }, { 0x121C8, 9 }, { 0x12218, 10 }, { 0x12240, 10 }, { 0x123D4, 10 }, { 0x12420, 9 }, { 0x125A4, 16 }, { 0x1281C, 25 }, { 0x12AF8, 24 }, { 0x12B5C, 36 }, { 0x12BF0, 40 }, { 0x12C94, 23 },
-  { 0x12CF4, 5 }, { 0x12F34, 3 }, { 0x13790, 2 }, { 0x14868, 80 }, { 0x17CC0, 2 }, { 0x192FC, 47 }, { 0x1A2BC, 25 }, { 0x1A320, 23 }, { 0x1A478, 20 }, { 0x1A564, 14 }, { 0x1A59C, 18 }, { 0x1A5E4, 20 }, { 0x1C0C0, 11 }, { 0x1C2B4, 37 },
-  { 0x1CD74, 41 }, { 0x1D188, 82 }, { 0x1D2DC, 1 }, { 0x1E138, 133 }, { 0x1E34C, 17 }, { 0x1E5A4, 18 }, { 0x20B2C, 49 }, { 0x20BF4, 7 }, { 0x20C18, 28 }, { 0x20EB4, 3 }, { 0x20EC8, 110 }, { 0x21364, 26 }, { 0x21B58, 24 },
-  { 0x26CAC, 14 }, { 0x27568, 145 }, { 0x29FC0, 308 }, { 0x3B22C, 141 }, { 0x3C8E0, 234 }, { 0x3CCEC, 109 }, { 0x3CEC0, 106 }, { 0x3D440, 55 }, { 0x3D534, 86 }, { 0x3F704, 82 }, { 0x3F888, 277 }, { 0x426A4, 18 }, { 0x426F0, 102 },
-  { 0x440D0, 4 }, { 0x441E8, 6 }, { 0x44200, 4 }, { 0x442B0, 5 }, { 0x442C4, 5 }, { 0x4470C, 4 }, { 0x44984, 5 }, { 0x44D18, 6 }, { 0x44D30, 6 }, { 0x44D6C, 5 }, { 0x45A38, 6 }, { 0x45A6C, 4 }, { 0x45AB8, 3 }, { 0x45C18, 5 },
-  { 0x461A8, 7 }, { 0x46518, 6 }, { 0x46530, 5 }, { 0x46544, 6 }, { 0x4655C, 6 }, { 0x46574, 4 }, { 0x58308, 16 }, { 0x58460, 150 }, { 0x586BC, 1 }, { 0x586C4, 29 }, { 0x5873C, 12 }, { 0x58770, 3 }, { 0x58780, 7 }, { 0x5879C, 6 },
-  { 0x587B0, 6 }, { 0x587C8, 7 }, { 0x587E0, 6 }, { 0x587F8, 6 }, { 0x58810, 6 }, { 0x58824, 5 }, { 0x58834, 7 }, { 0x58850, 6 }, { 0x58864, 7 }, { 0x5887C, 7 }, { 0x588AC, 4 }, { 0x588C4, 4 }, { 0x588D4, 4 }, { 0x588E4, 5 },
-  { 0x58904, 3 }, { 0x5890C, 3 }, { 0x58914, 3 }, { 0x5891C, 4 }, { 0x5892C, 3 }, { 0x58934, 3 }, { 0x5893C, 2 }, { 0x58944, 4 }, { 0x58950, 4 }, { 0x58960, 3 }, { 0x5896C, 3 }, { 0x58974, 2 }, { 0x5897C, 5 }, { 0x58990, 4 },
-  { 0x5899C, 4 }, { 0x589AC, 4 }, { 0x589B8, 4 }, { 0x589C8, 3 }, { 0x589D0, 4 }, { 0x589E0, 3 }, { 0x589EC, 3 }, { 0x589F4, 3 }, { 0x58A00, 2 }, { 0x58A08, 3 }, { 0x58A14, 5 }, { 0x58A24, 4 }, { 0x58A34, 3 }, { 0x58A3C, 3 },
-  { 0x58A48, 4 },
-};
-#define SUM_30 0xEE80186Cu
-
 static const struct { const part *code; u32 parts, sum; int map; lib_places at; } LIBRARY[] = {
   { CODE_32, sizeof CODE_32 / sizeof *CODE_32, SUM_32, 1, {
     .client = 0xA2838, .copy = 0x74540, .made = 0x7956C, .event = 0x1D88, .asked = 0x7F410, .asks = 0x7594, .stack = 0x58 / 4, .from = 8, .conn = 89, .back = 94, .answers = 0x78E0,
@@ -40,17 +24,6 @@ static const struct { const part *code; u32 parts, sum; int map; lib_places at; 
     .add_stream = 0xBEF0, .listen = 0x543E4, .key_old = 0x18580, .key_new = 0xC248, .aes_begin = 0x2ADD0, .aes_run = 0x2A864, .aes_end = 0x2AA70,
     .chacha_begin = 0x2C264, .chacha_also = 0x2C878, .chacha_run = 0x2C920, .chacha_end = 0x2CAF0, .send_command = 0xE470,
     .setup = 0x74E2C, .setup_from = 0x1622C, .setup_stack = 0x8C / 4, .setup_back = 8, .setup_caller = 0x8080, .request = 9, .s_setup = 0x48, .s_family = 0x94, .s_key = 0x11C, .s_paired = 0x310 } },
-  { CODE_30, sizeof CODE_30 / sizeof *CODE_30, SUM_30, 1, {
-    .client = 0x5A0D4, .copy = 0x3C8E0, .made = 0x3F704, .event = 0x1910, .asked = 0x44D6C, .asks = 0x4ED0, .stack = 0x10 / 4, .from = 5,
-    .hid = 0x442B0, .screen = 0x441E8, .own = 0x58308, .own_bytes = 62, .data_new = 0x121C8, .data_at = 0x12240, .data_bytes = 0x12218, .dict_get = 0x12420, .dict_set = 0x14868,
-    .dict_typed = 0x1A5E4, .dict_type = 0x13790, .list_type = 0x17CC0, .list_typed = 0x1A2BC, .list_count = 0x12134, .release = 0x12B5C,
-    .touch = 0x28, .report = 0x14, .context = 0x18, .settings = 0x34,
-    .k_displays = 0x442C4, .k_type = 0x440D0, .k_uuid = 0x44200, .k_fps = 0x46574, .k_wide = 0x4655C, .k_high = 0x46544, .k_width = 0x46530, .k_height = 0x46518, .k_features = 0x44984,
-    .k_streams = 0x4470C, .k_id = 0x461A8, .k_port = 0x45C18, .k_force_key = 0x45A38, .k_params = 0x45A6C, .k_url = 0x45AB8,
-    .dict_new = 0x123D4, .dict_keys = 0x471A0, .dict_values = 0x471B8, .dict_number = 0x1A564, .number_new = 0x192FC, .list_new = 0x1210C, .list_values = 0x47178, .list_add = 0x12F34, .text_new = 0x125A4,
-    .add_stream = 0x7214, .listen = 0x29FC0, .key_old = 0xE278, .aes_begin = 0x1E5A4, .aes_run = 0x1E138, .aes_end = 0x1E34C, .send_command = 0x82E0,
-    .setup = 0x3D534, .setup_from = 0xBFEC, .setup_stack = 0x88 / 4, .setup_back = 8, .setup_caller = 0x11510, .request = 13 + 0x38 / 4, .s_setup = 0x40, .s_family = 0x50, .s_key = 0xD4,
-    .async = 0x1D188, .requests = 0x59CC4, .let_go = 0x1C0C0, .over = 0x3CCEC, .s_over = 0x20, .s_events = 0x1D0 } },
 };
 enum { LIBRARIES = sizeof LIBRARY / sizeof *LIBRARY };
 enum { SERVER_COPY = 0x1C, SERVER_SESSION = 0x24 };
