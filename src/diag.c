@@ -54,9 +54,9 @@ typedef struct {
 } diag_stat;
 
 typedef struct {
-  u32 count;
-  diag_bgra_probe last;
-} diag_buffer;
+  u32 phone[10];
+  u32 pictures, decoded, drawn, lost, asks;
+} diag_map;
 
 typedef struct {
   int active;
@@ -102,12 +102,10 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 map_flips;
-  u32 direct_flips;
   u32 map_superseded;
   u32 map_cancelled;
   u32 map_fail;
   u32 map_open_fail;
-  diag_buffer buffers[2];
   diag_hist hist[M_COUNT];
 } diag_session;
 
@@ -119,6 +117,7 @@ typedef struct {
   int width;
   int height;
   int map_mode;
+  diag_map map;
   u64 duration_ms;
   u32 arrived;
   u32 decoded;
@@ -146,12 +145,10 @@ typedef struct {
   u32 fail_dec_open;
   u32 fail_gl_draw;
   u32 map_flips;
-  u32 direct_flips;
   u32 map_superseded;
   u32 map_cancelled;
   u32 map_fail;
   u32 map_open_fail;
-  diag_buffer buffers[2];
   diag_stat stats[M_COUNT];
 } diag_summary;
 
@@ -180,7 +177,8 @@ static u64 clock_freq = 1000u;
 static int clock_is_qpc;
 static u64 tick_hi;
 static u32 tick_prev;
-static int persistent_map_mode;
+static int map_mode;
+static diag_map map;
 static u32 run_counter;
 static diag_session cur;
 static char diag_entry[DIAG_ENTRY_CAP];
@@ -403,7 +401,7 @@ void diag_session_begin(void)
   memset(&cur, 0, sizeof cur);
   cur.active = 1;
   cur.start_t = now;
-  cur.map_mode = persistent_map_mode;
+  cur.map_mode = map_mode;
   sys_lock_leave(&diag_lock);
 }
 
@@ -475,24 +473,8 @@ void diag_set_map_mode(int mode)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
-  if (mode == DIAG_MAP_OFF_SOURCE || mode == DIAG_MAP_OFF_CLUSTER || mode == DIAG_MAP_OFF_HELD || mode == DIAG_MAP_OFF_FAILED) {
-    persistent_map_mode = mode;
-  }
-  if (cur.active) {
-    cur.map_mode = mode;
-  }
-  sys_lock_leave(&diag_lock);
-}
-
-void diag_on_bgra_probe(unsigned index, const diag_bgra_probe *probe)
-{
-  if (!diag_ready || index >= 2) return;
-  sys_lock_enter(&diag_lock);
-  if (cur.active) {
-    diag_buffer *buf = &cur.buffers[index];
-    buf->count = sat_add(buf->count, 1u);
-    buf->last = *probe;
-  }
+  map_mode = mode;
+  if (cur.active && (mode || !cur.map_flips)) cur.map_mode = mode;
   sys_lock_leave(&diag_lock);
 }
 
@@ -623,19 +605,21 @@ void diag_on_map_decode(u64 start, u64 end)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
+  map.decoded++;
   if (cur.active) record_span_locked(M_MAP_DECODE, start, end);
   sys_lock_leave(&diag_lock);
 }
 
-void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t, int direct)
+void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_end_t, u64 flip_done_t)
 {
   if (!diag_ready) return;
   sys_lock_enter(&diag_lock);
+  map.drawn++;
+  map_mode = DIAG_MAP_ON;
   if (cur.active) {
     cur.has_data = 1;
     cur.map_mode = DIAG_MAP_ON;
     cur.map_flips = sat_add(cur.map_flips, 1u);
-    if (direct) cur.direct_flips = sat_add(cur.direct_flips, 1u);
     record_span_locked(M_MAP_CONVERT, conv_start_t, conv_end_t);
     record_span_locked(M_MAP_FLIP_WORK, conv_start_t, flip_done_t);
     record_span_locked(M_MAP_DECODE_TO_FLIP, dec_out_t, flip_done_t);
@@ -645,6 +629,25 @@ void diag_on_map_flip(u64 arrive_t, u64 dec_out_t, u64 conv_start_t, u64 conv_en
   }
   sys_lock_leave(&diag_lock);
 }
+
+void diag_on_map_phone(const u32 *counters)
+{
+  sys_lock_enter(&diag_lock);
+  memcpy(map.phone, counters, sizeof map.phone);
+  sys_lock_leave(&diag_lock);
+}
+
+#define DIAG_MAP_FN(name, field) \
+  void name(void) \
+  { \
+    sys_lock_enter(&diag_lock); \
+    map.field++; \
+    sys_lock_leave(&diag_lock); \
+  }
+
+DIAG_MAP_FN(diag_on_map_arrive, pictures)
+DIAG_MAP_FN(diag_on_map_lost, lost)
+DIAG_MAP_FN(diag_on_map_ask, asks)
 
 #define DIAG_INC_FN(name, field) \
   void name(void) \
@@ -849,10 +852,13 @@ static const char *map_name(int mode)
 {
   switch (mode) {
     case DIAG_MAP_ON: return "on";
-    case DIAG_MAP_OFF_SOURCE: return "off (no source)";
     case DIAG_MAP_OFF_LOAD: return "off (load)";
     case DIAG_MAP_OFF_CLUSTER: return "off (cluster)";
+    case DIAG_MAP_OFF_LIBRARY: return "off (library)";
     case DIAG_MAP_OFF_HELD: return "off (held)";
+    case DIAG_MAP_OFF_PHONE: return "off (phone)";
+    case DIAG_MAP_OFF_HIDDEN: return "off (hidden)";
+    case DIAG_MAP_OFF_PICTURE: return "off (no whole picture)";
     case DIAG_MAP_OFF_FAILED: return "off (failed)";
     default: return "off (idle)";
   }
@@ -879,40 +885,21 @@ static void buf_stat_line(text_buf *b, const char *label, const diag_stat *st)
   buf_ch(b, '\n');
 }
 
-static void buf_probe(text_buf *b, unsigned index, const diag_buffer *buf)
+static void buf_map(text_buf *b, int mode, const diag_map *m)
 {
-  if (!buf->count) return;
-  const diag_bgra_probe *p = &buf->last;
-  buf_str(b, "\ncluster_buffer_");
-  buf_u32(b, index);
-  buf_str(b, ": probes=");
-  buf_u32(b, buf->count);
-  buf_str(b, " enabled=");
-  buf_u32(b, p->enabled);
-  buf_str(b, " writable=");
-  buf_u32(b, p->writable);
-  buf_str(b, " direct=");
-  buf_u32(b, p->direct);
-  buf_str(b, " alignment_ok=");
-  buf_u32(b, p->alignment_ok);
-  buf_str(b, " query_ok=");
-  buf_u32(b, p->query_ok);
-  buf_str(b, " mapping_ok=");
-  buf_u32(b, p->mapping_ok);
-  buf_str(b, " protection_ok=");
-  buf_u32(b, p->protection_ok);
-  buf_str(b, " mod16=");
-  buf_u32(b, p->mod16);
-  buf_str(b, " query_bytes=");
-  buf_u32(b, p->query_bytes);
-  buf_str(b, " available=");
-  buf_u32(b, p->available);
-  buf_str(b, " state=");
-  buf_u32(b, p->state);
-  buf_str(b, " type=");
-  buf_u32(b, p->type);
-  buf_str(b, " protect=");
-  buf_u32(b, p->protect);
+  static const char *const names[] = {
+    "infos", "sessions", "setups", "asked", "came", "ended", "bad", "port", "error", "key",
+    "pictures", "decoded", "drawn", "lost", "asked_whole"
+  };
+  buf_str(b, "driver_map: map=");
+  buf_str(b, map_name(mode));
+  for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+    buf_ch(b, ' ');
+    buf_str(b, names[i]);
+    buf_ch(b, '=');
+    buf_u32(b, ((const u32 *)m)[i]);
+  }
+  buf_ch(b, '\n');
 }
 
 static u32 format_summary(const diag_summary *s, char *out, u32 cap)
@@ -1026,12 +1013,9 @@ static u32 format_summary(const diag_summary *s, char *out, u32 cap)
   buf_u32(&b, s->map_fail);
   buf_str(&b, " open_failures=");
   buf_u32(&b, s->map_open_fail);
-  buf_str(&b, "\ncluster_bgra: direct=");
-  buf_u32(&b, s->direct_flips);
-  buf_str(&b, " staged=");
-  buf_u32(&b, s->map_flips - s->direct_flips);
-  for (unsigned i = 0; i < 2; i++) buf_probe(&b, i, &s->buffers[i]);
-  buf_str(&b, "\ncluster_timings_us:\n");
+  buf_ch(&b, '\n');
+  buf_map(&b, s->map_mode, &s->map);
+  buf_str(&b, "cluster_timings_us:\n");
   for (int i = M_MAP_DECODE; i < M_COUNT; i++) {
     buf_stat_line(&b, metric_labels[i], &s->stats[i]);
   }
@@ -1072,7 +1056,7 @@ static u32 read_log(const wchar_t *path, char *buf, u32 cap, const char *header,
 u32 report_snapshot(const char **data)
 {
   if (!diag_ready || !g_data_dir) return 0;
-  static char snapshot[DIAG_FILE_CAP + HANDOFF_CAP + 2 * STARTUP_CAP + 128];
+  static char snapshot[DIAG_FILE_CAP + HANDOFF_CAP + 2 * STARTUP_CAP + 512];
   wchar_t path[320];
   wsprintfW(path, L"%sdiag.txt", g_data_dir);
   sys_lock_enter(&flush_lock);
@@ -1088,6 +1072,9 @@ u32 report_snapshot(const char **data)
   buf_str(&b, "current startup\n");
   memcpy(snapshot + b.len, startup, startup_len);
   b.len += startup_len;
+  sys_lock_enter(&diag_lock);
+  buf_map(&b, map_mode, &map);
+  sys_lock_leave(&diag_lock);
   buf_str(&b, "report_complete=1\n");
   sys_lock_leave(&flush_lock);
   *data = snapshot;
@@ -1135,6 +1122,7 @@ void diag_flush(void)
   s.width = cur.width;
   s.height = cur.height;
   s.map_mode = cur.map_mode;
+  s.map = map;
   u64 stop_t = cur.ended ? cur.end_t : now;
   s.duration_ms = cur.start_t && stop_t >= cur.start_t ? ticks_to_ms(stop_t - cur.start_t) : 0;
   s.arrived = cur.arrived;
@@ -1163,12 +1151,10 @@ void diag_flush(void)
   s.fail_dec_open = cur.fail_dec_open;
   s.fail_gl_draw = cur.fail_gl_draw;
   s.map_flips = cur.map_flips;
-  s.direct_flips = cur.direct_flips;
   s.map_superseded = cur.map_superseded;
   s.map_cancelled = cur.map_cancelled;
   s.map_fail = cur.map_fail;
   s.map_open_fail = cur.map_open_fail;
-  memcpy(s.buffers, cur.buffers, sizeof s.buffers);
   for (int i = 0; i < M_COUNT; i++) {
     s.stats[i].count = cur.hist[i].count;
     s.stats[i].p50_us = hist_quantile(&cur.hist[i], 50);

@@ -9,7 +9,7 @@ from frame_trace import FrameTrace
 def phase(frames=120, map_active=True, kind=2):
     sent = [i * 1000 / 60 for i in range(frames)]
     buffers = [10, 20] if map_active else []
-    flips = [[i * 66 + 50, 0x1B6, a, 0x1B7, a] for i, a in enumerate(buffers * 15)]
+    flips = [[i * 66 + 50, 0x1B6, a, 0x1B7, a] for i, a in enumerate(buffers * (15 if frames else 30))]
     return dict(dict.fromkeys(speed.METRICS, 0), seconds=2 if frames else 4, start=0, first=100,
                 sent=sent, came=frames, decoded=frames, drawn=frames, gl=frames, size=[748, 856],
                 outputs=[[100 + i, t + 2] for i, t in enumerate(sent)],
@@ -79,15 +79,15 @@ class SpeedChecks(unittest.TestCase):
 
     def test_accept_requires_complete_valid_story(self):
         rows = [f"count {name} {json.dumps(phase(frames, map_active, kind))}" for name, frames, kind, map_active in
-                (("waiting", 0, 2, False), ("full view", 120, 2, True),
+                (("waiting", 0, 2, False), ("full view", 120, 2, True), ("hidden, with the map", 0, 2, True),
                  ("hidden", 0, 2, False), ("full view (8-inch cluster)", 120, 1, False))]
         self.assertEqual(list(speed.measurements("\n".join(rows))), list(speed.PHASES))
         with patch.object(speed.sys, "argv", ["test_speed.py", "--accept"]), patch.object(speed.subprocess, "run") as run:
             for bad in (
-                (rows[:3], []),
-                (rows[:3], rows[3:] + rows[:1]),
-                (rows[:3], [rows[3].replace(" (8-inch cluster)", "")]),
-                ([rows[0].replace("waiting", "unknown"), *rows[1:3]], rows[3:]),
+                (rows[:4], []),
+                (rows[:4], rows[4:] + rows[:1]),
+                (rows[:4], [rows[4].replace(" (8-inch cluster)", "")]),
+                ([rows[0].replace("waiting", "unknown"), *rows[1:4]], rows[4:]),
             ):
                 run.side_effect = [
                     type("R", (), {"returncode": 0, "stdout": "\n".join(part)})() for part in bad
