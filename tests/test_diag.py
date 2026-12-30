@@ -61,6 +61,7 @@ DIAG_STORIES = (
     "unplugread",
     "unplugstream",
     "unplugreplace",
+    "factory_display",
     "diag_matched_runs",
     "diag_cluster8",
     "diag_superseded_vs_failures",

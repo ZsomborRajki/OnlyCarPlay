@@ -100,7 +100,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_loss", "map_allocation", "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order",
+    "factory_display", "map_stale", "map_loss", "map_allocation", "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
@@ -626,7 +626,7 @@ class Feed:
     index = closes = reads = 0
     running = True
     failed = False
-    next_at = 0
+    next_at = age = 0
 
     @classmethod
     def install(cls):
@@ -661,7 +661,7 @@ class Feed:
                 events[cls.event] = True
         soon_done.append((cls.next_at, wake))
         assert len(buf) <= arg(1)
-        w32(arg(2), int(now))
+        w32(arg(2), (int(now) - cls.age) & 0xFFFFFFFF)
         uc.mem_write(arg(0), buf)
         return len(buf)
 
@@ -6192,6 +6192,34 @@ def clock():
     advance(1500)
     until(lambda: props["live"] == 2, 5000)
     check("and after the iPhone was unplugged", tap())
+
+
+def factory_display():
+    connected()
+    live()
+    advance(2200)
+    check("the packaged build leaves the factory display alone without a provider",
+          drawn["n"] >= 120 and not cluster_kind_reads and not Cluster.opened_dtd and
+          not Cluster.writes and not Cluster.reserved and not Feed.opens)
+    place(3)
+    advance(1200)
+    if diag_enabled:
+        _, runs = parse_diag_runs()
+        check("the report distinguishes a missing provider from an idle provider",
+              runs[-1]["session"]["map"] == "off (no source)", runs[-1]["session"])
+
+
+def map_stale():
+    Feed.age = 1500
+    connected()
+    live()
+    advance(500)
+    check("expired packets cannot acquire the display", Feed.reads and not Cluster.opened_dtd)
+    Feed.age = 0
+    Feed.index = 0
+    check("fresh guidance starts at a clean keyframe", until(Cluster.active, 500))
+    Feed.age = 1500
+    check("expired guidance returns the display to Volvo immediately", until(Cluster.restored, 300))
 
 
 def map_loss():
