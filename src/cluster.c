@@ -303,7 +303,6 @@ static void wait_cluster(u32 ms)
 
 static void wait_repair_retry(void)
 {
-  // Playback wakeups must not consume the repair budget early.
   u32 start = GetTickCount(), elapsed = 0;
   while (!stopping && elapsed < REPAIR_RETRY_MS) {
     wait_cluster(REPAIR_RETRY_MS - elapsed);

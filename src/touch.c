@@ -248,14 +248,12 @@ static DWORD touch_worker(void *unused)
           retained -= skipped;
           for (int i = 0; i < retained; i++) hist[i] = hist[i + skipped];
         } else {
-          /* DiPO.exe moves a full list along by one: a release can leave it that way. */
           for (int i = 0; i < retained && !same_sample(&samples[0], &hist[i]); i++)
             if (!hist[i].down) evict_samples(&prefix, &hist[i], 1, 0);
         }
         update_history(hist, samples, n, retained, now);
         retained_offset = offset;
         retained = n;
-        /* A finger that stays when the one passed on lifts was part of that gesture and starts none of its own. */
         if (passing) {
           int during = 0;
           while (during < n && (int)(hist[during].time - passing) <= 0) during++;

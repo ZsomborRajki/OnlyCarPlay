@@ -12,14 +12,13 @@ FLOAT_T = {"float", "GLfloat", "GLclampf", "EGLfloat"}
 
 def zig(tool):
     try:
-        import ziglang  # noqa: F401
+        import ziglang
     except ImportError:
         sys.exit("zig is missing: pip install ziglang")
     return [sys.executable, "-m", "ziglang", tool]
 
 
 def run_rsp(tool, args, cwd):
-    """runs a tool with its arguments in a response file (Windows command lines are short)"""
     os.makedirs(cwd, exist_ok=True)
     rsp = os.path.join(cwd, "args.rsp")
     with open(rsp, "w") as f:
@@ -73,7 +72,6 @@ class Ihu:
         target = ["-target", "thumb-windows-msvc", "-mcpu=" + cpu, "-nostdlib"]
         self.cc = zig("cc") + target
         self.cxx = zig("c++") + target
-        # zig's driver does not know -mno-movt, so it goes to clang directly
         self.cflags = ["-mthumb", "-mfpu=" + fpu, "-mno-unaligned-access", "-fno-vectorize", "-fno-slp-vectorize",
                        "-Xclang", "-target-feature", "-Xclang", "+no-movt", "-O2", "-ffreestanding", "-fno-builtin",
                        "-fno-stack-protector", "-mno-stack-arg-probe", "-fshort-wchar", "-Wno-unused-function", "-Wno-macro-redefined",
@@ -112,9 +110,6 @@ class Ihu:
         self.libs[name] = libs
 
     def cxx_imports(self, name, path):
-        """C++ imports: MSVC-mangled names grouped under '@dll NAME'; a line ending in ' data' is a variable.
-        '@late NAME' instead of '@dll NAME': not in the program's import table, so the program starts without
-        that DLL. Each name gets an empty slot, and "late_<NAME>" is a table {slot, name}... for filling them."""
         groups, cur, late = {}, None, set()
         for ln in open(path):
             ln = ln.strip()
@@ -140,7 +135,7 @@ class Ihu:
                 libs.append(self._implib(dll, syms, True, name + "_"))
             for i, n in enumerate(names):
                 if n.endswith(" data"):
-                    continue                      # reached through __imp_ by hand (see src/qt.h)
+                    continue
                 text += THUNK.format(n="%s_%d" % (re.sub(r"\W", "_", dll), i), sym=n, imp=n)
         libs.append(self._asm("thunks_" + name, text + slots))
         self.libs[name] = libs
@@ -209,9 +204,8 @@ def pe_info(path):
 
 
 def check(exe):
-    """what the unit's loader needs: only HIGHLOW relocations, no compiler helper imports, an ARM entry point"""
     types, imports, entry = pe_info(exe)
-    bad = sorted(t for t in types if t not in (0, 3))          # ABSOLUTE padding, HIGHLOW
+    bad = sorted(t for t in types if t not in (0, 3))
     helpers = [n for v in imports.values() for n in v if n.startswith("__")]
     for dll, names in imports.items():
         print("  imports %-18s %3d" % (dll, len(names)))

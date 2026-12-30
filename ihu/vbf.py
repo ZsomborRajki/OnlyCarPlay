@@ -1,26 +1,6 @@
 #!/usr/bin/env python3
 """File-deployment VBFs. From SPAppstore, by aaayd: see LICENSE.md. Changed for Lysview: the name of this file.
-
-The app reaches a head unit as a "deployment" VBF: a VBF whose
-first block is a text descriptor listing files and where each one goes, and
-whose other blocks are those files. The unit's own software download copies
-them into place; nothing in the firmware is patched. The layout was worked out
-by madboydwg (vbf-usb-pack, MIT) and checked against VBFs that a car has
-installed: this tool rebuilds them byte for byte.
-
-  vbf.py pack <pkg-folder> <out-folder> [--part 31667039] [--sw-version AA]
-        makes one file, <NAME>_v<ver>.vbf, from an app folder (ManifestFile.ini at its top). It
-        holds two modules, each with a destination of its own:
-          the app    -> \\HDD3\\Qt\\0x<PackageID>\\app\\...
-          its icons  -> \\SD\\Qt\\APPICON, \\SD\\Qt\\OTAICON
-        The unit skips a part whose version it already has: new letters for every build.
-  vbf.py info   <file.vbf>
-  vbf.py unpack <file.vbf> <out-folder>
-
-Up to SPAppstore 0.1.15 the two modules were two files, which a car has accepted; both in one file is not
-car-tested yet (sensus-capture's VBF has nine modules in one). The part number, the version letters and the B= / V=
-fields of the descriptor are the values a car has accepted; a unit on other
-software may want other values (see --part, --desc-b, --desc-v)."""
+The layout was worked out by madboydwg (vbf-usb-pack, MIT)."""
 import argparse
 import binascii
 import os
@@ -29,7 +9,7 @@ import struct
 import sys
 import zlib
 
-N, MAXLEN, MAXDIST = 1024, 17, 1000      # the LZSS of data_format_identifier 0x10
+N, MAXLEN, MAXDIST = 1024, 17, 1000
 
 
 def lzss_decompress(d):
@@ -70,7 +50,7 @@ def lzss_compress(s):
             maxl = min(MAXLEN, n - p)
             tries = 0
             while c >= 0 and p - c <= MAXDIST and tries < 64:
-                if (c + 1) & (N - 1):                      # window index 0 is the end marker
+                if (c + 1) & (N - 1):
                     ln = 0
                     while ln < maxl and s[c + ln] == s[p + ln]:
                         ln += 1
@@ -95,7 +75,7 @@ def lzss_compress(s):
                 prev[p & (N - 1)] = head.get(key, -1)
                 head[key] = p
             p += 1
-    acc = (acc << 11); nb += 11                            # end marker: flag 0 + index 0
+    acc = (acc << 11); nb += 11
     while nb >= 8:
         out.append((acc >> (nb - 8)) & 0xFF); nb -= 8
     if nb:
@@ -132,7 +112,6 @@ def build(modules, part, sw_version, desc_b="CDDB_17_13_300", desc_v="050806110F
 
     outer_len = len(header_text(part, sw_version, 0, comment=comment))
     inner = header_text(part, sw_version, 0, description([0] * len(files)), comment).encode("latin-1")
-    # a file's offset: where its data starts when block 0 is counted at its unpacked size
     offsets, pos = [], outer_len + 10 + len(inner) + 8
     for c in packed:
         offsets.append(pos)
@@ -140,7 +119,7 @@ def build(modules, part, sw_version, desc_b="CDDB_17_13_300", desc_v="050806110F
     inner = header_text(part, sw_version, 0, description(offsets), comment).encode("latin-1")
     body, packs = frame(0, compress(inner), inner), iter(packed)
     for _, fs in modules:
-        addr = 0                                           # block address = unpacked offset within the module
+        addr = 0
         for _, data in fs:
             body += frame(addr, next(packs), data)
             addr += len(data)
@@ -191,7 +170,6 @@ def parse(vbf):
 
 
 def check(vbf):
-    """re-reads a deployment VBF the way the unit would have to, and raises on any mismatch"""
     hdr, blocks, fields, modules, hdr_len = parse(vbf)
     payload = [b[1] for b in blocks[1:]]
     listed = sum(len(m["files"]) for m in modules)
@@ -279,7 +257,6 @@ def cmd_unpack(o):
     names = [m["P"] + f[0] for m in modules for f in m["files"]]
     base = os.path.realpath(o.out)
     for name, data in zip(names, payload):
-        # P is e.g. HDD3\deploytemp\ and F is relative to it: show the tree as it lands on the unit
         parts = [p for p in name.split("\\") if p]
         stack = []
         for p in parts:

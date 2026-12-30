@@ -6,7 +6,6 @@ NAME_LANGS = ("ARABIC BULGARIAN CHINESE_SIMPLIFIED CHINESE_TRADITIONAL CHINESE_M
               "ENG_US ESTONIAN FINNISH FLEMISH FRENCH_CA FRENCH_EU GERMAN GREEK HUNGARIAN ITALIAN JAPANESE KOREAN LATVIAN "
               "LITHUANIAN NORWEGIAN POLISH PORT_BR PORT_EU ROMANIAN RUSSIAN SLOVAK SLOVENE SPANISH_EU SPANISH_US SWEDISH "
               "THAI TURKISH").split()
-# the section names a unit's own packages use, spelt as they spell them
 TTS_LANGS = ("ARABIC CHINESE_SIMPLIED CHINESE_TRADITIONAL DANISH DUTCH ENG_AU ENG_UK ENG_US FINNISH FLEMMISH FRENCH_CA "
              "FRENCH_EU GERMAN ITALIAN JAPANESE KOREAN PORT_BR PORT_EU RUSSIAN SPANISH_EU SPANISH_US SWEDISH").split()
 
@@ -22,8 +21,6 @@ def read_conf(path):
 
 
 def write_manifest(c, out):
-    """Keep the layout of a package that is known to start on a unit: UTF-16 with a byte-order mark, plain
-    line feeds, this key order, AppStatus "Debug". With an earlier layout the tile did not open in the car."""
     name, exe = c["ApplicationName"], c["ViewProcess"]
     L = ["[Common]",
          "FormatVersion           = 4",

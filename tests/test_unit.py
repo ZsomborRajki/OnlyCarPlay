@@ -312,7 +312,6 @@ class Thread:
 
 
 def protect_app(allowed):
-    """DiPO.exe has nothing of the app: whatever runs there and reaches for the app's image crashes."""
     uc.mem_protect(base, (struct.unpack_from("<I", exe, opt + 56)[0] + 0xFFF) & ~0xFFF, allowed)
 
 
@@ -1615,7 +1614,7 @@ class Car:
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
     normalized = []
-    at, keeps_passed = {}, False  # where each finger is, and whether the list also has the one that is passed on
+    at, keeps_passed = {}, False
 
     def get(a): return struct.unpack_from("<I", Car.mem, a)[0]
     def put(a, *v): struct.pack_into("<%dI" % len(v), Car.mem, a, *v)
@@ -2009,11 +2008,9 @@ class Car:
 
 
 class Library:
-    """DipoClient.dll inside DiPO.exe, as CarPlay Core's core/inside.c uses it, and the iPhone behind it: the touch screen
-    it is told of, the reports it gets and the map it streams. Ported from that project's tests/test_unit.py."""
     LIB, ROOM, END, SELF = 0x300000, 0x400000, 0x800000, 0x42
     SERVER, SESSION, TOUCH, CONN = LIB + 0xA9000, LIB + 0xAA000, LIB + 0xAB000, LIB + 0xAB800
-    OWN = bytes(range(1, 72))  # the library's own touch screen: what it says does not matter here
+    OWN = bytes(range(1, 72))
     KNOB = b"a knob"
     WORDS = {
         "fps": "maxFPS", "wide": "widthPhysical", "high": "heightPhysical", "width": "widthPixels", "height": "heightPixels",
@@ -2024,25 +2021,23 @@ class Library:
         "setup_from", "setup_caller", "requests",
     }
     there = listens = False
-    refuses = None          # by address: a write by the app that fails
+    refuses = None
     room_at, room, rooms, maps = ROOM, 1, 0, 0
     at, names, word = {}, {}, {}
-    things, count = {}, 0   # dictionaries, lists and words by handle: [value, how often it is kept]
-    went_on = []            # the library's own functions that were reached through a hook
-    reports, sizes = [], [] # what goes to the iPhone, as bytes, and how large the picture was for it
-    passed = []             # for each of them when it was, the finger that DiPO.exe passed on, and where all are
-    told, answer = {}, {}   # the answers to /info and to SETUP
-    # the map stream
+    things, count = {}, 0
+    went_on = []
+    reports, sizes = [], []
+    passed = []
+    told, answer = {}, {}
     packets, commands = [], []
     given = taken = 0
     conn, shut = 0x5001, set()
     alive = closed = sealed = False
     offers = sends = True
     phones = 0
-    answers = "map"         # what the iPhone sends when it is asked for a whole picture: "map", "middle", "nothing"
+    answers = "map"
 
     class Data(bytes):
-        """Bytes that stay the same thing inside a dictionary."""
         handle = 0
 
     @classmethod
@@ -2060,8 +2055,8 @@ class Library:
         assert len(cls.OWN) == cls.at["own_bytes"]
         uc.mem_write(cls.LIB + cls.at["own"], cls.OWN)
         for a in cls.names:
-            w32(cls.LIB + a, 0xE12FFF1E)  # bx lr: the library is ARM code
-        w32(cls.LIB + cls.at["setup_from"], 0xE51FF004, BACK | 1)  # ldr pc, [pc, #-4]
+            w32(cls.LIB + a, 0xE12FFF1E)
+        w32(cls.LIB + cls.at["setup_from"], 0xE51FF004, BACK | 1)
         words = [int(a, 16) + 4 * k for a, n in re.findall(r"\{ (0x\w+), (\d+) \}", code) for k in range(int(n))]
         total = 0x811C9DC5
         for a in words[:-1]:
@@ -2072,7 +2067,6 @@ class Library:
 
     @classmethod
     def server(cls):
-        """The library sets up a server for the next iPhone."""
         cls.listens = False
         w32(cls.LIB + cls.at["client"], Car.CLIENT)
         Car.put(Car.CLIENT, cls.SERVER)
@@ -2089,14 +2083,12 @@ class Library:
 
     @classmethod
     def look(cls, a, size):
-        """ReadProcessMemory on DiPO.exe itself: None where a plain read would end it."""
         if Car.LOW <= a and a + size <= Car.HIGH:
             return bytes(Car.mem[a:a + size])
         if cls.LIB <= a and a + size <= cls.END or STACKS <= a < STACKS + 32 * STACK:
             return bytes(uc.mem_read(a, size))
         return None
 
-    # the library's own functions
 
     @classmethod
     def new(cls, value):
@@ -2201,7 +2193,6 @@ class Library:
 
     @classmethod
     def enter(cls, fn, args, stack=None, r9=0):
-        """The library calls one of its pointers. stack: words by their place from the stack's start."""
         global current
         assert u32(fn), "nothing is there"
         uc.mem_write(Car.CLIENT, bytes(Car.mem[Car.CLIENT:Car.CLIENT + 0x8000]))
@@ -2218,7 +2209,7 @@ class Library:
         t.pc, t.ctx = fn, uc.context_save()
         before = current
         how = run(t)
-        while how != "ended":  # it waits, for a thread of ours beside it at most
+        while how != "ended":
             while not t.on():
                 other = next((x for x in threads if x.foreign and (x.wake <= now or (x.on and x.on()))), None)
                 assert other, "it waits in the library: " + how
@@ -2226,11 +2217,9 @@ class Library:
             how = resume(t)
         current = before
 
-    # an iPhone
 
     @classmethod
     def hello(cls, paired=1):
-        """A session, and the touch screen that the library ties to it before it answers /info."""
         cls.went_on.clear()
         w32(cls.SESSION + cls.at["s_paired"], paired)
         cls.enter(u32(cls.SERVER + 0x24), (cls.SERVER, cls.SESSION, 3))
@@ -2241,7 +2230,6 @@ class Library:
 
     @classmethod
     def info(cls):
-        """/info: what the iPhone is told, with the description of the touch screen under "screen"."""
         knob, own = cls.Data(cls.KNOB), cls.Data(cls.OWN)
         cls.new(knob)
         cls.new(own)
@@ -2249,7 +2237,6 @@ class Library:
                           "hidDevices": [{"hidDescriptor": knob}, {"hidDescriptor": own}]})
         cls.went_on.clear()
         asked, at = cls.LIB + cls.at["asked"], 4 * cls.at["stack"]
-        # r8 is 0 by then: only the caller further up still has the connection, which leads to the session
         w32(cls.CONN + 8, cls.SESSION)
         cls.enter(u32(cls.SERVER + 0x1C), (1, asked, 3, 4), {
             at + 4: answer, at + 16: 0, at + 4 * cls.at["from"]: cls.LIB + cls.at["asks"],
@@ -2274,7 +2261,6 @@ class Library:
 
     @classmethod
     def finger(cls, down, x, y):
-        """The library's report of the finger that DiPO.exe passes on, in the picture's own dots."""
         if not cls.listens:
             return
         w, h = picture_size()[:2]
@@ -2292,7 +2278,6 @@ class Library:
 
     @classmethod
     def heard(cls):
-        """The reports as the iPhone reads them: for each finger whether it is down, and where in the picture."""
         out = []
         for b, (w, h) in zip(cls.reports, cls.sizes, strict=True):
             if len(b) == 5:
@@ -2305,7 +2290,6 @@ class Library:
 
     @classmethod
     def connect(cls, paired=1, pictures=NEVER):
-        """An iPhone, up to its first pictures of the map if it was told of a second screen."""
         cls.hello(paired)
         cls.info()
         cls.features = cls.setup({"sourceVersion": "1"})
@@ -2356,13 +2340,11 @@ class Library:
 
     @classmethod
     def asked(cls, command):
-        """As iOS has it: the screen is read from params, and is the middle one without that."""
         if command["type"] != "forceKeyFrame" or cls.answers == "nothing":
             return
         if cls.answers == "map" and command.get("params", {}).get("uuid") == cls.told["displays"][-1]["uuid"]:
             cls.given = 0
 
-    # the system's functions
 
     @classmethod
     def accept(cls):
@@ -8408,7 +8390,6 @@ def backlog_inline_cfg_trim():
 
 
 def hid_fields(b):
-    """A touch screen's description, as far as it is needed: for each finger what its report has, in bits."""
     fingers, at, bits_, used = [], 0, 0, []
     while at < len(b):
         n = b[at] & 3
@@ -8430,7 +8411,6 @@ ONE_FINGER = [(0x38, 8), (0x33, 1), (0, 7), (0x30, 16), (0x31, 16)]
 
 
 def library_on():
-    """The app at its USB prompt, beside a DipoClient.dll that has just set up its server for the next iPhone."""
     Library.begin()
     start()
     place(4)
@@ -8440,7 +8420,6 @@ def library_on():
 
 
 def library_phone(**more):
-    """An iPhone, up to its picture. Gives how the touch screen was described to it."""
     Library.connect(**more)
     Car.connect()
     live()
@@ -8465,7 +8444,6 @@ def library():
 
 
 def gesture(first, second=(), fingers=(1, 2), after=40, told=True):
-    """Two fingers, ten milliseconds from place to place, each letting go with its last one. Gives what the iPhone hears."""
     Library.forget()
     Car.touches.clear()
     Car.touch(fingers[0], *first)
@@ -8480,7 +8458,6 @@ def gesture(first, second=(), fingers=(1, 2), after=40, told=True):
 
 
 def stale(second=2):
-    """The reports that do not say where both fingers were as they were sent."""
     def far(a, b):
         return a[0] != b[0] or a[0] and max(abs(a[1] - b[1]), abs(a[2] - b[2])) > 1
 
@@ -8516,7 +8493,6 @@ def pinch():
         ("go to the side together", [(400 + 8 * i, 500) for i in range(40)], [(300 + 8 * i, 560) for i in range(36)]),
         ("and back", [(700 - 8 * i, 500) for i in range(40)], [(600 - 8 * i, 560) for i in range(36)]),
     )
-    # nobody has read whether DiPO.exe also keeps the finger that it passes on
     for Car.keeps_passed in (False, True):
         for name, a, b in ways:
             Car.fingers.clear()
@@ -8607,7 +8583,6 @@ def pinch_edges():
 
 
 def pinch_after():
-    """A tap right behind two fingers, before the app has looked again."""
     library_on()
     library_phone()
     for Car.keeps_passed in (False, True):
@@ -8664,8 +8639,6 @@ def pinch_cover():
 
 
 def pinch_pulled():
-    """The iPhone is unplugged during a gesture: what DiPO.exe's pointers lead to is gone, one after the other, while
-    a report is on its way."""
     library_on()
     library_phone()
     gone = 0x0DEAD000
@@ -8691,7 +8664,7 @@ def pinch_pulled():
     Car.unplug()
     advance(1500)
     check("the app is back at its prompt", props["car"] == 1 and props["live"] != 2, props)
-    for _ in range(2):  # the library ends its server with the connection, and has another one a while later
+    for _ in range(2):
         Library.server()
         check("the next server is ours too", until(Library.hooked, 300))
         check("the next iPhone hears of two fingers", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
@@ -8812,7 +8785,6 @@ def pinch_exit():
 
 
 def pinch_replaced():
-    """Another player with another version of the code in DiPO.exe has been there meanwhile."""
     library_on()
     library_phone()
     block = u32(u32(Library.SERVER + 0x1C) + 8)
@@ -8835,9 +8807,6 @@ def pinch_replaced():
 
 
 def pinch_leftover():
-    """iPlayView 1.3.0 is replaced while the unit runs: its block is in DiPO.exe, with a mailbox at the end and a hook
-    that sends what is in there in place of every report. The iPhone was connected through it. inside-1.3.0.z is that
-    block as the released app wrote it, packed with zlib."""
     Library.begin()
     block = Library.ROOM
 
@@ -8850,7 +8819,7 @@ def pinch_leftover():
         Library.room_at += 0x10000
         w32(Library.SERVER + 0x1C, block + 468)
         w32(Library.SERVER + 0x24, block + 468 + 16)
-        w32(block + 880, 1)  # pinch
+        w32(block + 880, 1)
         Library.hello()
         Library.info()
         killed = STORY == "pinch_leftover"
@@ -10494,7 +10463,6 @@ def direct_delayed_swap():
     check("withholding consecutive swaps keeps buffers pinned until GPU completion without overwriting",
           Direct.direct_draws >= before + 3 and not Direct.overwrite_errors and Direct.finishes == 0,
           (Direct.direct_draws, before, Direct.overwrite_errors, Direct.finishes))
-    # Redraw the same frame after one swap, then advance with another swap withheld so the refreshed fence still gates reuse.
     emit("frameSwapped()")
     emit("afterRendering()")
     Direct.withhold_swaps = 2
