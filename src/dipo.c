@@ -118,10 +118,12 @@ int dipo_write(u32 addr, const void *src, u32 n)
   return ok;
 }
 
-int dipo_write_u32(u32 addr, u32 v)
+static int dipo_write_u32(u32 addr, u32 v)
 {
   return dipo_write(addr, &v, 4);
 }
+
+static void dipo_end_loan(void);
 
 void dipo_close(void)
 {
@@ -173,11 +175,8 @@ void *dipo_open_shared(const wchar_t *name, HANDLE *map_out)
     h = 0;
   }
   void *p = h ? MapViewOfFile(h, 2, 0, 0, 0) : 0;
-  if (!p) {
-    if (h) CloseHandle(h);
-  } else if (map_out) {
-    *map_out = h;
-  }
+  if (p) *map_out = h;
+  else if (h) CloseHandle(h);
   return p;
 }
 
@@ -708,7 +707,7 @@ static void lend(const dipo_state *s)
   loan_input = s->input;
 }
 
-void dipo_end_loan(void)
+static void dipo_end_loan(void)
 {
   u32 word = loan_word, status, input;
   if (word == NO_LOAN || !dipo_read(DIPO_STATUS, &status, 4) ||
@@ -1131,18 +1130,16 @@ static int factory_ready(const dipo_state *source, u32 status)
          owner == OWNER_CAR && dipo_read(DIPO_STREAM, &stream, 1) && !stream && dipo_u32(DIPO_STATUS) == status;
 }
 
-int dipo_resume_factory(const dipo_state *source, int (*allow)(void))
+void dipo_resume_factory(const dipo_state *source, int (*allow)(void))
 {
   int rival, staged = 0;
   if (find_dipo_pid(&rival) != dipo_pid || rival || !allow() || (!ipc_q && !connect_ipc()) ||
-      !factory_ready(source, SAID_CARPLAY)) return 0;
-  if (notify_screen(SAID_CARPLAY, SAID_CARPLAY, allow, &staged, source)) return 1;
+      !factory_ready(source, SAID_CARPLAY) || notify_screen(SAID_CARPLAY, SAID_CARPLAY, allow, &staged, source)) return;
   dipo_state current;
   if (staged && find_dipo_pid(&rival) == dipo_pid && !rival && read_identity(&current, source) &&
       !current.stream && dipo_u32(source->screen + 0x58) == SAID_CARPLAY &&
       read_owner(&current) && current.owner == OWNER_CAR && dipo_u32(DIPO_STATUS) == SAID_OTHER)
     dipo_write_u32(DIPO_STATUS, SAID_CARPLAY);
-  return 0;
 }
 
 int dipo_yield_phone(const dipo_state *source, int *native)

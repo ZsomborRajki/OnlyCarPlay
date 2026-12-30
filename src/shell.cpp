@@ -64,15 +64,6 @@ static void publish_tile_desc(QIVIBuiltInSystemUI *ui, bool collapsed)
   register_app_desc(ui, &text[0], &text[1], &text[2], 0, 0, 0, 0, 0);
 }
 
-static bool str_eq(const char *a, const char *b)
-{
-  while (*a && *a == *b) {
-    a++;
-    b++;
-  }
-  return *a == *b;
-}
-
 static bool plain_surface;
 static wchar_t plain_marker[300];
 
@@ -102,11 +93,6 @@ public:
   }
 
   const QMetaObject *metaObject() const override { return &shell_meta; }
-
-  void *qt_metacast(const char *name) override
-  {
-    return name && str_eq(name, "Shell") ? this : QObject::qt_metacast(name);
-  }
 
   int qt_metacall(QMetaObject::Call c, int id, void **a) override
   {
@@ -257,7 +243,7 @@ public:
       auto_full_tries = 0;
       requestPlayback();
     } else if (what == 3 && (val == 1 || val >= 65536) && carplay_is_showing()) {
-      carplay_touch_press((u32)val);
+      touch_on_press((u32)val);
     }
   }
 

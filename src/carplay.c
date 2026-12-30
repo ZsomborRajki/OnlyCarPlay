@@ -84,7 +84,7 @@ int carplay_is_connecting(void)
 int carplay_is_showing(void) { return carplay_live == CARPLAY_LIVE_ACTIVE && is_requested() && !draining && !carplay_busy && !touch_pending; }
 int carplay_touch_ready(void) { return !layout_pending && carplay_link == CARPLAY_LINK_PHONE && carplay_is_showing() && gl_view_state > 0; }
 int carplay_requested(void) { return wanted; }
-int carplay_factory_layout(void) { return app_layout == 7; }
+static int factory_layout(void) { return app_layout == 7; }
 int carplay_stopping(void) { return draining || (active && !wanted); }
 void carplay_set_layout_pending(int covered, int changing)
 {
@@ -92,7 +92,6 @@ void carplay_set_layout_pending(int covered, int changing)
   layout_pending = covered || changing;
   if (!layout_pending || usb_waiting()) ring_wake();
 }
-void carplay_touch_press(u32 point) { touch_on_press(point); }
 
 static int acquire_try_marker(void)
 {
@@ -116,7 +115,7 @@ static int same_identity(const dipo_state *before)
 
 int carplay_lends(int full_phone)
 {
-  return full_phone ? !ending && app_layout != 7 : is_requested() && !layout_changing;
+  return full_phone ? !ending && !factory_layout() : is_requested() && !layout_changing;
 }
 
 __attribute__((noinline)) static void track_camera(u32 now)
@@ -194,7 +193,7 @@ static int restore_sizes(int *rival)
 static int allow_factory(void)
 {
   return factory_until && (int)(factory_until - GetTickCount()) > 0 && !wanted && !in_full &&
-         !ending && !refused && !carplay_busy && !layout_pending && carplay_factory_layout();
+         !ending && !refused && !carplay_busy && !layout_pending && factory_layout();
 }
 
 static void yield_usb(void)
@@ -204,7 +203,7 @@ static void yield_usb(void)
     int native = 0;
     if (!dipo_release_pending && !dipo_yield_phone(&usb_source, &native)) {
       mark_restore_failed();
-    } else if (native && (wanted || carplay_factory_layout())) {
+    } else if (native && (wanted || factory_layout())) {
       usb_source.session = 4;
       factory_until = GetTickCount() + USB_FACTORY_MS;
     }
@@ -940,7 +939,7 @@ void carplay_start(void)
 {
   dipo_init();
   ring_init();
-  if (!sys_spawn_thread(carplay_worker, 0, 128 * 1024, 249)) {
+  if (!sys_spawn_thread(carplay_worker, 128 * 1024, 249)) {
     carplay_link = CARPLAY_LINK_CLOSED;
     ending = 2;
   }

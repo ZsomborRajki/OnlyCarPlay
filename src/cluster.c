@@ -100,7 +100,7 @@ static void set_try_marker(int on)
 static int reg_read(u32 reg, u32 *val)
 {
   DWORD got = 0;
-  return gfx.ioctl && gfx.ioctl(dtd_handle, IOCTL_READ, &reg, 4, val, 4, &got, 0) && got == 4;
+  return gfx.ioctl(dtd_handle, IOCTL_READ, &reg, 4, val, 4, &got, 0) && got == 4;
 }
 
 static int reg_write_pair(u32 first, u32 second)
@@ -108,7 +108,7 @@ static int reg_write_pair(u32 first, u32 second)
   u32 req[7] = { 2, REG_FIRST, first, 0xFFFFFFFFu, REG_SECOND, second, 0xFFFFFFFFu };
   u32 dummy[4];
   DWORD got = 0;
-  return gfx.ioctl && gfx.ioctl(dtd_handle, IOCTL_WRITE, req, sizeof req, dummy, sizeof dummy, &got, 0) != 0;
+  return gfx.ioctl(dtd_handle, IOCTL_WRITE, req, sizeof req, dummy, sizeof dummy, &got, 0);
 }
 
 static int open_dtd(void)
@@ -116,7 +116,6 @@ static int open_dtd(void)
   static const wchar_t ver[] = L"11.103";
   DWORD got = 0;
   if (dtd_handle) return 1;
-  if (!gfx.ioctl) return 0;
   HANDLE h = CreateFileW(L"DTD1:", GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if (h == INVALID_HANDLE_VALUE) return 0;
   if (!gfx.ioctl(h, IOCTL_VER, (void *)ver, sizeof ver, 0, 0, &got, 0)) {
@@ -340,6 +339,12 @@ static int find_cluster(void)
   return kind == TWELVE_INCH;
 }
 
+static void blank_rows(u8 *buf, int from, int to)
+{
+  u32 *p = (u32 *)(void *)buf;
+  for (int i = from * DISP_W; i < to * DISP_W; i++) p[i] = 0;
+}
+
 static int open_cluster(void)
 {
   u32 a = 0, b = 0;
@@ -373,8 +378,8 @@ static int open_cluster(void)
       !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b))
     return OPEN_UNSUPPORTED;
   for (int i = 0; i < 2; i++) {
-    sys_zero(buf_virt[i], MAP_TOP * DISP_W * 4);
-    sys_zero(buf_virt[i] + (MAP_TOP + MAP_H) * DISP_W * 4, (DISP_H - MAP_TOP - MAP_H) * DISP_W * 4);
+    blank_rows(buf_virt[i], 0, MAP_TOP);
+    blank_rows(buf_virt[i], MAP_TOP + MAP_H, DISP_H);
   }
   path_own(w);
   if (!sys_write_file(w, buf_phys, sizeof buf_phys)) {
@@ -577,7 +582,7 @@ void cluster_init(void)
   playback = map_init() && !held;
   if (!repair_pending && !playback) return;
   worker_event = CreateEventW(0, 0, 0, 0);
-  if (worker_event && sys_spawn_thread(cluster_thread, 0, 512 * 1024, 253)) worker_started = 1;
+  if (worker_event && sys_spawn_thread(cluster_thread, 512 * 1024, 253)) worker_started = 1;
   else {
     if (worker_event) CloseHandle(worker_event);
     worker_event = 0;

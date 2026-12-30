@@ -308,7 +308,7 @@ int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_
   g_ending = ending_flag;
   g_live_since = live_since_ptr;
   if (!ev_touch) ev_touch = CreateEventW(0, 0, 0, 0);
-  return sys_spawn_thread(touch_worker, 0, 0, 249);
+  return sys_spawn_thread(touch_worker, 0, 249);
 }
 
 void touch_on_press(u32 point)

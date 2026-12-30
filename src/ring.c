@@ -151,7 +151,7 @@ int ring_open(void)
     frame_scratch = buf + PREFIX_CAP;
     ring_mem = r;
   }
-  if (!guard_used && sys_spawn_thread(guard_thread, 0, 0, 100)) guard_used = &ring_mem->used;
+  if (!guard_used && sys_spawn_thread(guard_thread, 0, 100)) guard_used = &ring_mem->used;
   if (!guard_used) return 0;
   u32 put = ring_mem->put;
   if (put > RING_SIZE || (put & 3)) return 0;
@@ -235,7 +235,7 @@ static int apply_sps(const h264_sps *s)
     if (prefix_has_config) clear_prefix();
     active_has_pps = 0;
     if (carplay_live == CARPLAY_LIVE_ACTIVE) carplay_live = CARPLAY_LIVE_ASKING;
-    if (!decoder_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height)) {
+    if (!decoder_start(s->width, s->height)) {
       need_sps = 1;
       return 0;
     }
@@ -555,7 +555,6 @@ void ring_pump(u32 now)
       if (ring_at == end || ring_at + 4 == end) break;
       u32 n = *(volatile u32 *)(ring_mem->data + ring_at);
       u32 from = ring_at + 4;
-      u32 part = RING_SIZE - from;
       if (!n || n > RING_SIZE - 8 || 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE) {
         ring_at = ring_seen;
         cover_bytes = 0;
@@ -563,11 +562,9 @@ void ring_pump(u32 now)
         ring_lost = 1;
         break;
       }
-      if (n < part) part = n;
-      if (part) sys_copy(frame_scratch, (const void *)(ring_mem->data + from), part);
-      if (part < n) sys_copy(frame_scratch + part, (const void *)ring_mem->data, n - part);
-      u32 padded = (n + 3u) & ~3u;
-      u32 next = part < n ? padded - part : from + padded;
+      ring_copy_out(frame_scratch, from, 0, n);
+      u32 padded = (n + 3u) & ~3u, part = RING_SIZE - from;
+      u32 next = n > part ? padded - part : from + padded;
       if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {
         ring_at = ring_mem->put;
         cover_bytes = 0;

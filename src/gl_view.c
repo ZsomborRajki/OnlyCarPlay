@@ -376,12 +376,11 @@ static void warmup_programs(void)
   prepare_programs();
 }
 
-static void *make_egl_image(void *dpy, u32 addr, int stride, int total_rows)
+static void *make_egl_image(void *dpy, const decoder_image *image)
 {
   static const int keep[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
-  u32 pixmap[4] = { (u32)(stride / 4), (u32)total_rows, PIXMAP_BGRA8888, addr };
-  if (!dpy || !addr || (addr & 15u)) return 0;
-  return egl_api.create_image(dpy, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep);
+  u32 pixmap[4] = { (u32)(image->stride / 4), (u32)(image->rows * 3 / 2), PIXMAP_BGRA8888, (u32)(size_t)image->data };
+  return dpy ? egl_api.create_image(dpy, 0, EGL_NATIVE_PIXMAP_KHR, pixmap, keep) : 0;
 }
 
 static void make_nearest_tex(unsigned *tex)
@@ -472,11 +471,7 @@ static int release_direct_cache_gl(void)
 
 static direct_slot *ensure_cached_slot(const decoder_image *image)
 {
-  if (image->idx < 0 || image->idx >= DECODER_MAX_DIRECT ||
-      image->count <= 0 || image->count > DECODER_MAX_DIRECT) return 0;
-  if (direct_cache_count && direct_cache_gen != image->gen) {
-    if (!release_direct_cache_gl()) return 0;
-  }
+  if (direct_cache_count && direct_cache_gen != image->gen && !release_direct_cache_gl()) return 0;
   direct_slot *slot = &direct_cache[image->idx];
   if (slot->handle) {
     if (slot->tex && slot->data == image->data) return slot;
@@ -484,53 +479,28 @@ static direct_slot *ensure_cached_slot(const decoder_image *image)
   }
   if (drain_errors() < 0) return 0;
   void *dpy = egl_api.get_display();
-  void *handle = make_egl_image(dpy, (u32)(size_t)image->data, image->stride, image->rows * 3 / 2);
+  void *handle = make_egl_image(dpy, image);
   unsigned tex = 0;
   if (handle) {
     make_nearest_tex(&tex);
     if (tex) glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, handle);
   }
-  if (!drain_errors() && handle && tex) {
-    slot->display = dpy;
-    slot->handle = handle;
-    slot->sync_display = 0;
-    slot->sync = 0;
-    slot->tex = tex;
-    slot->data = image->data;
-    direct_cache_gen = image->gen;
-    direct_cache_count++;
-    return slot;
-  }
-  if (gl_ready > 0) {
+  int ok = !drain_errors() && handle && tex;
+  if (!ok && gl_ready > 0) {
     if (tex) glDeleteTextures(1, &tex);
-    int err = drain_errors();
-    if (handle && !egl_api.destroy_image(dpy, handle)) {
-      slot->display = dpy;
-      slot->handle = handle;
-      slot->sync_display = 0;
-      slot->sync = 0;
-      slot->tex = 0;
-      slot->data = image->data;
-      direct_cache_gen = image->gen;
-      direct_cache_count++;
-      direct_release_failed = 1;
-      return 0;
-    }
-    if (gl_ready < 0 || err) {
-      direct_release_failed = 1;
-      return 0;
-    }
-  } else if (handle) {
-    slot->display = dpy;
-    slot->handle = handle;
-    slot->sync_display = 0;
-    slot->sync = 0;
-    slot->tex = tex;
-    slot->data = image->data;
-    direct_cache_gen = image->gen;
-    direct_cache_count++;
-    direct_release_failed = 1;
+    tex = 0;
+    if (drain_errors()) direct_release_failed = 1;
+    if (handle && egl_api.destroy_image(dpy, handle)) handle = 0;
   }
+  if (!handle) return 0;
+  slot->display = dpy;
+  slot->handle = handle;
+  slot->tex = tex;
+  slot->data = image->data;
+  direct_cache_gen = image->gen;
+  direct_cache_count++;
+  if (ok) return slot;
+  direct_release_failed = 1;
   return 0;
 }
 

@@ -4,6 +4,8 @@ wchar_t g_base_dir[260];
 const wchar_t *g_data_dir;
 void *(*sys_copy)(void *, const void *, size_t) = memcpy;
 
+static int (*set_prio)(HANDLE, int);
+
 static LONG on_fault(void **info)
 {
   (void)info;
@@ -17,31 +19,8 @@ void sys_init(void)
   void *(*fast)(void *, const void *, size_t) = core ? GetProcAddressW(core, L"memcpy") : 0;
   void *(*add_veh)(DWORD, void *) = core ? GetProcAddressW(core, L"AddVectoredExceptionHandler") : 0;
   if (fast) sys_copy = fast;
+  set_prio = core ? GetProcAddressW(core, L"CeSetThreadPriority") : 0;
   if (add_veh) add_veh(1, on_fault);
-}
-
-void sys_zero(void *dst, size_t n)
-{
-  u8 *p = (u8 *)dst;
-  while (n && ((size_t)p & 3u)) {
-    *p++ = 0;
-    n--;
-  }
-  u32 *w = (u32 *)(void *)p;
-  while (n >= 16) {
-    w[0] = 0;
-    w[1] = 0;
-    w[2] = 0;
-    w[3] = 0;
-    w += 4;
-    n -= 16;
-  }
-  while (n >= 4) {
-    *w++ = 0;
-    n -= 4;
-  }
-  p = (u8 *)w;
-  while (n--) *p++ = 0;
 }
 
 __attribute__((noinline)) void sys_touch_stack(int pages)
@@ -53,17 +32,12 @@ __attribute__((noinline)) void sys_touch_stack(int pages)
   __asm__ volatile("" : : "r"(page) : "memory");
 }
 
-int sys_spawn_thread(DWORD (*fn)(void *), void *arg, DWORD stack, int prio)
+int sys_spawn_thread(DWORD (*fn)(void *), DWORD stack, int prio)
 {
   DWORD tid = 0;
-  HANDLE th = CreateThread(0, stack, fn, arg, stack ? 0x10000u : 0u, &tid);
+  HANDLE th = CreateThread(0, stack, fn, 0, stack ? 0x10000u : 0u, &tid);
   if (!th) return 0;
-  static int (*set_prio)(HANDLE, int);
-  if (!set_prio) {
-    HANDLE core = LoadLibraryW(L"coredll.dll");
-    if (core) set_prio = GetProcAddressW(core, L"CeSetThreadPriority");
-  }
-  if (prio != 251 && set_prio) set_prio(th, prio);
+  if (set_prio) set_prio(th, prio);
   CloseHandle(th);
   return 1;
 }

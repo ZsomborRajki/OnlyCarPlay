@@ -60,7 +60,7 @@ enum {
   DIRECT_EXTRA = 4
 };
 
-typedef struct { int w, h, x, y, cw, ch; } stream_spec;
+typedef struct { u32 w, h; } stream_spec;
 
 static stream_spec want_spec, active_spec;
 static volatile int gen_asked, gen_done, running, shutdown_failed, threads_ready;
@@ -81,7 +81,6 @@ static dec_item queue[QUEUE_SLOTS];
 static volatile u32 q_in, q_out;
 
 static u32 frame_ts[MAX_BUFS];
-static int frame_w, frame_h;
 static int slot_newest = -1, slot_gl = -1;
 static u32 direct_gpu_busy;
 static int capture_on, copying, rendering, recovering;
@@ -111,8 +110,7 @@ static volatile u32 cur_state;
 static volatile int omx_errors;
 static u32 port_def[2][PORT_WORDS];
 static u32 base_port;
-static u32 output_stride, output_rows, output_payload;
-static u64 output_span;
+static u32 output_span;
 static omx_buf *in_all[MAX_BUFS], *out_all[MAX_BUFS];
 static omx_buf *in_free[MAX_BUFS], *out_ready[OUT_QUEUE];
 static volatile u32 in_put, in_got, out_put, out_got;
@@ -137,23 +135,9 @@ static int on_empty_done(omx_comp *h, void *app, omx_buf *b)
   return 0;
 }
 
-static void configure_output_layout(void)
-{
-  const u32 *p = port_def[1];
-  output_stride = p[14] ? p[14] : (u32)((active_spec.w + 31) & ~31);
-  output_rows = p[15] ? p[15] : p[13];
-  u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
-  u32 right = (u32)active_spec.x + w, bottom = (u32)active_spec.y + h;
-  output_payload = w * h * 3u / 2u;
-  output_span = 0;
-  if (output_stride >= right && output_rows >= bottom)
-    output_span = ((u64)output_rows + bottom / 2u - 1u) * output_stride + right;
-}
-
 static int complete_picture(const omx_buf *b)
 {
-  return b && b->data && !b->offset && output_span && b->filled >= output_payload &&
-         b->filled >= output_span && b->filled <= b->room;
+  return b && b->data && !b->offset && b->filled >= output_span && b->filled <= b->room;
 }
 
 static int on_fill_done(omx_comp *h, void *app, omx_buf *b)
@@ -230,9 +214,8 @@ static int check_direct_ready(void)
   const u32 *p = port_def[1];
   u32 count = p[4], min_count = p[5], stride = p[14], rows = p[15];
   int ok = min_count <= MAX_BUFS - DIRECT_EXTRA && count >= min_count + DIRECT_EXTRA && count <= MAX_BUFS &&
-           stride >= (u32)active_spec.cw && !(stride & 15u) &&
-           rows >= (u32)active_spec.ch && !(rows & 1u) &&
-           !active_spec.x && !active_spec.y;
+           stride >= active_spec.w && !(stride & 15u) &&
+           rows >= active_spec.h && !(rows & 1u);
   u64 need = (u64)stride * (rows + (u64)rows / 2u);
   for (u32 i = 0; i < count && ok; i++) {
     ok = out_all[i] && out_all[i]->data && !(((u32)(size_t)out_all[i]->data) & 15u) && out_all[i]->room >= need;
@@ -245,6 +228,7 @@ static int check_direct_ready(void)
   direct_stride = (int)stride;
   direct_rows = (int)rows;
   direct_gen++;
+  output_span = (rows + active_spec.h / 2u - 1u) * stride + active_spec.w;
   sys_lock_leave(&dec_lock);
   return 1;
 }
@@ -285,8 +269,9 @@ static int close_omx(void)
   return close_core();
 }
 
-static int open_omx(int w, int h, int gen)
+static int open_omx(int gen)
 {
+  u32 w = (active_spec.w + 15u) & ~15u, h = (active_spec.h + 15u) & ~15u;
   u32 init_param[4] = { 16, 0 }, store_unit[4] = { 16, 0 };
   if (!omx_lib.dll) {
     omx_lib.dll = sys_load_dll("libomxr_core.dll");
@@ -321,11 +306,11 @@ static int open_omx(int w, int h, int gen)
     p[0] = 0x60;
     p[2] = base_port + i;
     if (comp->get_param(comp, OMX_IDX_PORT_DEF, p)) return 0;
-    p[12] = (u32)w;
-    p[13] = (u32)h;
+    p[12] = w;
+    p[13] = h;
     if (i) {
-      p[14] = (u32)((w + 31) & ~31);
-      p[15] = (u32)((h + 31) & ~31);
+      p[14] = (w + 31u) & ~31u;
+      p[15] = (h + 31u) & ~31u;
       p[20] = OMX_COLOR_NV12;
       if (p[5] > MAX_BUFS - DIRECT_EXTRA) return 0;
       p[4] = p[5] + DIRECT_EXTRA;
@@ -379,7 +364,6 @@ static int open_omx(int w, int h, int gen)
   if (set_omx_state(OMX_RUN) || !wait_omx_state(OMX_RUN)) return 0;
   if (!check_direct_ready()) return 0;
   sys_lock_enter(&dec_lock);
-  configure_output_layout();
   rejected_outputs = 0;
   capture_on = running && gen == gen_asked;
   sys_lock_leave(&dec_lock);
@@ -555,12 +539,12 @@ static DWORD decoder_thread(void *unused)
         sys_lock_enter(&dec_lock);
         active_spec = want_spec;
         sys_lock_leave(&dec_lock);
-        opened = open_omx(active_spec.w, active_spec.h, seen_gen) ? 1 : -1;
+        opened = open_omx(seen_gen) ? 1 : -1;
         if (opened < 0 && omx_unsorted) {
           if (!close_omx()) goto fail;
           if (!running || seen_gen != gen_asked) break;
           __atomic_store_n(&decoder_sorted, 1, __ATOMIC_RELEASE);
-          opened = open_omx(active_spec.w, active_spec.h, seen_gen) ? 1 : -1;
+          opened = open_omx(seen_gen) ? 1 : -1;
         }
         if (opened < 0) {
           decoder_failed = 1;
@@ -626,8 +610,6 @@ static int capture_active_locked(void)
 
 static void publish_batch(omx_buf **batch, u32 count)
 {
-  u32 w = (u32)active_spec.cw, h = (u32)active_spec.ch;
-  if (!output_span) return;
   u32 start_gen = __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
   omx_buf **latest = 0;
   for (u32 i = 0; i < count; i++) {
@@ -647,8 +629,6 @@ static void publish_batch(omx_buf **batch, u32 count)
   }
   *latest = 0;
   int old = slot_newest;
-  frame_w = (int)w;
-  frame_h = (int)h;
   slot_newest = k;
   direct_maybe_return(old);
   frame_ts[k] = ts;
@@ -778,8 +758,8 @@ int decoder_prepare(void)
     if (!ev_filled) ev_filled = CreateEventW(0, 0, 0, 0);
     if (!ev_work) ev_work = CreateEventW(0, 0, 0, 0);
     if (!ev_room || !ev_state || !ev_filled || !ev_work) return 0;
-    if (!dec_started) dec_started = sys_spawn_thread(decoder_thread, 0, 256 * 1024, 246);
-    if (!dec_started || !sys_spawn_thread(capture_thread, 0, 128 * 1024, 247)) return 0;
+    if (!dec_started) dec_started = sys_spawn_thread(decoder_thread, 256 * 1024, 246);
+    if (!dec_started || !sys_spawn_thread(capture_thread, 128 * 1024, 247)) return 0;
     __sync_synchronize();
     threads_ready = 1;
   }
@@ -802,7 +782,7 @@ void decoder_fallback_if_stalled(void)
   sys_lock_leave(&dec_lock);
 }
 
-int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
+int decoder_start(int w, int h)
 {
   if (!threads_ready || shutdown_failed || decoder_failed) return 0;
   sys_lock_enter(&dec_lock);
@@ -810,12 +790,8 @@ int decoder_start(int w, int h, int crop_x, int crop_y, int crop_w, int crop_h)
     sys_lock_leave(&dec_lock);
     return 0;
   }
-  want_spec.w = w;
-  want_spec.h = h;
-  want_spec.x = crop_x;
-  want_spec.y = crop_y;
-  want_spec.cw = crop_w;
-  want_spec.ch = crop_h;
+  want_spec.w = (u32)w;
+  want_spec.h = (u32)h;
   q_out = q_in;
   slot_newest = -1;
   running = 1;
@@ -984,11 +960,10 @@ int decoder_take_gl(int *w, int *h, decoder_image *image)
       slot_gl = slot_newest;
       direct_maybe_return(old);
     }
-    *w = frame_w;
-    *h = frame_h;
+    *w = (int)active_spec.w;
+    *h = (int)active_spec.h;
     image->data = out_all[slot_gl]->data;
     image->idx = slot_gl;
-    image->count = direct_count;
     image->stride = direct_stride;
     image->rows = direct_rows;
     image->gen = direct_gen;
