@@ -48,7 +48,7 @@ SOURCES = (
 )
 
 
-ONLY_8_BIT = {"h264qpel.c": ["bit_depth"], "h264dsp.c": ["bit_depth"], "h264pred.c": ["bit_depth", "codec_id"]}
+ONLY_8_BIT = ("h264qpel.c", "h264dsp.c", "h264pred.c")
 
 
 def map_decoder(tc):
@@ -65,11 +65,9 @@ def map_decoder(tc):
 
     def compile_one(src):
         obj = objdir / ("-".join(src.relative_to(CORE).parts) + ".o")
-        extra = []
+        extra = ["-include", SRC / "map_errno.h"] if src.suffix == ".c" else []
         if src.name in ONLY_8_BIT:
-            if re.findall(r"\bswitch \((\w+)\)", src.read_text()) != ONLY_8_BIT[src.name]:
-                sys.exit(f"{src.name} has other switches than build.py expects")
-            extra = ["-Dswitch(x)=switch(8)"]
+            extra += ["-Dswitch(x)=switch(only_##x)", "-Donly_bit_depth=8", "-Donly_codec_id=AV_CODEC_ID_H264"]
         subprocess.run(tc.cc + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 
