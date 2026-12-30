@@ -602,7 +602,7 @@ private:
     if (shown_key != pictureKey()) syncPicture();
     if (!slow_beat && beats++ % 8u) return;
     paceBeat();
-    if (start_marked_at && GetTickCount() - start_marked_at >= START_WELL_MS) shell_confirm_start();
+    if (start_marked_at && (int)(GetTickCount() - start_marked_at) >= START_WELL_MS) shell_confirm_start();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();

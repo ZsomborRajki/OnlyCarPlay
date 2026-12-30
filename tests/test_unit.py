@@ -21,7 +21,7 @@ STORIES = [
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
     "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing",
     "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
-    "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
+    "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
     "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
@@ -697,7 +697,7 @@ def on_call(_uc, at, _size, _):
         if Map.slowed is not None and Map.slowed is current:
             Map.slowed = None
             return pause("the map's decoder is slow", now + Map.slow, then=lambda: int(now) & 0xFFFFFFFF)
-        r = int(now) & 0xFFFFFFFF
+        r = int(now) & (0xFFFFFFFE if STORY == "resumed_even_tick" else 0xFFFFFFFF)
     elif n == "LocalAlloc":
         r = 0 if profile and profile.reject_local(arg(1)) else alloc(arg(1))
     elif n == "LocalFree":
@@ -2999,6 +2999,12 @@ def resumed_guard_tile():
     emit("fullScreenAsked()")
     check("its button works", len(requests) == 1 and marked == [False], marked)
     plays_in_full()
+
+
+def resumed_even_tick():
+    resumed()
+    asks_once(3000)
+    check("the mark stays after the request", start_mark())
 
 
 def resumed_clean_exit():
