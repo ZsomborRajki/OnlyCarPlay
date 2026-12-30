@@ -69,10 +69,7 @@ static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
 static volatile ipc_queue *ipc_q;
 static HANDLE ipc_mutex, ipc_event, ipc_wake;
 static u32 ipc_last_arg, ipc_news_at;
-#ifndef IPLAYVIEW_CONNECT_MARKER
-#define IPLAYVIEW_CONNECT_MARKER 0
-#endif
-static u32 connect_attempt_input, connect_mark_input, connect_saved_word, connect_stage, connect_stage_at;
+static u32 connect_read_input, connect_word, connect_stage, connect_stage_at;
 static u32 connect_screen, connect_input, connect_client, connect_wait_ms;
 static saved_rect input_rect, thread_rect;
 static const u32 stock_geom[6] = { STOCK_W, STOCK_H, 134, 86, 8, FRAME_RATE };
@@ -366,38 +363,21 @@ int dipo_ipc_news(u32 now)
   return 1;
 }
 
-int dipo_clear_connect_mark(void)
+void dipo_clear_connect(void)
 {
-  connect_attempt_input = connect_stage = 0;
-  if (!IPLAYVIEW_CONNECT_MARKER) connect_mark_input = 0;
-  if (!connect_mark_input) return 1;
-  for (u32 t = GetTickCount(); GetTickCount() - t < 300; Sleep(20)) {
-    u32 input, word;
-    if (!dipo_read(DIPO_INPUT, &input, 4)) continue;
-    if (input == connect_mark_input) {
-      if (!dipo_read(input + 0x40, &word, 4)) continue;
-      if (word == 3 && connect_saved_word != 3) {
-        if (dipo_u32(DIPO_INPUT) != input || !dipo_read(input + 0x40, &word, 4)) continue;
-        if (word == 3 && (!dipo_write_u32(input + 0x40, connect_saved_word) ||
-            !dipo_read(input + 0x40, &word, 4) || word == 3)) continue;
-      }
-    }
-    connect_mark_input = 0;
-    return 1;
-  }
-  return 0;
+  connect_read_input = connect_word = connect_stage = 0;
 }
 
-int dipo_track_connect(u32 now, int stabilize)
+void dipo_track_connect(u32 now, int stabilize)
 {
-  u32 session = dipo_st.session, input = dipo_st.input;
-  if (session < 2 || session > 4) return dipo_clear_connect_mark();
-  if (connect_mark_input && connect_mark_input != input) {
-    connect_mark_input = 0;
-    connect_stage = 0;
+  u32 session = dipo_st.session, input = dipo_st.input, word, again;
+  if (session < 2 || session > 4) {
+    dipo_clear_connect();
+    return;
   }
   if (session != connect_stage || connect_screen != dipo_st.screen || connect_input != input ||
       connect_client != dipo_st.client) {
+    if (connect_input != input) connect_word = 0;
     connect_stage = session;
     connect_screen = dipo_st.screen;
     connect_input = input;
@@ -405,27 +385,11 @@ int dipo_track_connect(u32 now, int stabilize)
     connect_stage_at = now;
     connect_wait_ms = stabilize && session == 4 ? 1000 : 0;
   }
-  if (session == 4 || connect_attempt_input == input || !input) return 1;
-  u32 word, current;
-  if (!dipo_read(input + 0x40, &word, 4) || dipo_u32(DIPO_INPUT) != input ||
-      dipo_u32(DIPO_SESSION) != session || !dipo_read(input + 0x40, &current, 4)) return 1;
-  connect_attempt_input = input;
-  if (word != current) return 1;
-  if (!IPLAYVIEW_CONNECT_MARKER) {
-    connect_saved_word = word;
-    connect_mark_input = word ? input : 0;
-    return 1;
-  }
-  if (current == 1) return 1;
-  if (current != 3 && !dipo_write_u32(input + 0x40, 3)) {
-    connect_attempt_input = 0;
-    return 1;
-  }
-  connect_mark_input = input;
-  connect_saved_word = word;
-  if (dipo_u32(DIPO_INPUT) != input || dipo_u32(DIPO_SESSION) != session) return dipo_clear_connect_mark();
-  if (dipo_read(input + 0x40, &word, 4) && word != 3) connect_mark_input = 0;
-  return 1;
+  if (session == 4 || connect_read_input == input || !input ||
+      !dipo_read(input + 0x40, &word, 4) || dipo_u32(DIPO_INPUT) != input ||
+      dipo_u32(DIPO_SESSION) != session || !dipo_read(input + 0x40, &again, 4)) return;
+  connect_read_input = input;
+  if (word == again) connect_word = word;
 }
 
 int dipo_connect_ready(u32 now)
@@ -434,12 +398,11 @@ int dipo_connect_ready(u32 now)
   if (connect_stage == 3) return now - connect_stage_at >= 5000;
   if (connect_wait_ms && (now - connect_stage_at < connect_wait_ms ||
       (dipo_st.owner != OWNER_CAR && dipo_st.owner != OWNER_PHONE))) return 0;
-  if (connect_stage == 4 && connect_mark_input) {
+  if (connect_stage == 4 && connect_word) {
     u32 word;
-    u32 waiting = IPLAYVIEW_CONNECT_MARKER ? 3 : connect_saved_word;
-    if (!dipo_read(connect_mark_input + 0x40, &word, 4) || word == waiting)
+    if (!dipo_read(connect_input + 0x40, &word, 4) || word == connect_word)
       return now - connect_stage_at >= 5000;
-    connect_mark_input = 0;
+    connect_word = 0;
   }
   return 1;
 }
@@ -452,13 +415,13 @@ static void finish_start(int reconciled)
 
 int dipo_reset_after_loss(int active)
 {
-  int uncertain = active && ((IPLAYVIEW_CONNECT_MARKER && connect_mark_input) || dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
+  int uncertain = active && (dipo_resized || dipo_taken || dipo_release_pending || input_rect.addr || thread_rect.addr);
   dipo_end_loan();
   loan_word = NO_LOAN;
   __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
   finish_start(0);
   ipc_last_arg = ipc_news_at = 0;
-  connect_attempt_input = connect_mark_input = connect_stage = 0;
+  dipo_clear_connect();
   dipo_taken = dipo_release_pending = dipo_own_status = dipo_resized = 0;
   dipo_pending_echo = 0;
   handoff_screen = 0;

@@ -215,7 +215,7 @@ static void yield_usb(void)
 static void release_request(int ready, int *rival)
 {
   ring_set_all_policy();
-  if (ready && !dipo_clear_connect_mark()) mark_restore_failed();
+  dipo_clear_connect();
   if (dipo_resized && (!ready || !restore_sizes(rival))) mark_restore_failed();
   else carplay_size = 0;
   dipo_resized = 0;
@@ -390,7 +390,8 @@ static DWORD carplay_worker(void *unused)
     u32 now = GetTickCount();
     if (reset_pending) {
       reset_pending = 0;
-      if (carplay_can_reset() && dipo_poll(0, 0) && dipo_clear_connect_mark()) {
+      if (carplay_can_reset() && dipo_poll(0, 0)) {
+        dipo_clear_connect();
         refused = 0;
         dipo_pending_echo = 0;
         carplay_live = CARPLAY_LIVE_IDLE;
@@ -571,8 +572,7 @@ observed:
     if (polled) {
       if (camera_back || shown) track_camera(now);
       if (live_open) ring_on_poll(active, dipo_st.stream);
-      if (active && gl_view_context_ready() && !dipo_track_connect(now, usb_phase == USB_PROMPT || usb_phase == USB_EARLY))
-        mark_restore_failed();
+      if (active && gl_view_context_ready()) dipo_track_connect(now, usb_phase == USB_PROMPT || usb_phase == USB_EARLY);
     }
     if (!ready || !active || !wanted || ending || draining) continue;
     if (carplay_busy) {

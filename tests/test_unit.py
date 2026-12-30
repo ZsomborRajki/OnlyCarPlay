@@ -147,16 +147,12 @@ STORIES = [
     "rival_late_grant", "rival_idle_camera", "rival_idle_restart", "rival_used_restart",
     "rival_poll_read", "rival_restore_read", "rival_stop_read", "rival_changed_pid", "rival_changed_input",
     "first_poll_loss", "rival_lookup", "rival_gone", "rival_activation", "rival_claim", "rival_live", "rival_restore",
-    "connecting3", "lateword", "sametime", "callreturn",
+    "connecting3", "sametime", "callreturn",
     "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
     "calltomedia", "calltoother", "calltooff", "calltocamera",
-    
-    
     "rival_reply", "rival_reply_pid", "rival_reply_owner", "rival_reply_session",
     "claimreadlost", "claimreadowner", "claimreadinput", "claimreadscreen", "claimreadunplug",
-    "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordcleanup", "wordinstall",
-    "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
-    "wordreplaced", "wordchanged", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
+    "ownerbounce", "claimbounce", "claimmedia", "callloan", "wordupdate", "wordstale", "callclaim", "ownerfirst", "ownerreturn", "callagain",
 ]
 
 DIRECT_STORIES = [
@@ -182,22 +178,12 @@ MISSING_RENDERER = {
     "direct_no_fence": "eglCreateSyncKHR",
 }
 
-MARKER_STORIES = {
-    "lateword", "slowconnect", "wordread", "wordtimeout", "wordunplug", "wordretry", "wordblocked",
-    "wordreplaced", "wordchanged", "wordcleanup",
-}
-
-READ_ONLY_STORIES = {"wordzero", "wordnonzero", "wordunchanged", "wordcancel"}
-marker = OUT / "connect-marker"
-excluded = set(READ_ONLY_STORIES if marker.exists() and marker.read_text() == "1" else MARKER_STORIES)
-
 MAP_BESIDE = [s for s in STORIES if s.startswith(("usb_gap", "camera_dismiss"))]
 STORIES.extend(s + "_mapped" for s in MAP_BESIDE)
 
 INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
-    STORIES = [s for s in STORIES if s not in excluded]
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
         flags = sys.argv[1:]
         done = list(pool.map(lambda s: subprocess.run([sys.executable, __file__, s] + flags, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT), STORIES))
@@ -209,8 +195,6 @@ from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1].removesuffix("_mapped"), "-v" in sys.argv
 MAPPED = sys.argv[1] != STORY
-if STORY in excluded:
-    sys.exit(f"Rebuild with IPLAYVIEW_CONNECT_MARKER={int(STORY in MARKER_STORIES)} to run {STORY}")
 PKG = str(OUT / "pkg")
 UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
@@ -1106,9 +1090,8 @@ def on_call(_uc, at, _size, _):
                 Car.said(2)
                 Car.correction_transition = (Car.get(0xC2ADC), Car.get(Car.SCREEN + 0x1C))
         if a == 0xD03AC and Car.word_handoff:
-            Car.word_handoff -= 1
-            if not Car.word_handoff:
-                Car.put(Car.INPUT + 0x40, 1)
+            Car.word_handoff = False
+            Car.put(Car.INPUT + 0x40, 1)
         if STORY == "wordstale" and a == 0xC2ADC and Car.get(0xD0390) == 2:
             Car.put(0xD0390, 4)
             Car.put(Car.INPUT + 0x40, 0)
@@ -1614,7 +1597,7 @@ class Car:
     menu_on_return = None
     correction_read = False
     correction_transition = None
-    word_handoff = 0
+    word_handoff = False
     camera_on_echo = False
     camera_on_status_restore = False
     on_read = None
@@ -1691,14 +1674,8 @@ class Car:
         if STORY == "connecting3":
             soon_done.append((now + 300, lambda: c.put(c.SESSION, 3)))
             soon_done.append((now + 1800, lambda: (c.put(c.SESSION, 4), c.put(c.INPUT + 0x40, 0))))
-        elif STORY == "slowconnect":
-            soon_done.append((now + 300, lambda: c.put(c.SESSION, 3)))
-            soon_done.append((now + 4500, lambda: c.put(c.SESSION, 4)))
-            soon_done.append((now + 7400, lambda: c.put(c.INPUT + 0x40, 0)))
-        elif STORY in ("lateword", "waitingconnect") or (STORY.startswith("word") and STORY != "wordzero"):
+        elif STORY == "waitingconnect" or (STORY.startswith("word") and STORY != "wordzero"):
             soon_done.append((now + 300, lambda: c.put(c.SESSION, 4)))
-            if STORY in ("lateword", "wordread"):
-                soon_done.append((now + 1800, lambda: c.put(c.INPUT + 0x40, 0)))
         else:
             soon_done.append((now + 300, lambda: (c.put(c.SESSION, 4), c.put(c.INPUT + 0x40, 0))))
 
@@ -11154,91 +11131,12 @@ def connecting3():
           (props, Car.asked_menu))
 
 
-def lateword():
-    connected()
-    advance(1100)
-    check("iPlayView writes sentinel 3 to input+0x40 and waits for the phone's first word",
-          Car.get(0xD0390) == 4 and Car.get(Car.INPUT + 0x40) == 3 and props.get("live") == 1 and not Car.says,
-          (Car.get(Car.INPUT + 0x40), props, Car.says))
-    check("once DiPO writes input+0x40, CarPlay starts cleanly without factory page switch",
-          until(lambda: props.get("live") == 2 and "at" in drawn, 5000) and not Car.asked_menu,
-          (props, Car.asked_menu))
-    Car.unplug()
-    advance(1200)
-    Car.connect()
-    advance(700)
-    check("sentinel re-armed on reconnect", Car.get(Car.INPUT + 0x40) == 3, Car.get(Car.INPUT + 0x40))
-    press(2, 0)
-    advance(700)
-    check("cancelling while waiting cleans up sentinel at input+0x40",
-          Car.get(Car.INPUT + 0x40) == 0 and not props.get("requested"),
-          (Car.get(Car.INPUT + 0x40), props))
-
-
-def slowconnect():
-    connected()
-    advance(6000)
-    check("session 4 has its own wait for the first phone word",
-          Car.get(0xD0390) == 4 and Car.get(Car.INPUT + 0x40) == 3 and not Car.says, (props, Car.says))
-    check("the delayed word starts playback", until(lambda: props["live"] == 2, 3000), props)
-
-
 def wordstale():
     connected_settling()
     advance(1600)
     check("a completed handshake keeps its first word and starts promptly",
           Car.get(Car.INPUT + 0x40) == 0 and (Car.INPUT + 0x40, 4) not in Car.written and props["live"] == 2,
           (Car.get(Car.INPUT + 0x40), props))
-
-
-def wordread():
-    connected()
-    advance(250)
-    Car.blocked_read, Car.failed_reads = Car.INPUT + 0x40, 1
-    check("a failed read cannot stand in for the phone's response",
-          until(lambda: not Car.failed_reads, 1300) and Car.get(Car.INPUT + 0x40) == 3 and not Car.says, (props, Car.says))
-    check("a real response starts playback", until(lambda: props["live"] == 2, 2000), props)
-
-
-def wordtimeout():
-    connected()
-    addr = Car.INPUT + 0x40
-    Car.put(addr, 2)
-    advance(600)
-    check("the connect marker was installed", Car.get(addr) == 3, Car.get(addr))
-    if STORY == "wordtimeout":
-        advance(4500)
-        check("the cap allows five seconds for the phone", not Car.says, Car.says)
-        check("the cap lets playback start with the marker outstanding",
-              until(lambda: props["live"] == 2, 1000) and Car.get(addr) == 3, props)
-    elif STORY == "wordunplug":
-        Car.unplug()
-        advance(600)
-        check("disconnect restores the word on the same input", Car.get(addr) == 2, Car.get(addr))
-    elif STORY in ("wordretry", "wordblocked"):
-        Car.blocked_write = addr
-    elif STORY == "wordreplaced":
-        Car.put(0xD03AC, Car.INPUT + 0x400)
-        Car.put(addr + 0x400, 3)
-    elif STORY == "wordchanged":
-        Car.put(addr, 1)
-    press(2, 0)
-    if STORY == "wordretry":
-        advance(100)
-        Car.blocked_write = None
-    advance(1600)
-    if STORY == "wordblocked":
-        check("persistent cleanup failure is reported", props["live"] == -6 and Car.get(addr) == 3, props)
-    elif STORY == "wordreplaced":
-        check("cleanup leaves both replaced and replacement input alone",
-              Car.get(addr) == Car.get(addr + 0x400) == 3, (Car.get(addr), Car.get(addr + 0x400)))
-    else:
-        check("cancellation restores only an unchanged marker",
-              Car.get(addr) == (1 if STORY == "wordchanged" else 2) and now_is("requested", "live") == (0, 0),
-              (Car.get(addr), props))
-
-
-wordretry = wordblocked = wordunplug = wordchanged = wordreplaced = wordtimeout
 
 
 def wordzero():
@@ -11271,23 +11169,14 @@ def wordzero():
 wordnonzero = wordunchanged = wordcancel = wordzero
 
 
-def wordinstall():
+def wordupdate():
     connected()
     addr = Car.INPUT + 0x40
     Car.put(addr, 2)
-    if STORY == "wordcleanup":
-        advance(600)
-        check("marker is present before cancellation", Car.get(addr) == 3)
-        Car.word_handoff = 2
-        press(2, 0)
-    else:
-        Car.word_handoff = 1
+    Car.word_handoff = True
     advance(1100)
     check("a phone update during validation survives", not Car.word_handoff and Car.get(addr) == 1,
           (Car.word_handoff, Car.get(addr), props))
-
-
-wordcleanup = wordinstall
 
 
 def ownerbounce():
