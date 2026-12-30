@@ -50,8 +50,8 @@ static const struct { void **at; const char *dll, *symbol; } SYSTEM_NAMES[] = { 
 #define STATES(X) \
   X(clock) X(app) X(dipo) X(link) X(live) X(layout) X(visible) X(changing) X(usb) X(camera) X(covered) X(wanted) X(active) X(failed) \
   X(order) X(cluster) X(stream) X(map) X(word) X(owner) X(session) X(plays) X(kind) X(ask) X(asknot) X(menu) X(client) X(screen) X(input) \
-  X(hook) X(on) X(fingers) X(port) X(data) X(infos) X(sessions) X(setups) X(asked) X(came) X(ended) \
-  X(bad) X(error) X(stick) X(gap)
+  X(hook) X(on) X(fingers) X(port) X(data) X(infos) X(sessions) X(asked) X(came) X(ended) \
+  X(sealed) X(stick) X(gap)
 #define STATE_ID(name) S_##name,
 enum { STATES(STATE_ID) STATE_COUNT };
 #define STATE_NAME(name) #name,
@@ -151,7 +151,7 @@ static void push(int what, int value, u32 now)
 static void note(int what, int value, u32 now)
 {
   if (last_value[what] == value) return;
-  if (what >= S_infos && what <= S_error && now - last_noted[what] < 1000) return;
+  if (what >= S_infos && what <= S_sealed && now - last_noted[what] < 1000) return;
   last_value[what] = value;
   last_noted[what] = changed_at = now;
   push(what, value, now);
@@ -487,14 +487,14 @@ static void look_menu(u32 now)
   if (queue) note(S_menu, (int)(queue->data[0] ? 100 + queue->data[0] : queue->data[1]), now);
 }
 
-static u32 inside_word(u32 block, u32 offset) { return peek_u32(&dipo, block + offset); }
 
 static void look_inside(u32 client, u32 now)
 {
-  static const int COUNTS[] = { S_infos, S_sessions, S_setups, S_asked, S_came, S_ended, S_bad, S_port, S_error };
-  static u32 block, of, hook_was, put_was, put_at;
+  static inside seen;
+  static u32 block, of, hook_was, put_was, put_at, client_was, session_was, port_was;
+  static int sessions, asked;
   u32 server = client ? peek_u32(&dipo, client) : 0, hook = server ? peek_u32(&dipo, server + SERVER_COPY) : 0;
-  u32 thunk[4], counts[COUNT(COUNTS)];
+  u32 thunk[4];
   if (of != dipo.pid) block = hook_was = 0;
   of = dipo.pid;
   if (hook && hook != hook_was) {
@@ -504,14 +504,24 @@ static void look_inside(u32 client, u32 now)
     if (ready) block = thunk[2];
     note(S_hook, ready ? 1 : ours ? 2 : 0, now);
   }
-  if (!block || !peek(&dipo, block + __builtin_offsetof(inside, infos), counts, sizeof counts)) return;
-  u32 put = inside_word(block, __builtin_offsetof(inside, put));
-  if (put != put_was) put_at = now + !now;
-  put_was = put;
-  note(S_on, (int)inside_word(block, __builtin_offsetof(inside, on)), now);
-  note(S_fingers, (int)inside_word(block, __builtin_offsetof(inside, fingers)), now);
+  if (!block || !peek(&dipo, block, &seen, __builtin_offsetof(inside, aes))) return;
+  if (seen.put != put_was) put_at = now + !now;
+  if (seen.client_session != client_was) sessions += seen.client_session != 0;
+  if (seen.session != session_was || seen.port != port_was) asked += seen.port != 0;
+  put_was = seen.put;
+  client_was = seen.client_session;
+  session_was = seen.session;
+  port_was = seen.port;
+  note(S_on, (int)seen.on, now);
+  note(S_fingers, (int)seen.fingers, now);
   note(S_data, put_at && now - put_at < 2000, now);
-  for (u32 i = 0; i < COUNT(COUNTS); i++) note(COUNTS[i], COUNTS[i] == S_port ? counts[i] != 0 : (int)counts[i], now);
+  note(S_infos, (int)seen.is.infos, now);
+  note(S_sessions, sessions, now);
+  note(S_asked, asked, now);
+  note(S_came, (int)seen.is.came, now);
+  note(S_ended, (int)seen.is.ended, now);
+  note(S_sealed, (int)seen.sealed, now);
+  note(S_port, seen.port != 0, now);
 }
 
 static void look_dipo(u32 now)

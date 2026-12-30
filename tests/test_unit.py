@@ -11627,7 +11627,7 @@ def meter():
     check("the meter counts the pictures that iPlayView decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))
     flips = sum(int(n) for n in re.findall(r"map pictures (\d+)", report))
     check("and those of the driver display", abs(flips - flipped) <= 2, (flips, flipped))
-    for change in ("live 1>2", "layout 4>2", "word 6>0", "app 1>0", "word 3>6", "session 1>2", "sessions 0>1", "menu 0>3", "hook 1", "map 0>1", "order -1>", "visible 1>0", "changing 0>1"):
+    for change in ("live 1>2", "layout 4>2", "word 6>0", "app 1>0", "word 3>6", "session 1>2", "infos 0>1", "sessions 0>1", "asked 0>1", "came 0>1", "sealed 0>2", "menu 0>3", "hook 1", "map 0>1", "order -1>", "visible 1>0", "changing 0>1"):
         check("the timeline has " + change, change in report)
     beside.quit = True
     advance(4000)
