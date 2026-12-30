@@ -88,6 +88,16 @@ def look(name):
                 walk(c)
 
     walk(box)
+    button = part("exportButton")
+    if button and button.isVisible():
+        version = part("appVersion")
+        status = part("exportLabel")
+        rect = button.mapRectToScene(button.boundingRect())
+        version_rect = version.mapRectToScene(version.boundingRect())
+        check(name + ": report button clears the version", inside.contains(rect) and not rect.intersects(version_rect),
+              (rect, version_rect))
+        check(name + ": status fits inside the button",
+              rect.contains(status.mapRectToScene(status.boundingRect())) and status.property("contentWidth") <= status.width())
     for i, (a, s) in enumerate(areas):
         for b, t in areas[i + 1:]:
             if a.intersects(b):

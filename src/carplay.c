@@ -10,6 +10,7 @@ enum {
   SETTLE_MS = 60000,
   ACTIVE_POLL_MS = 40,
   SEARCH_MS = 2000,
+  USB_FIRST_PICTURE_MS = 2000,
   CAM_NONE = 0,
   CAM_ACTIVE = 1,
   CAM_CLEARED = 2,
@@ -21,7 +22,9 @@ enum {
 static volatile int wanted, in_full, active, ending, draining, reset_pending;
 static volatile int cam_state, layout_pending, touch_pending;
 static volatile int active_before_sync;
-static volatile int waiting_for_usb;
+enum { USB_WATCH_OFF, USB_WATCH_PROMPT, USB_WATCH_PHONE, USB_WATCH_PICTURE };
+static volatile int usb_watch;
+static volatile u32 usb_picture_at;
 static volatile u32 live_since;
 static int refused, release_after_loss;
 static u32 drain_started, cam_cleared_at, try_started_at;
@@ -79,19 +82,28 @@ int carplay_camera_return_ready(void)
   return (sess == 3 || sess == 4) && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
 }
 
-int carplay_usb_return_state(void)
+int carplay_usb_return_state(int hidden)
 {
   if (ending || carplay_busy || carplay_link <= 0 || carplay_live < 0) return USB_RETURN_NONE;
-  if (in_full && (!waiting_for_usb || !is_requested() || carplay_live == CARPLAY_LIVE_ACTIVE))
+  int watch = usb_watch;
+  if (!watch || (in_full && !is_requested())) return USB_RETURN_NONE;
+  if (in_full && watch == USB_WATCH_PICTURE && (!hidden || GetTickCount() - usb_picture_at >= USB_FIRST_PICTURE_MS))
     return USB_RETURN_NONE;
-  u32 session = dipo_u32(DIPO_SESSION), status = dipo_u32(DIPO_STATUS);
-  if (session < 2 || session > 4 || !dipo_status_available(status)) return USB_RETURN_NONE;
-  return session >= 3 && status == SAID_CARPLAY ? USB_RETURN_NATIVE : USB_RETURN_CONNECTING;
+  u32 session, status;
+  if (!dipo_read(DIPO_SESSION, &session, 4) || session > 4 ||
+      !dipo_read(DIPO_STATUS, &status, 4) || !dipo_status_available(status)) return USB_RETURN_NONE;
+  if (session <= 1) return hidden && watch == USB_WATCH_PROMPT ? USB_RETURN_WAITING : USB_RETURN_NONE;
+  if (in_full && watch == USB_WATCH_PICTURE) return USB_RETURN_EARLY_LIVE;
+  u8 stream;
+  if (session >= 3 && status == SAID_CARPLAY && dipo_read(DIPO_STREAM, &stream, 1) && stream)
+    return USB_RETURN_NATIVE;
+  return USB_RETURN_CONNECTING;
 }
 
-int carplay_usb_grant_valid(void)
+int carplay_usb_grant_valid(int hidden)
 {
-  if (ending || carplay_busy || carplay_link != CARPLAY_LINK_PHONE || carplay_live < 0) return 0;
+  if (!usb_watch || ending || carplay_busy || carplay_link != CARPLAY_LINK_PHONE || carplay_live < 0) return 0;
+  if (hidden) return carplay_usb_return_state(1) == USB_RETURN_NATIVE;
   u32 session = dipo_u32(DIPO_SESSION);
   return (session == 3 || session == 4) && dipo_status_available(dipo_u32(DIPO_STATUS));
 }
@@ -466,7 +478,9 @@ poll_again:
 observed:
     if (polled) {
       ring_on_poll(active, dipo_st.stream);
-      if (!active && carplay_busy) waiting_for_usb = 0;
+      if (carplay_busy || (!in_full && usb_watch != USB_WATCH_PROMPT && dipo_st.session <= 1))
+        usb_watch = USB_WATCH_OFF;
+      else if (usb_watch == USB_WATCH_PROMPT && dipo_st.session >= 2) usb_watch = USB_WATCH_PHONE;
       if (!dipo_track_connect(active && gl_view_context_ready(), now)) {
         diag_restore_issue(RESTORE_CONNECT_MARK);
         mark_restore_failed();
@@ -481,7 +495,6 @@ observed:
     if (displaced && !away && !carplay_busy) cam_state = CAM_NONE;
     displaced = away;
     if (carplay_busy) {
-      waiting_for_usb = 0;
       covered_at = now ? now : 1u;
       decoder_set_cover_ts(covered_at);
       if (live_open) ring_mark_covered(covered_at);
@@ -546,7 +559,7 @@ observed:
         continue;
       }
       carplay_size = sz;
-      if (dipo_st.session <= 1 && sz == 2) waiting_for_usb = 1;
+      if (dipo_st.session <= 1 && sz == 2) usb_watch = USB_WATCH_PROMPT;
     }
     if (carplay_link != CARPLAY_LINK_PHONE) {
       if (live_open) {
@@ -687,7 +700,10 @@ pump:
       given = ring_frames_in();
       decoder_watch_output();
       if (carplay_live != CARPLAY_LIVE_ACTIVE) {
-        waiting_for_usb = 0;
+        if (usb_watch && usb_watch != USB_WATCH_PICTURE) {
+          usb_picture_at = now;
+          usb_watch = USB_WATCH_PICTURE;
+        }
         live_since = now;
         covered_at = 0;
         decoder_set_cover_ts(0);
@@ -764,8 +780,8 @@ void carplay_set_wanted(int on)
   if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending)) return;
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
   u32 session;
-  waiting_for_usb = on && !carplay_busy && carplay_link == CARPLAY_LINK_READY && !gl_view_context_ready() &&
-                    dipo_read(DIPO_SESSION, &session, 4) && session <= 1;
+  usb_watch = on && !carplay_busy && carplay_link == CARPLAY_LINK_READY &&
+              dipo_read(DIPO_SESSION, &session, 4) && session <= 1 ? USB_WATCH_PROMPT : USB_WATCH_OFF;
   wanted = on;
   if (!on) cluster_wake();
   ring_wake();

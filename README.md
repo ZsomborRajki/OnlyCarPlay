@@ -4,19 +4,26 @@ Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch drive
 
 > **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay and OpenGL ES 3.0. Not affiliated with Volvo Cars or Apple.
 
-## v1.2.6-beta.1 for the 12.3-inch driver display
+## v1.2.6-beta.2 for IHU 3.2
 
-Both [beta USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.1) enable `IPLAYVIEW_DIRECT_BGRA=1`. The NEON converter writes directly to each eligible mirror buffer. Other buffers use the existing row copy. Center rendering and the 8-inch bypass are unchanged. Display quality and timing still need in-car verification.
+Start with [the performance package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6-beta.2/iPlayView_v1.2.6-beta.2-perf.vbf) for a test on the 12.3-inch driver display. The [collection guide](docs/graphics-diagnostic.md) explains how to measure mirroring overhead and compare the two NEON converters. The 8-inch cluster continues to skip mirroring.
 
-While parked, follow the USB install steps below with **one** beta file. Choose **Reinstall** if prompted. Both builds share the stable package ID and version code 13. Reinstall [v1.2.5](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.5) to roll back. The Homebrew catalog stays on v1.2.5.
+| [USB package](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.2) | Driver display | Manual report |
+| --- | --- | --- |
+| `iPlayView_v1.2.6-beta.2.vbf` | Standard converter | No |
+| `iPlayView_v1.2.6-beta.2-perf.vbf` | Standard converter | Yes |
+| `iPlayView_v1.2.6-beta.2-perf-nomirror.vbf` | Mirroring off | Yes |
+| `iPlayView_v1.2.6-beta.2-perf-pipelined.vbf` | Experimental converter | Yes |
 
-Use the optional `-perf` package to [export a playback report](docs/graphics-diagnostic.md). In the latest beta session, `cluster_bgra` counts successful mirror flips by path. A positive `direct` count confirms use of direct writes. A positive `staged` count indicates row copies. Both counts can be positive if the two buffers have different mappings. Two zeros mean there were no successful mirror flips.
+While parked, install one file using the USB steps below. Choose **Reinstall** if prompted. Each package replaces the current copy and uses version code 13. The Homebrew catalog stays on [v1.2.5](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.5), which you can reinstall for rollback.
 
-To reproduce either package from this tag, run one command after setting up the local build environment. A build without the flag keeps the original copy path.
+All four builds enable direct BGRA writes only for buffers that pass the existing memory checks. Other buffers use the staged row copy. To reproduce a package, run the matching command after setting up the local build environment. Save the VBF before building another variant.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BB
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BC
+IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BD
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BE
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1 build/tools/bin/python build.py usb BF
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 IPLAYVIEW_NV12_PIPELINED=1 build/tools/bin/python build.py usb BG
 ```
 
 ## Features
@@ -49,14 +56,14 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a standalone USB package as installable on other generations when the repository listing is unavailable. Confirm your unit is IHU 3.2 before using USB installation.
 
-1. Download `iPlayView_v1.2.5.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
+1. Download `iPlayView_v1.2.5.vbf` from [stable releases](https://github.com/ZsomborRajki/iPlayView/releases/latest) or choose one of the beta files above. To build the regular beta locally:
    ```sh
-   build/tools/bin/python build.py usb AY
+   IPLAYVIEW_DIRECT_BGRA=1 build/tools/bin/python build.py usb BD
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.5.vbf`.
-2. Copy `iPlayView_v1.2.5.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+   This creates `build/iplayview/usb/iPlayView_v1.2.6-beta.2.vbf`.
+2. Copy the selected VBF to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
-4. Select `iPlayView_v1.2.5.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
+4. Select the same file to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 
@@ -64,7 +71,7 @@ The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a stand
 
 While parked, open **iPlayView** with your iPhone unplugged. If the launcher stays in the tile, tap **Open full screen**. Wait for the USB prompt, then connect your iPhone.
 
-If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. This automatic return was tested in the car with v1.2.3. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
+If Sensus switches to the factory CarPlay tile during connection, iPlayView asks once to return to full screen after the tile settles. Beta.2 watches for a delayed native video start for up to 12 seconds. It also handles a short initial picture before iPlayView becomes hidden. These additional cases have only been tested in the emulator. If Sensus leaves the factory tile open, reopen **iPlayView** from the app browser with the phone still connected.
 
 If the phone connects before Qt renders the first frame, Sensus may already have negotiated a 748 × 480 picture. iPlayView waits for a valid OpenGL ES 3 context before changing the display. For 748 × 856 playback, disconnect the phone while parked and reconnect it at the full-screen USB prompt.
 
@@ -160,7 +167,7 @@ The Unicorn speed test reports work per second while idle and per frame during p
 
 See [frame scheduling measurements](docs/frame-delay.md) for ring-to-draw latency, skipped pictures and draw cadence under bursts, delayed fences and decoder backlog.
 
-The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb AZ`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
+The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BE`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
 
 Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Center playback stages (frame arrival, decoder feed/output, draw submission), superseded frames, failures, and cluster mirror conversion/flips are reported separately with median (`p50`) and `p95` timings in microseconds. For matched runs with cluster mirroring disabled on a 12.3-inch unit, either create `\HDD3\Qt\0x000000E5\data\diag.nomirror` between runs or build with `IPLAYVIEW_DIAG=1 IPLAYVIEW_DIAG_NO_MIRROR=1`. Disabled builds compile out all diagnostic code and retain the default speed baseline; run `build/tools/bin/python tests/test_diag.py` to verify both modes and restore the default build.
 
