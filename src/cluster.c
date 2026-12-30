@@ -16,6 +16,7 @@ enum {
   IOCTL_VER = 0x12090003,
   OBJ_BYTES = 0x400,
   MAX_OPEN_RETRIES = 3,
+  REPAIR_RETRY_MS = 1500,
   MIN_FLIP_MS = 20,
   CADENCE_MS = 1000 / MAP_RATE
 };
@@ -130,10 +131,10 @@ static int open_dtd(void)
 static int load_graphics(void)
 {
   static int resolved;
-  if (resolved) return resolved > 0;
-  resolved = -1;
-  HANDLE g = sys_load_dll("GraphicsLib.dll");
-  HANDLE core = sys_load_dll("coredll.dll");
+  static HANDLE g, core;
+  if (resolved) return 1;
+  if (!g) g = sys_load_dll("GraphicsLib.dll");
+  if (!core) core = sys_load_dll("coredll.dll");
   if (!g || !core) return 0;
   gfx.surf_ctor = sys_sym(g, "??0NPrimarySurface@@QAA@XZ");
   gfx.surf_dtor = sys_sym(g, "??1NPrimarySurface@@UAA@XZ");
@@ -257,14 +258,14 @@ static int repair_leftover(void)
   DWORD n = 0;
   u32 factory[2];
   path_own(own_w);
-  if (!ihu_file_exists(own_w)) return 1;
+  if (!ihu_file_exists(own_w)) return OPEN_OK;
   wsprintfW(fix_w, L"%splane.fix", g_data_dir);
   u8 *prev = ihu_file_exists(fix_w) ? ihu_read_file(fix_w, &n) : 0;
   u8 tries = prev && n ? prev[0] : 0;
   if (prev) ihu_free(prev);
-  if (tries >= 2) return 0;
+  if (tries >= 2) return OPEN_UNSUPPORTED;
   tries++;
-  sys_write_file(fix_w, &tries, 1);
+  if (!sys_write_file(fix_w, &tries, 1)) return OPEN_TRANSIENT;
   n = 0;
   u32 *saved = ihu_read_file(own_w, &n);
   int done = saved && n != 8;
@@ -274,7 +275,7 @@ static int repair_leftover(void)
   if (saved) ihu_free(saved);
   if (done) done = DeleteFileW(own_w);
   DeleteFileW(fix_w);
-  return done;
+  return done ? OPEN_OK : OPEN_TRANSIENT;
 }
 
 static void release_surface(void)
@@ -312,6 +313,27 @@ int cluster_released(void)
   return !__atomic_load_n(&surfaces_in_use, __ATOMIC_ACQUIRE);
 }
 
+static int supported_build(void)
+{
+  return carplay_link > 0 && dipo_bld->sum == 0x4971FD1Fu;
+}
+
+static void wait_cluster(u32 ms)
+{
+  if (worker_event) WaitForSingleObject(worker_event, ms);
+  else Sleep(ms);
+}
+
+static void wait_repair_retry(void)
+{
+  // Playback wakeups must not consume the repair budget early.
+  u32 start = GetTickCount(), elapsed = 0;
+  while (!stopping && elapsed < REPAIR_RETRY_MS) {
+    wait_cluster(REPAIR_RETRY_MS - elapsed);
+    elapsed = GetTickCount() - start;
+  }
+}
+
 static int supported_cluster(void)
 {
   static u32 setting[64];
@@ -328,6 +350,11 @@ static int supported_cluster(void)
   for (int i = 0; !k && i < 300 && !stopping && (repair_pending || carplay_requested()); i++) {
     Sleep(10);
     k = kind(setting) & 0xFF;
+  }
+  // Without a provider there may never be another playback session to retry on.
+  while (!k && repair_pending && !stopping && supported_build()) {
+    wait_repair_retry();
+    if (!stopping && supported_build()) k = kind(setting) & 0xFF;
   }
   dtor(setting);
   if (stopping || !k) return OPEN_TRANSIENT;
@@ -350,7 +377,6 @@ static int open_cluster(void)
   if (!dtd_handle) set_try_marker(1);
   if (stopping || !open_dtd() || !reg_read(REG_ORDER, &order)) {
     if (!stopping) diag_fail_map_open();
-    release_surface();
     return OPEN_TRANSIENT;
   }
   if ((order & ORDER_MASK) != ORDER_OURS) return OPEN_HIDDEN;
@@ -358,7 +384,6 @@ static int open_cluster(void)
   if (!read_car_surface(&car_phys[0], &car_phys[1]) ||
       !reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1]) {
     diag_fail_map_open();
-    release_surface();
     return OPEN_TRANSIENT;
   }
   for (int i = 0; i < 2; i++) {
@@ -368,7 +393,6 @@ static int open_cluster(void)
     pixmap[i] = gfx.pix_create(DISP_W, DISP_H, &s);
     if (!pixmap[i]) {
       diag_fail_map_open();
-      release_surface();
       return OPEN_TRANSIENT;
     }
     buf_phys[i] = gfx.surf_back(pixmap[i]);
@@ -380,7 +404,6 @@ static int open_cluster(void)
       int permanent = !obj_intact(&ugm_obj[i]) || ugm_opened[i];
       diag_fail_map_open();
       if (permanent) diag_set_map_mode(DIAG_MAP_OFF_FAILED);
-      release_surface();
       return permanent ? OPEN_UNSUPPORTED : OPEN_TRANSIENT;
     }
     buf_virt[i] = (u8 *)(size_t)va;
@@ -390,7 +413,6 @@ static int open_cluster(void)
       !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b)) {
     diag_fail_map_open();
     diag_set_map_mode(DIAG_MAP_OFF_FAILED);
-    release_surface();
     return OPEN_UNSUPPORTED;
   }
   for (int i = 0; i < 2; i++) {
@@ -401,7 +423,6 @@ static int open_cluster(void)
   if (!sys_write_file(w, buf_phys, sizeof buf_phys)) {
     diag_fail_map_open();
     DeleteFileW(w);
-    release_surface();
     return OPEN_TRANSIENT;
   }
   own_marked = 1;
@@ -500,12 +521,6 @@ void cluster_disconnect(void)
   cluster_wake();
 }
 
-static void wait_cluster(u32 ms)
-{
-  if (worker_event) WaitForSingleObject(worker_event, ms);
-  else Sleep(ms);
-}
-
 static int load_stage(u32 now, int disconnected)
 {
   static u32 since;
@@ -526,9 +541,10 @@ static int load_stage(u32 now, int disconnected)
 static int start_surface(u32 token, u32 captured)
 {
   static int attempts;
+  if (dev_state != DEV_IDLE) return 0;
   __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
   if (!current(token, captured)) {
-    __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
+    release_surface();
     return 0;
   }
   int result = open_cluster();
@@ -537,19 +553,14 @@ static int start_surface(u32 token, u32 captured)
     dev_state = DEV_ACTIVE;
     return OPEN_OK;
   }
+  release_surface();
   set_try_marker(0);
-  __atomic_store_n(&surfaces_in_use, 0, __ATOMIC_RELEASE);
   if (result == OPEN_HIDDEN) return OPEN_HIDDEN;
   if (result == OPEN_UNSUPPORTED || ++attempts > MAX_OPEN_RETRIES) {
     dev_state = DEV_PERMANENT_FAIL;
     diag_set_map_mode(DIAG_MAP_OFF_FAILED);
   } else dev_state = DEV_RETRY_WAIT;
   return 0;
-}
-
-static int supported_build(void)
-{
-  return carplay_link > 0 && dipo_bld->sum == 0x4971FD1Fu;
 }
 
 static DWORD cluster_thread(void *unused)
@@ -559,15 +570,23 @@ static DWORD cluster_thread(void *unused)
   map_picture frame = {0};
   (void)unused;
   sys_touch_stack(16);
-  if (repair_pending) {
+  int retries = 0;
+  while (repair_pending && !stopping) {
     while (!stopping && (carplay_link == CARPLAY_LINK_NONE || carplay_link == CARPLAY_LINK_RIVAL)) wait_cluster(250);
-    if (!stopping && supported_build()) supported = supported_cluster();
-    if (supported == OPEN_OK && supported_build()) {
-      repair_pending = !repair_leftover();
-      if (repair_pending) diag_set_map_mode(DIAG_MAP_OFF_HELD);
-      if (dtd_handle) CloseHandle(dtd_handle);
-      dtd_handle = 0;
+    if (stopping || !supported_build()) break;
+    supported = supported_cluster();
+    if (stopping || supported == OPEN_UNSUPPORTED) break;
+    if (supported != OPEN_OK || !supported_build()) continue;
+    int result = repair_leftover();
+    if (dtd_handle) CloseHandle(dtd_handle);
+    dtd_handle = 0;
+    repair_pending = result != OPEN_OK;
+    if (!repair_pending) break;
+    if (result == OPEN_UNSUPPORTED || ++retries > MAX_OPEN_RETRIES) {
+      diag_set_map_mode(DIAG_MAP_OFF_HELD);
+      break;
     }
+    wait_repair_retry();
   }
   while (!stopping && playback && !repair_pending) {
     u32 now = GetTickCount();
@@ -617,6 +636,8 @@ static DWORD cluster_thread(void *unused)
       map_reset();
       pending = 0;
     }
+    // Either close above may still own the old buffers. Retry cleanup first.
+    if (dev_state < 0) continue;
     int result = map_next(&frame);
     if (result == MAP_LOST) {
       if (dev_state == DEV_ACTIVE) {

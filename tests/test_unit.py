@@ -100,12 +100,14 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "factory_display", "map_stale", "map_loss", "map_allocation", "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order", "map_color", "map_cadence",
+    "factory_display", "map_stale", "map_loss", "map_restore_retry", "map_recovery_keyframe", "map_allocation",
+    "map_invalid", "map_load", "map_absent", "map_late", "map_call", "map_race", "map_order", "map_color", "map_cadence",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
     "clusterstaged", "clustermixed", "clusteruncached", "clusterquery", "clustershortmap", "clusterbadquery",
-    "cluster", "cluster8", "clusterrepair", "factory_repair", "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_held", "clusterhandoff", "clusterheld",
+    "cluster", "cluster8", "clusterrepair", "factory_repair", "factory_repair_late", "factory_repair_dtd",
+    "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
@@ -1009,6 +1011,9 @@ def on_call(_uc, at, _size, _):
                 return pause("Retry", NEVER, on=lambda: not Cluster.pause_flip)
             if Cluster.restore_failures and (v1, v2) == Cluster.CARS:
                 Cluster.restore_failures -= 1
+                if STORY == "map_restore_retry" and not Feed.running:
+                    Feed.index = 0
+                    Feed.running = True
             else:
                 Cluster.regs[r1], Cluster.regs[r2] = v1, v2
                 Cluster.writes.append((v1, v2))
@@ -6253,6 +6258,64 @@ def map_loss():
     print("map peak tracked bytes", peak)
 
 
+def map_restore_retry():
+    connected()
+    live()
+    check("map is active before the stall", until(Cluster.active, 500))
+    Feed.running = False
+    Cluster.restore_failures = 100
+    check("a fresh keyframe arrives as the stale map fails to restore",
+          until(lambda: Feed.running, 2000) and props["live"] == 2, props)
+    symbols = (OUT / (EXE + ".map")).read_text()
+    released = int(re.search(r"\s+cluster_released\s+([0-9a-f]+)\s", symbols)[1], 16)
+    check("failed cleanup keeps both surfaces reserved and the lease held",
+          not call(released | 1) and Cluster.active() and len(Cluster.reserved) == 2 and
+          os.path.exists(real(HOME + "data\\plane.own")))
+    running.append("Lysview.exe")
+    advance(3200)
+    check("a rival cannot take ownership while a restore is pending",
+          props["stopping"] and not owner_handoffs and Cluster.active(), (props, owner_handoffs))
+    Cluster.restore_failures = 0
+    check("handoff completes only after both registers and surfaces are released",
+          until(lambda: props["car"] == -3, 2500) and owner_handoffs == [(Cluster.CARS, set())],
+          (props, owner_handoffs))
+
+
+def map_recovery_keyframe():
+    connected()
+    live()
+    check("initial keyframe supplies the parameter sets", until(Cluster.active, 500))
+    Feed.running = False
+    check("a silent stall releases the display but keeps the feed open", until(Cluster.restored, 1800) and Feed.event)
+    original = Feed.frames[0]
+    start_code = b"\0\0\0\1"
+    idr, = [start_code + nal for nal in original.split(start_code) if nal and (nal[0] & 31) == 5]
+    Feed.frames = [Feed.frames[1]]
+    Feed.index = 0
+    Feed.running = True
+    advance(300)
+    check("inter pictures alone cannot restart a stalled feed", Cluster.restored())
+    Feed.frames = [idr]
+    check("an IDR with matching dependencies resumes the same feed",
+          until(Cluster.active, 800) and len(Feed.opens) == 1 and not Feed.closes)
+    Feed.check_image()
+    Feed.failed = True
+    check("an explicit discontinuity returns the display to Volvo", until(Cluster.restored, 500))
+    advance(500)
+    check("a new route cannot borrow parameter sets from the previous route", Cluster.restored())
+    Feed.frames = [original]
+    check("new parameter sets and an IDR restart playback", until(Cluster.active, 500))
+    Car.unplug()
+    check("disconnect closes the feed", until(lambda: Cluster.restored() and not Feed.event, 1500))
+    Feed.frames = [idr]
+    Car.connect()
+    check("a new connection opens the provider", until(lambda: Feed.event, 6000))
+    advance(1000)
+    check("the new provider cannot reuse headers from a closed feed", Cluster.restored() and props["live"] == 2, props)
+    Feed.frames = [original]
+    check("a complete keyframe starts the new feed", until(Cluster.active, 500))
+
+
 def map_allocation():
     Cluster.fail_second_pixmap = True
     connected()
@@ -6320,6 +6383,9 @@ def map_color():
     check("limited BT.601 map video is accepted", until(Cluster.active, 500))
     Feed.frames = [tagged(False, 1)]
     check("a change to BT.709 restores the factory display", until(Cluster.restored, 500))
+    Feed.frames = [start_code + original.rsplit(start_code, 1)[1]]
+    advance(300)
+    check("a bare IDR cannot reuse headers from before the color change", Cluster.restored())
     Feed.frames = [tagged(False, 5)]
     check("a compatible keyframe resumes the map", until(Cluster.active, 500))
     Feed.frames = [start_code + sps + tagged(True, 6)]
@@ -6570,22 +6636,29 @@ def check_unrepaired():
 
 def clusterrepair():
     leftover_plane()
-    if STORY == "factory_repair":
+    if STORY in ("factory_repair", "factory_repair_late"):
         Cluster.kind = 0
+    if STORY == "factory_repair_dtd":
+        Cluster.dtd_open_failures = 1
     start(initial_state=2)
-    if STORY == "factory_repair":
+    if STORY in ("factory_repair", "factory_repair_late"):
         check("startup waits for cluster identification without a provider", cluster_kind_reads and not Feed.opens)
+        if STORY == "factory_repair_late":
+            advance(3500)
+            check("identification polling slows after the initial timeout", len(cluster_kind_reads) == 301)
         check_unrepaired()
         Cluster.kind = 2
-        advance(200)
+    if STORY == "factory_repair_dtd":
+        check("one failed driver open retains the marker without spinning",
+              Cluster.dtd_opens == 1 and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")))
     check("startup repair restores Sensus addresses from leftover plane.own",
-          (Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and
+          until(Cluster.restored, 1800) and
           not os.path.exists(real(HOME + "data\\plane.own")) and
           not os.path.exists(real(HOME + "data\\plane.fix")),
           (hex(Cluster.regs[0x1B6]), hex(Cluster.regs[0x1B7])))
 
 
-factory_repair = clusterrepair
+factory_repair = factory_repair_late = factory_repair_dtd = clusterrepair
 
 
 def clusterhandoff():
@@ -6616,6 +6689,23 @@ def clusterrepair_failed():
     start(initial_state=2)
     check("a failed partial repair retains the recovery marker",
           not Cluster.restore_failures and not Cluster.writes and os.path.exists(real(HOME + "data\\plane.own")))
+    check("retry completes the partial restore on the same launch",
+          until(Cluster.restored, 1800) and Cluster.dtd_opens == 2 and
+          not os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.fix")))
+
+
+def clusterrepair_limit():
+    leftover_plane()
+    Cluster.dtd_open_failures = 10
+    connected()
+    live()
+    advance(9000)
+    check("playback wakeups cannot exhaust the retry budget early",
+          len(cluster_kind_reads) == 4 and all(b - a >= 1499 for a, b in zip(cluster_kind_reads, cluster_kind_reads[1:])),
+          cluster_kind_reads)
+    check("persistent driver failures exhaust the repair budget without starting the provider",
+          Cluster.dtd_opens == 4 and not Cluster.writes and not Feed.opens and props["live"] == 2 and
+          os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.fix")))
 
 
 def clusterrepair_held():
