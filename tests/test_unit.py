@@ -94,7 +94,7 @@ STORIES = [
     "cameracancel", "cameraunplug", "callhidden", "cameraagain", "cameraother",
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
-    "camerasilent", "cameraslowgrant", "cameraidle", "cameraearly", "launch_covered", "phone_left", "black_page", "black_page_stock", "black_page_other", "black_page_again", "cameranewinput", "camerabounce",
+    "camerasilent", "cameraslowgrant", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_adapter", "black_page", "black_page_stock", "black_page_other", "black_page_again", "cameranewinput", "camerabounce",
     "camera_dismiss_fast", "camera_dismiss_mid",
     "camera_dismiss_usb", "camera_dismiss_adapter", "camera_dismiss_slow", "camera_dismiss_stock",
     "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout",
@@ -6104,10 +6104,13 @@ def phone_left():
     advance(30000)
     check("the car icon on the phone leads out of CarPlay, and it stays so", not props["requested"] and Car.says == [3] and
           not requests, (props, Car.says))
-    Car.unplug()
+    Car.unplug(2 if STORY == "phone_left_adapter" else 1)
     advance(3000)
     Car.connect()
     comes_back("a new connection", 9000)
+
+
+phone_left_adapter = phone_left
 
 
 def launch_covered():

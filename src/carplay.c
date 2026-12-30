@@ -565,8 +565,8 @@ poll_again:
         continue;
       }
       polled = 1;
-      if (dipo_st.session <= 1) phone_left = 0;
-      else if (!recheck && before_poll.session <= 1) retry_ms = 0;
+      if (dipo_st.session <= 2) phone_left = 0;
+      else if (!recheck && before_poll.session <= 2) retry_ms = 0;
     }
     pinch_poll(now);
     map_poll(now);
