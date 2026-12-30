@@ -4,7 +4,7 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D80,
+  INSIDE_MAGIC = 0x50414D81,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
   INSIDE_SETTINGS = 512

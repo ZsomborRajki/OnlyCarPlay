@@ -7414,6 +7414,7 @@ def map_source():
           (screen["widthPixels"], screen["heightPixels"], screen["widthPhysical"], screen["heightPhysical"], screen["maxFPS"],
            screen["features"], screen["initialURL"]) ==
           (640, 384, 115, 69, 15, 0, "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned"), screen)
+    check("and that it is of the type of the map's stream, by which an adapter tells it from the middle one", screen.get("type") == 111, screen)
     area, = screen["viewAreas"]
     check("what can be seen between the gauges is the safe area",
           (area["widthPixels"], area["heightPixels"], screen["initialViewArea"]) == (640, 384, 0) and
