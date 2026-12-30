@@ -394,13 +394,11 @@ static int open_cluster(void)
 
 static void draw_map(const soft_picture *p)
 {
-  static u32 rows[DISP_W * 2] __attribute__((aligned(64)));
-  u8 *dst = buf_virt[buf_idx] + DISP_W * MAP_TOP * 4;
-  for (int r = 0; r < MAP_H; r += 2, dst += sizeof rows) {
+  u32 *dst = (u32 *)buf_virt[buf_idx] + DISP_W * MAP_TOP;
+  for (int r = 0; r < MAP_H; r += 2, dst += DISP_W * 2) {
     const u8 *y = p->y + r * p->row;
     int offset = (r / 2) * p->uv_row;
-    map_rows_to_bgra(rows, rows + DISP_W, y, y + p->row, p->u + offset, p->v + offset, DISP_W);
-    sys_copy(dst, rows, sizeof rows);
+    map_rows_to_bgra(dst, dst + DISP_W, y, y + p->row, p->u + offset, p->v + offset, DISP_W);
   }
 }
 

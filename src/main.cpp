@@ -60,10 +60,15 @@ extern "C" int ihu_main(void)
   g_data_dir = data_dir;
   sys_init();
   build_args(&args);
+  bool by_unit = args.argc > 5 && args.argv[5][0] == '1';
 
   wsprintfW(path, L"%sqml\\main.qml", app_dir);
   carplay_start();
   new (ihu_alloc(1024)) QGuiApplication(args.argc, args.argv, 0x050100);
+  static const struct { QByteArrayData data; char chars[6]; } basic = { { -1, 5, 0, sizeof(QByteArrayData) }, "basic" };
+  const void *loop = &basic;
+  auto put_env = (bool (*)(const char *, const void *))sys_sym(sys_load_dll("Qt5Core.dll"), "?qputenv@@YA_NPBDABVQByteArray@@@Z");
+  if (put_env) put_env("QSG_RENDER_LOOP", &loop);
   QQuickView *view = new (ihu_alloc(1024)) QQuickView(0);
   view->setResizeMode(QQuickView::SizeRootObjectToView);
   {
@@ -75,7 +80,7 @@ extern "C" int ihu_main(void)
     view->quickWindow()->setClearBeforeRendering(true);
   }
 
-  Shell *shell = shell_create(view);
+  Shell *shell = shell_create(view, by_unit);
   if (!shell) {
     carplay_shutdown();
     return 1;
@@ -95,5 +100,6 @@ extern "C" int ihu_main(void)
   int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();
   if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
+  if (!rc) shell_confirm_start();
   return rc;
 }
