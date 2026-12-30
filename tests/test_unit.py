@@ -39,7 +39,7 @@ STORIES = [
     "usb_hold", "usb_hold_slow", "usb_hold_lag", "usb_hold_stuck", "usb_hold_session", "usb_hold_repeat",
     "usb_hold_will", "usb_hold_home", "usb_hold_silent", "usb_hold_hidden", "usb_hold_camera", "usb_hold_call",
     "usb_hold_cancel", "usb_hold_unplug", "usb_hold_expired", "usb_hold_owner", "usb_hold_page", "usb_hold_empty",
-    "usb_hold_key", "usb_hold_cursor", "usb_hold_recheck", "usb_hold_recheck_expired",
+    "usb_hold_key", "usb_hold_cursor", "usb_hold_sustained", "usb_hold_recheck", "usb_hold_recheck_expired",
     "usb_hold_early_home", "usb_hold_early_call", "usb_hold_early_camera", "usb_hold_early_7",
     "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other", "usb_grant_stopped",
     "usb_expired_staged", "usb_cancelled_staged", "usb_grant_transition",
@@ -3357,6 +3357,14 @@ def usb_hold():
               until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 500) and
               Decoder.made > 4 and not props["reconnecting"] and not requests and Car.says == [3] and
               not any(a in (Car.ASK, Car.STATUS, owner, Car.STREAM) for a, _ in Car.written[writes:]), props)
+        if STORY == "usb_hold_sustained":
+            advance(5000)
+            shown = drawn["n"]
+            advance(1000)
+            check("confirmed full-height playback keeps draining the ring after the native reader stalls",
+                  shown >= 250 and drawn["n"] - shown >= 50 and not Car.lost and
+                  now_is("live", "pictureHeight") == (2, 856) and Car.says == [3],
+                  (shown, drawn["n"], Car.lost, Car.says))
         if STORY == "usb_hold_repeat":
             advance(4500)
             Car.car_takes(0)
@@ -3366,7 +3374,7 @@ def usb_hold():
         else:
             place(3)
             advance(1000)
-            check("immediate Home releases the replacement exactly once",
+            check("Home releases the replacement exactly once",
                   not props["requested"] and not requests and not Car.stream and
                   Car.says == [3, 6] and picture_size() == Car.UNIT and not Cluster.active(), props)
         if diag_enabled and STORY != "usb_hold_recheck":
@@ -3390,7 +3398,7 @@ def usb_hold():
 usb_hold_slow = usb_hold_lag = usb_hold_stuck = usb_hold_session = usb_hold_repeat = usb_hold
 usb_hold_will = usb_hold_home = usb_hold_silent = usb_hold_hidden = usb_hold_camera = usb_hold_call = usb_hold
 usb_hold_cancel = usb_hold_unplug = usb_hold_expired = usb_hold_owner = usb_hold_page = usb_hold_empty = usb_hold
-usb_hold_key = usb_hold_cursor = usb_hold_recheck = usb_hold_recheck_expired = usb_hold
+usb_hold_key = usb_hold_cursor = usb_hold_sustained = usb_hold_recheck = usb_hold_recheck_expired = usb_hold
 usb_hold_early_home = usb_hold_early_call = usb_hold_early_camera = usb_hold_early_7 = usb_hold
 
 

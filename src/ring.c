@@ -651,7 +651,9 @@ void ring_pump(u32 now)
     if (!ring_skip_to_key(end, &behind, now)) break;
   }
   ring_behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
-  if (!native_reader && ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 && ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
+  if ((!native_reader || (dipo_taken && carplay_is_showing() && carplay_h == FULL_H && !need_sps && !ring_lost)) &&
+      ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 &&
+      ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
     ring_mem->got = ring_mem->put;
     ring_mem->used = 0;
     SetEvent(ring_event);
