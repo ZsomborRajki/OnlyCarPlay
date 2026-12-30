@@ -46,7 +46,8 @@ static int adapter;
 static int usb_adopted_gap;
 static volatile u32 factory_until;
 static volatile u32 live_since;
-static int refused, release_after_loss;
+static int refused, release_after_loss, worker_started;
+static volatile int stuck;
 static u32 drain_started;
 static volatile u32 retry_ms, retry_from;
 
@@ -97,6 +98,7 @@ int carplay_is_connecting(void)
 int carplay_is_showing(void) { return carplay_live == CARPLAY_LIVE_ACTIVE && is_requested() && !draining && !carplay_busy && !touch_pending; }
 int carplay_touch_ready(void) { return !layout_pending && carplay_link == CARPLAY_LINK_PHONE && carplay_is_showing() && gl_view_state > 0; }
 int carplay_requested(void) { return wanted; }
+int carplay_fault(void) { return gl_view_failed() ? CARPLAY_FAULT_PICTURE : stuck; }
 static int factory_layout(void) { return app_layout == 7; }
 int carplay_page_black(void)
 {
@@ -270,7 +272,7 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent)
     pinch_close();
     map_gone();
     into_gone();
-    active = refused = shown = phone_left = *lent = 0;
+    active = refused = stuck = shown = phone_left = *lent = 0;
     camera_back = CAMERA_NONE;
     ring_set_all_policy();
     decoder_set_cover_ts(0);
@@ -422,9 +424,9 @@ static DWORD carplay_worker(void *unused)
     resume_picture = 0;
     wait_for_poll = WAIT_SHORT;
     u32 now = GetTickCount();
-    if (refused && ready && !active && !draining && !ending && gl_view_state >= 0 && now - retry_from >= retry_ms &&
-        decoder_stopped() == 1 && cluster_released()) {
-      if (!dipo_poll(0, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
+    if (refused && ready && !active && !draining && !ending && now - retry_from >= retry_ms) {
+      stuck = decoder_stopped() != 1 ? CARPLAY_FAULT_DECODER : cluster_released() ? 0 : CARPLAY_FAULT_CLUSTER;
+      if (stuck || gl_view_state < 0 || !dipo_poll(0, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
           (dipo_resized && !restore_sizes(&rival))) try_later();
       else {
         dipo_clear_connect();
@@ -981,19 +983,18 @@ void carplay_start(void)
 {
   dipo_init();
   ring_init();
-  if (!sys_spawn_thread(carplay_worker, 128 * 1024, 249)) {
-    carplay_link = CARPLAY_LINK_CLOSED;
-    ending = 2;
-  }
+  worker_started = sys_spawn_thread(carplay_worker, 128 * 1024, 249);
 }
 
 void carplay_enable(void)
 {
-  if (ending) return;
-  if (!touch_start(&ending, &live_since)) {
+  if (shell_ready) return;
+  if (!worker_started) worker_started = sys_spawn_thread(carplay_worker, 128 * 1024, 249);
+  if (!worker_started || !touch_start(&ending, &live_since)) {
     carplay_link = CARPLAY_LINK_CLOSED;
-    ending = 1;
-  } else __atomic_store_n(&shell_ready, 1, __ATOMIC_RELEASE);
+    return;
+  }
+  __atomic_store_n(&shell_ready, 1, __ATOMIC_RELEASE);
   ring_wake();
 }
 
@@ -1024,7 +1025,7 @@ int carplay_shutdown(void)
 {
   if (!ending) {
     wanted = 0;
-    ending = 1;
+    ending = worker_started ? 1 : 2;
     ring_wake();
   }
   for (u32 t = GetTickCount(); ending != 2 && GetTickCount() - t < 24000; ) Sleep(20);

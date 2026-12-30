@@ -230,6 +230,15 @@ place(4)
 look("unsupported")
 check("unsupported unit disables action", "unsupported" in says() and not part("action").isEnabled())
 
+for fault, text in ((-1, "Opening iPlayView again..."), (1, "The picture cannot be drawn."),
+                    (2, "The video decoder does not respond."), (3, "The driver display does not respond.")):
+    tell(live=-6, car=-1, fault=fault)
+    for state in (4, 3):
+        place(state)
+        check("one line says what is wrong, without a button (%d, %d)" % (fault, state),
+              says() == text and part("message").property("lineCount") == 1 and not part("action").isEnabled())
+tell(live=0, fault=0)
+
 tell(car=1, safeX=10, safeY=56, safeWidth=748, safeHeight=480, freeY=56, layoutState=4)
 check("unexpected layout disables action", "unsupported" in says() and not part("action").isEnabled())
 

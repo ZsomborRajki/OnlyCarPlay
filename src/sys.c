@@ -61,6 +61,18 @@ void *sys_sym(HANDLE dll, const char *name)
   return GetProcAddressW(dll, w);
 }
 
+void *sys_ipi(const char *name)
+{
+  static u32 room[512];
+  static HANDLE ipi;
+  if (!ipi) ipi = sys_load_dll("IPILib.dll");
+  void *(*instance)(void) = sys_sym(ipi, "?GetInstance@IPI_ExternalInterface@@KAPAV1@XZ");
+  void (*make)(void *) = sys_sym(ipi, "??_FIPI_ExternalInterface@@QAAXXZ");
+  if (!instance || !make) return 0;
+  if (!instance()) make(room);
+  return instance() ? sys_sym(ipi, name) : 0;
+}
+
 int sys_write_file(const wchar_t *path, const void *data, DWORD n)
 {
   DWORD put = 0;

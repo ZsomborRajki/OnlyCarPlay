@@ -190,6 +190,11 @@ int gl_view_context_ready(void)
   return gl_ready > 0;
 }
 
+int gl_view_failed(void)
+{
+  return gl_ready < 0;
+}
+
 void gl_view_set_visible(int visible)
 {
   __atomic_store_n(&gl_visible, visible ? 1 : 0, __ATOMIC_RELEASE);

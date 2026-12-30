@@ -23,23 +23,10 @@ static u32 load_seq(void)
   return __atomic_load_n(&press_seq, __ATOMIC_ACQUIRE);
 }
 
-static int (*resolve_notify(void))(BYTE, const u32 *, u32)
-{
-  static u32 ipi_buf[512];
-  static HANDLE ipi;
-  if (!ipi) ipi = sys_load_dll("IPILib.dll");
-  void *(*get_inst)(void) = sys_sym(ipi, "?GetInstance@IPI_ExternalInterface@@KAPAV1@XZ");
-  void (*ctor)(void *) = sys_sym(ipi, "??_FIPI_ExternalInterface@@QAAXXZ");
-  int (*notify)(BYTE, const u32 *, u32) = sys_sym(ipi, "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z");
-  if (!get_inst || !ctor || !notify) return 0;
-  if (!get_inst()) ctor(ipi_buf);
-  return get_inst() ? notify : 0;
-}
-
 int touch_prepare(void)
 {
   if (__atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE)) return 1;
-  int (*notify)(BYTE, const u32 *, u32) = resolve_notify();
+  int (*notify)(BYTE, const u32 *, u32) = sys_ipi("?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z");
   if (!notify) return 0;
   __atomic_store_n(&notify_touch, notify, __ATOMIC_RELEASE);
   return 1;

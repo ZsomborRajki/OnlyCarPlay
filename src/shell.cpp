@@ -81,23 +81,51 @@ static u32 start_marked_at;
 
 void shell_confirm_start(void)
 {
-  if (start_marked_at) DeleteFileW(start_marker);
+  if (start_marked_at) {
+    DeleteFileW(start_marker);
+    bad_starts = '0';
+  }
   start_marked_at = 0;
+}
+
+static bool count_start(void)
+{
+  bad_starts++;
+  return sys_write_file(start_marker, &bad_starts, 1);
+}
+
+static volatile int reopen_refused;
+
+static DWORD reopen_app(void *)
+{
+  static u32 ids[2][2];
+  HANDLE strings = sys_load_dll("NStandardLib.dll");
+  void (*text)(void *, const wchar_t *) = (void (*)(void *, const wchar_t *))sys_sym(strings, "??0NString@@QAA@PB_W@Z");
+  int (*close)(void *) = (int (*)(void *))sys_ipi("?RequestDeactivateQtApplication@IPI_QtArbiter@@SA?AW4IPI_RESULT@@VNString@@@Z");
+  int (*open)(void *, int) = (int (*)(void *, int))sys_ipi("?RequestActivateQtApplication@IPI_QtArbiter@@SA?AW4IPI_RESULT@@VNString@@H@Z");
+  if (text && close && open) {
+    text(ids[0], L"" APP_ID);
+    text(ids[1], L"" APP_ID);
+    if (!close(ids[0]) && !open(ids[1], 0)) return 0;
+  }
+  reopen_refused = 1;
+  return 0;
 }
 
 class Shell : public QObject {
 public:
   QQuickView *const view;
 
-  Shell(QQuickView *v, QIVIBuiltInSystemUI *ui, bool by_unit, bool quiet)
+  Shell(QQuickView *v, QIVIBuiltInSystemUI *ui, bool from_unit, bool quiet)
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       idle_beats(0), slow_beat(false),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
-      wish(!quiet), unattended(by_unit && !quiet), bar_ready_at(GetTickCount() + BAR_START_MS),
+      wish(!quiet), by_unit(from_unit), unattended(!quiet && (from_unit || bad_starts > '0')), bar_ready_at(GetTickCount() + BAR_START_MS),
       tile_generation(0), synced_generation(0), swapped_generation(0),
       render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
-      frame_pending(0), covered(0), asks(0), page_asks(0), asked_at(0), tile_ready_at(0), last()
+      frame_pending(0), covered(0), asks(0), page_asks(0), asked_at(0), tile_ready_at(0),
+      fault_at(0), reopened_at(0), last()
   {
     for (int i = 0; i < P_COUNT; i++) cached[i] = 0x7FFFFFFF;
   }
@@ -118,7 +146,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_RECONNECTING,
+    P_LAUNCHING, P_RECONNECTING, P_FAULT,
     P_COUNT
   };
 
@@ -275,6 +303,8 @@ private:
     BAR_START_MS = 3000,
     BAR_READY_MS = 500,
     START_WELL_MS = 120000,
+    FAULT_MS = 3000,
+    REOPEN_MS = 15000,
     IDLE_BEATS = 10
   };
   bool fullView() const
@@ -351,8 +381,23 @@ private:
     if (!unattended) return true;
     unattended = false;
     start_marked_at = GetTickCount() | 1u;
-    bad_starts++;
-    return sys_write_file(start_marker, &bad_starts, 1);
+    return !by_unit || count_start();
+  }
+
+  void watchFault()
+  {
+    int fault = carplay_fault();
+    if (!fault) fault_at = 0;
+    else if (!fault_at) fault_at = GetTickCount() | 1u;
+    else if (!reopened_at && GetTickCount() - fault_at >= FAULT_MS && wish && window_visible && !changing && !carplay_busy) {
+      reopened_at = GetTickCount() | 1u;
+      start_marked_at = 0;
+      reopen_refused = 1;
+      if (bad_starts >= BAD_STARTS) DeleteFileW(start_marker);
+      else if (count_start() && sys_spawn_thread(reopen_app, 0, 251)) reopen_refused = 0;
+    }
+    bool opening = fault && reopened_at && !reopen_refused && GetTickCount() - reopened_at < REOPEN_MS;
+    setProp(P_FAULT, "fault", opening ? -1 : fault);
   }
 
   void openFromBar()
@@ -486,7 +531,9 @@ private:
     if (shown_key != pictureKey()) syncPicture();
     if (!slow_beat && beats++ % 8u) return;
     paceBeat();
-    if (start_marked_at && GetTickCount() - start_marked_at >= START_WELL_MS) shell_confirm_start();
+    carplay_enable();
+    watchFault();
+    if (start_marked_at && !fault_at && GetTickCount() - start_marked_at >= START_WELL_MS) shell_confirm_start();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
     if (cached[P_CAR] == CARPLAY_LINK_READY && carplay_link == CARPLAY_LINK_PHONE && carplay_requested()) {
       armWatch();
@@ -528,7 +575,7 @@ private:
   int watch_timer, watch_ticks, beat_timer, idle_beats;
   bool slow_beat;
   bool changing, window_visible, loaded, awaiting_frame;
-  bool wish, unattended;
+  bool wish, by_unit, unattended;
   u32 bar_ready_at;
   unsigned tile_generation, synced_generation, swapped_generation;
   int render_pending;
@@ -539,7 +586,7 @@ private:
   int shown_key, frame_pending;
   int covered;
   int asks, page_asks;
-  u32 asked_at, tile_ready_at;
+  u32 asked_at, tile_ready_at, fault_at, reopened_at;
   SystemUI_LayoutInfo last;
   int cached[P_COUNT];
 };

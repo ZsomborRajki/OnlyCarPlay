@@ -80,6 +80,7 @@ def build_binary():
         "-ffile-prefix-map=%s=." % HERE,
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],
+        '-DAPP_ID="%s"' % CONF["PackageID"],
     ]
     objdir = OUT / "obj"
     shutil.rmtree(objdir, ignore_errors=True)
