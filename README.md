@@ -125,4 +125,4 @@ For emulator testing, run `IPLAYVIEW_CONNECT_MARKER=1 build/tools/bin/python bui
 
 ## License
 
-`iPlayView` application source is licensed under GNU GPL v2 ([LICENSE](LICENSE)). See [NOTICE.txt](NOTICE.txt), [ihu/LICENSE.md](ihu/LICENSE.md), and [ihu/openihu/LICENSE](ihu/openihu/LICENSE) for third-party credits and licenses. The pinned CarPlay Core submodule provides the map decoder, FFmpeg sources and test data.
+`iPlayView` application source is licensed under GNU GPL v2 ([LICENSE](LICENSE)). See [NOTICE.txt](NOTICE.txt), [ihu/LICENSE.md](ihu/LICENSE.md), and [ihu/openihu/LICENSE](ihu/openihu/LICENSE) for third-party credits and licenses. The pinned CarPlay Core submodule provides the map decoder, injection helper, FFmpeg sources and test data.

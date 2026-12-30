@@ -21,7 +21,7 @@ A trusted provider must supply all three callbacks in `map_source` before cluste
 - `read` must return immediately. Return zero for no data or a negative value on route end, lost data or discontinuity. Otherwise return the size in bytes of one complete Annex B access unit, up to 256 KiB. Supply its local capture timestamp in milliseconds on the same clock as `GetTickCount`. Start and restart with SPS, PPS and IDR together. Drop obsolete data at its source.
 - `close` stops notifications and discards queued video. Callbacks run on the map worker and must allow prompt shutdown.
 
-See [NOTICE.txt](../NOTICE.txt) for decoder and fixture credits. The build uses the pinned software decoder and its dependencies. The CarPlay Core application and transport are excluded.
+See [NOTICE.txt](../NOTICE.txt) for decoder and fixture credits. The build uses the pinned software decoder, its dependencies and CarPlay Core's map injection helper; the rest of the CarPlay Core application and transport are excluded.
 
 ## Parked IHU verification still required
 

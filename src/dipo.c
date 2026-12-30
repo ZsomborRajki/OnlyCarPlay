@@ -103,6 +103,14 @@ int dipo_read(u32 addr, void *dst, u32 n)
   return ok;
 }
 
+HANDLE dipo_process(void)
+{
+  sys_lock_enter(&dipo_lock);
+  HANDLE h = dipo_proc;
+  sys_lock_leave(&dipo_lock);
+  return h;
+}
+
 u32 dipo_u32(u32 addr)
 {
   u32 v = 0;

@@ -38,6 +38,7 @@ SOURCES = (
     "gl_view.c",
     "cluster.c",
     "dipo.c",
+    "into.c",
     "ring.c",
     "touch.c",
     "carplay.c",
@@ -90,14 +91,14 @@ def build_binary():
     objdir.mkdir(parents=True, exist_ok=True)
 
     def compile_one(name):
-        src = SRC / name
+        src = name if isinstance(name, Path) else SRC / name
         obj = objdir / (src.stem + ".o")
         compiler = tc.cxx + ["-nostdinc++", "-Wno-unused-command-line-argument"] + tc.cxxflags if src.suffix == ".cpp" else tc.cc
-        extra = ["-mfpu=neon"] if name == "map_rows.c" else []
+        extra = ["-mfpu=neon"] if src.name == "map_rows.c" else []
         subprocess.run(compiler + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 
-    sources = SOURCES + (("diag.c",) if DIAG else ())
+    sources = SOURCES + (("diag.c",) if DIAG else ()) + (CORE / "core" / "inside.c",)
     with ThreadPoolExecutor() as pool:
         objects = list(pool.map(compile_one, sources))
     return tc.link(CONF["ViewProcess"], objects + decoder, ["coredll", "qt"])
