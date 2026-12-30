@@ -89,11 +89,11 @@ static int name_finger(void)
   return touch_prepare() && touch_name_finger(sample_finger, sample_time);
 }
 
-static u32 live_offer(const u8 *descriptor, u32 bytes)
+static u32 live_offer(const u8 *descriptor, u32 bytes, u32 now)
 {
   u32 one = 1, mail = 0;
   if (bytes != SCREEN_BYTES || !descriptor || dipo_st.session > 1) return 0;
-  if (into_ready(GetTickCount()) != 1 || !(mail = into_mail())) return 0;
+  if (into_ready(now) != 1 || !(mail = into_mail())) return 0;
   if (!dipo_write(into_at + (u32)__builtin_offsetof(inside, screen), descriptor, SCREEN_BYTES)) return 0;
   if (!dipo_write(into_at + (u32)__builtin_offsetof(inside, pinch), &one, 4)) return 0;
   if (!dipo_write(mail + (u32)__builtin_offsetof(pinch_mail, live), &one, 4)) return 0;

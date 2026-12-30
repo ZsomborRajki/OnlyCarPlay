@@ -4,9 +4,9 @@ Minimal, open-source native full-screen Apple CarPlay viewer for Volvo Sensus IH
 
 > **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay and OpenGL ES 3.0. Not affiliated with Volvo Cars or Apple.
 
-## v1.2.6 for IHU 3.2
+## v1.3.0 for IHU 3.2
 
-Update through **Homebrew** or [download the v1.2.6 USB package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6/iPlayView_v1.2.6.vbf). Version code 14 upgrades v1.2.5 and the 1.2.6 betas. [v1.2.5](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.5) remains available for rollback.
+Update through **Homebrew** or [download the v1.3.0 USB package](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.3.0/iPlayView_v1.3.0.vbf). Version code 15 upgrades v1.2.6. [v1.2.6](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6) remains available for rollback.
 
 This release uses the [CarPlay Core approach](https://github.com/nis057489/Sensus-CarPlay-Core/pull/5) to keep iPlayView in fullscreen when connecting an iPhone by USB or through a wireless adapter. The factory receiver continues to handle CarPlay.
 
@@ -14,18 +14,17 @@ The reversing camera keeps priority. When Home dismisses the camera and Sensus s
 
 The Homebrew build disables performance monitoring, graphics probes and experimental writes to uncached driver display buffers. See the [diagnostic guide](docs/graphics-diagnostic.md) for separate test builds.
 
-## Driver display development build
+## Driver display
 
-This branch leaves the driver display under Volvo control when no separate map is available. The center screen stays on the hardware decoder. **There is no live iPhone map source in this build.** The independent player currently receives H.264 video only in the ARM tests. See [driver map status and verification](docs/driver-map.md) for the setup, limits and remaining work on [#95](https://github.com/ZsomborRajki/iPlayView/issues/95).
+v1.3.0 removes center-screen mirroring and leaves the driver display under Volvo control. The independent map player runs with recorded H.264 in the ARM emulator. A live iPhone map feed is still pending. See [driver map status and verification](docs/driver-map.md) for the remaining work on [#95](https://github.com/ZsomborRajki/iPlayView/issues/95).
 
-## Pinch-to-zoom development
+## Experimental pinch-to-zoom
 
-The ARM emulator exercises native two-contact reports for [#96](https://github.com/ZsomborRajki/iPlayView/issues/96). The packaged app offers two contacts through the injected CarPlay library code when the phone connects at the USB prompt, and the library's report hook delivers them on its own thread. This happens automatically, with no switch or two-finger Home gesture. Parked IHU verification is still required. See [touch support and parked verification](docs/pinch.md).
+On IHU build `4971FD1F`, iPlayView automatically offers native two-finger input when the phone connects at the full-screen USB prompt. To use factory single touch, connect the phone to factory CarPlay before opening iPlayView. Actual zoom in CarPlay maps still needs parked IHU verification. See [touch support and parked verification](docs/pinch.md) for [#96](https://github.com/ZsomborRajki/iPlayView/issues/96).
 
 ## Features
 
 - **Full-screen launch**: Opening iPlayView requests full screen (`748 x 856` at up to 60 fps) and starts CarPlay when Sensus grants it.
-- The 12.3-inch driver display automatically uses a separate map when a provider supplies valid frames. The 8-inch display remains under Volvo control.
 - **Clean Sensus handoff**: Pauses playback for the reversing camera, calls and popups. On exit, iPlayView restores the factory display, touch and cluster settings.
 - **Bare-metal native binary**: Compiled with Zig's Clang/LLVM at `-O2 -nostdlib` for Windows CE 7 ARMv7 Thumb-2.
 
@@ -52,11 +51,11 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a standalone USB package as installable on other generations when the repository listing is unavailable. Confirm your unit is IHU 3.2 before using USB installation.
 
-1. Download [`iPlayView_v1.2.6.vbf`](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6/iPlayView_v1.2.6.vbf). To build this development version locally after [local setup](#build-and-test-locally), run the following command.
+1. Download [`iPlayView_v1.3.0.vbf`](https://github.com/ZsomborRajki/iPlayView/releases/download/v1.3.0/iPlayView_v1.3.0.vbf). To build the package locally after [local setup](#build-and-test-locally), run the following command.
    ```sh
-   build/tools/bin/python build.py usb CF
+   build/tools/bin/python build.py usb CI
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.6-map-dev.vbf`.
+   This creates `build/iplayview/usb/iPlayView_v1.3.0.vbf`.
 2. Copy the selected VBF to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
 4. Select the same file to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
@@ -103,7 +102,7 @@ python3 -m venv build/tools
 build/tools/bin/python -m pip install -r requirements-dev.txt
 
 build/tools/bin/python build.py
-build/tools/bin/python build.py usb CF
+build/tools/bin/python build.py usb CI
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_page.py build/iplayview/screens
 build/tools/bin/python tests/test_unit.py
@@ -117,7 +116,7 @@ The Unicorn speed test reports work per second while idle and per frame during p
 
 See [frame scheduling measurements](docs/frame-delay.md) for ring-to-draw latency, skipped pictures and draw cadence under bursts, delayed fences and decoder backlog.
 
-The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CG`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
+The Homebrew package has no performance monitoring or graphics probes. For playback timings, use `IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CJ`. The performance build includes a manual **Export report to USB** action. It skips the separate graphics tests even if both build flags are set. See the [diagnostic guide](docs/graphics-diagnostic.md) for collection steps, startup checkpoints and the graphics-only configuration.
 
 Diagnostics use fixed-size in-memory histograms and counters with `QueryPerformanceCounter` (falling back to `GetTickCount`) and write a bounded summary (up to 16 KiB, with no phone content or per-frame writes) to `\HDD3\Qt\0x000000E5\data\diag.txt` once when a session ends or on exit. Reports time center playback, map decoding, conversion and display updates separately. Run `build/tools/bin/python tests/test_diag.py` to check both diagnostic modes and restore the normal build.
 

@@ -8,7 +8,7 @@ typedef struct {
 enum { CONTACT_MS = 150 };
 
 typedef struct {
-  u32 (*offer)(const u8 *descriptor, u32 bytes);
+  u32 (*offer)(const u8 *descriptor, u32 bytes, u32 now);
   int (*accepted)(u32 connection);
   int (*report)(u32 connection, const u8 *data, u32 bytes);
   void (*close)(u32 connection);
@@ -17,7 +17,7 @@ typedef struct {
 extern touch_provider multitouch;
 
 void pinch_init(void);
-void pinch_poll(int waiting, u32 previous_session);
+void pinch_poll(int waiting, u32 previous_session, u32 now);
 void pinch_suspend(void);
 void pinch_close(void);
 u32 pinch_connection(void);

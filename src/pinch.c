@@ -99,14 +99,14 @@ void pinch_suspend(void)
   } else if (dipo_st.session <= 1) pinch_close();
 }
 
-void pinch_poll(int waiting, u32 previous_session)
+void pinch_poll(int waiting, u32 previous_session, u32 now)
 {
   if (!multitouch.offer || !multitouch.accepted || !multitouch.report || !multitouch.close) return;
   if (dipo_bld->sum != 0x4971FD1Fu || dipo_st.session > 4) {
     pinch_close();
   } else if (dipo_st.session <= 1) {
     if (previous_session > 1 || !waiting) pinch_close();
-    if (waiting && !pending) pending = multitouch.offer(descriptor, sizeof descriptor);
+    if (waiting && !pending) pending = multitouch.offer(descriptor, sizeof descriptor, now);
   } else if (dipo_st.session == 2) {
     /* A pending offer follows setup. An accepted token belongs to the previous phone. */
     if (pinch_connection()) pinch_close();
