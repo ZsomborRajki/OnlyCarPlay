@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from frame_trace import FrameTrace
+from work_profile import WorkProfile
 
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
@@ -319,6 +320,8 @@ def run(t, result=None):
     global current, stop
     work["wakes"] += not t.foreign
     t.wakes += 1
+    if work_profile and not t.foreign:
+        work_profile.wakes[t] += 1
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -395,6 +398,7 @@ owned_mutexes = {}
 owner_handoffs = []
 process_scans = []
 work = dict.fromkeys(("wakes", "calls", "gl", "copied", "looks", "redraws", "code"), 0)
+work_profile = WorkProfile(uc.mem_read) if STORY in ("speed", "speed8") else None
 trace_timing = STORY in ("speed", "speed8", "frame_delay", "frame_delay8")
 track_frames = trace_timing or STORY in ("frame_schedule", "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_splitcfg_short", "backlog_nokey")
 outputs, renders, flips = [], [], []
@@ -665,6 +669,8 @@ def on_call(_uc, at, _size, _):
     r = 0
     if n not in ("EnterCriticalSection", "LeaveCriticalSection"):
         work["calls"] += 1
+    if work_profile:
+        work_profile.calls[current, n] += 1
     if n.startswith("gl"):
         work["gl"] += 1
     if n.startswith("omx."):
@@ -701,6 +707,8 @@ def on_call(_uc, at, _size, _):
     elif n == "memcpy":
         dst, src, count = arg(0), arg(1), arg(2)
         work["copied"] += count
+        if work_profile:
+            work_profile.copies[current, "system", uc.reg_read(UC_ARM_REG_LR), count] += 1
         uc.mem_write(dst, bytes(uc.mem_read(src, count)))
         if Direct.direct_draws > 0 and count == 748:
             Direct.memcpy_after_direct += 1
@@ -11471,12 +11479,16 @@ frame_delay8 = frame_delay
 
 
 def speed():
-    def on_block(_uc, _at, size, _):
+    def on_block(_uc, at, size, _):
         work["code"] += size
+        work_profile.blocks[current, at, size] += 1
+        if at in loops:
+            work_profile.copies[current, "own loop", uc.reg_read(UC_ARM_REG_LR), arg(2)] += 1
 
     def measure(name, ms):
         for k in work:
             work[k] = 0
+        work_profile.clear()
         outputs.clear()
         renders.clear()
         flips.clear()
@@ -11501,7 +11513,9 @@ def speed():
             cluster_writes=len(flips),
         )
         print("count", name, json.dumps(got))
+        work_profile.report(name, got["came"], got["seconds"])
 
+    loops = work_profile.name.loops
     image_size = (struct.unpack_from("<I", exe, opt + 56)[0] + 0xFFF) & ~0xFFF
     uc.hook_add(UC_HOOK_BLOCK, on_block, begin=base, end=base + image_size - 1)
     start(initial_state=3, wait_ms=600)
