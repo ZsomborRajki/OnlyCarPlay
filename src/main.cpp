@@ -60,6 +60,7 @@ extern "C" int ihu_main(void)
   g_data_dir = data_dir;
   sys_init();
   build_args(&args);
+  bool by_unit = args.argc > 5 && args.argv[5][0] == '1';
 
   wsprintfW(path, L"%sqml\\main.qml", app_dir);
   carplay_start();
@@ -75,7 +76,7 @@ extern "C" int ihu_main(void)
     view->quickWindow()->setClearBeforeRendering(true);
   }
 
-  Shell *shell = shell_create(view);
+  Shell *shell = shell_create(view, by_unit);
   if (!shell) {
     carplay_shutdown();
     return 1;
@@ -95,5 +96,6 @@ extern "C" int ihu_main(void)
   int cluster_restored = cluster_shutdown(start);
   int carplay_restored = carplay_shutdown();
   if (!rc && (!cluster_restored || !carplay_restored)) rc = 1;
+  if (!rc) shell_confirm_start();
   return rc;
 }
