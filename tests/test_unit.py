@@ -4730,7 +4730,7 @@ def camera_in_place():
 def camera_home_twice():
     connected()
     live()
-    for ms in (30, 120, 300, 480, 520, 600, 900):
+    for ms in (30, 120, 200, 260, 300, 340, 380, 420, 450, 480, 520, 600, 900):
         advance(700)
         before = camera_on()
         home_with(3)

@@ -373,7 +373,7 @@ static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
 {
   if (usb_waiting() || usb_phase == USB_ASKED || (usb_phase == USB_PROMPT && dipo_st.session == 2)) return 4;
   if (draining || reset_pending) return 10;
-  if (!ready || (!active && !wanted)) return 100;
+  if (!ready || (!active && !wanted)) return camera_back >= CAMERA_OVER ? ACTIVE_POLL_MS : 100;
   if (!wait_for_poll || !wanted || ending || dipo_st.stream) return 4;
   u32 elapsed = GetTickCount() - looked;
   return elapsed < ACTIVE_POLL_MS ? ACTIVE_POLL_MS - elapsed : 0;
@@ -544,7 +544,7 @@ poll_again:
     if ((usb_phase == USB_PROMPT && dipo_st.session == 2 && dipo_u32(DIPO_SESSION) != 2) ||
         ((usb_waiting() || usb_phase == USB_ASKED) && !dipo_st.stream &&
          dipo_u32(dipo_st.screen + 0x1C) != OWNER_PHONE)) looked = now - 250;
-    if (recheck || (active && dipo_ipc_news(now)) || now - looked >= ((active || !ready) ? ACTIVE_POLL_MS : 250u)) {
+    if (recheck || (active && dipo_ipc_news(now)) || now - looked >= ((active || !ready || camera_back >= CAMERA_OVER) ? ACTIVE_POLL_MS : 250u)) {
       looked = now;
       if (!ready) {
         if (dipo_is_alive()) dipo_poll_cover();
