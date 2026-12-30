@@ -66,10 +66,9 @@ static int known(int i)
   for (u32 k = 0; k < LIBRARY[i].parts; k++)
     for (u32 at = lib + LIBRARY[i].code[k].at, left = LIBRARY[i].code[k].words, n; left; at += n * 4, left -= n) {
       n = left < 64 ? left : 64;
-      if (!dipo_read(at, w, n * 4)) { LOGE("[inside] the library cannot be read at %x", at); return 0; }
+      if (!dipo_read(at, w, n * 4)) return 0;
       for (u32 j = 0; j < n; j++) sum = (sum ^ w[j]) * 0x01000193u;
     }
-  if (sum != LIBRARY[i].sum) LOGE("[inside] this DipoClient.dll is another one: %x. Nothing is changed", sum);
   return sum == LIBRARY[i].sum;
 }
 
@@ -85,7 +84,7 @@ static void attach(void)
   if (!server || (hook[0] == copy && hook[2] == session)) return;
   if ((hook[0] != own_copy && hook[0] != copy) || (hook[2] != own_session && hook[2] != session)) return;
 
-  if (dipo_write(AT(key_wanted), &none, 4) && dipo_write(AT(client_session), &none, 4) && dipo_write(AT(fingers), &none, 4) && dipo_write(server + SERVER_SESSION, &session, 4) && dipo_write(server + SERVER_COPY, &copy, 4)) LOG("[inside] in place, in the server at %x", server);
+  (void)(dipo_write(AT(key_wanted), &none, 4) && dipo_write(AT(client_session), &none, 4) && dipo_write(AT(fingers), &none, 4) && dipo_write(server + SERVER_SESSION, &session, 4) && dipo_write(server + SERVER_COPY, &copy, 4));
 }
 
 u32 into_room(u32 bytes)
@@ -109,13 +108,12 @@ static int install(void)
   }
   if (which == LIBRARIES) {
     u32 thunk[4] = { 0 }, head[3] = { 0 };
-    if (!dipo_read(hook[0], thunk, 16) || thunk[0] != 0xE59FC000 || !dipo_read(thunk[2], head, 12) || head[0] >> 8 != INSIDE_MAGIC >> 8) { LOGE("[inside] another library, or another program is there already: %x", hook[0]); return INTO_OTHER; }
+    if (!dipo_read(hook[0], thunk, 16) || thunk[0] != 0xE59FC000 || !dipo_read(thunk[2], head, 12) || head[0] >> 8 != INSIDE_MAGIC >> 8) return INTO_OTHER;
     lib = head[2];
     for (which = 0; which < LIBRARIES; which++) if (dipo_read(lib + LIBRARY[which].at.client, &theirs, 4) && theirs == client) break;
     if (which == LIBRARIES) return INTO_OTHER;
     into_has_map = LIBRARY[which].map;
-    if (head[0] == INSIDE_MAGIC) { into_at = thunk[2]; LOG("[inside] it is in DiPO.exe already, at %x", into_at); return 1; }
-    LOG("[inside] an older one is in DiPO.exe, it is replaced");
+    if (head[0] == INSIDE_MAGIC) { into_at = thunk[2]; return 1; }
 
     u32 copy = lib + LIBRARY[which].at.copy, session = lib + LIBRARY[which].at.made;
     if (!known(which)) return INTO_OTHER;
@@ -134,7 +132,7 @@ static int install(void)
   if (!flush || !mine || !back) goto end;
   for (int i = 0; i < DOES; i++) if (!(p->does[i] = (u32)sys_sym(DOES_NAME[i].net ? ws : core, DOES_NAME[i].name))) goto end;
   u32 at = into_room(front);
-  if (!at) { LOGE("[inside] no memory in DiPO.exe, error %u", GetLastError()); goto end; }
+  if (!at) goto end;
   p->magic = INSIDE_MAGIC; p->bytes = front; p->lib = lib; p->at = LIBRARY[which].at; p->input = dipo_bld->input;
   p->reader = at + (u32)__builtin_offsetof(inside, thunk[HOOK_READER]);
   for (int i = 0; i < HOOKS; i++) {
@@ -144,8 +142,7 @@ static int install(void)
   p->listener = p->conn = ~0u;
   memcpy(p->screen, SCREEN, sizeof SCREEN);
   memcpy(mine + data, (const void *)from, code);
-  LOG("[inside] going into DiPO.exe: %u bytes of code, all of it %u KB at %x; the library at %x", code, front >> 10, at, lib);
-  if (!dipo_write(at, mine, front) || !dipo_read(at, back, front) || memcmp(mine, back, front)) { LOGE("[inside] it did not arrive whole"); goto end; }
+  if (!dipo_write(at, mine, front) || !dipo_read(at, back, front) || memcmp(mine, back, front)) goto end;
   flush(dipo_process(), (void *)at, front);
   into_at = at;
   is = 1;

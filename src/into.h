@@ -1,9 +1,6 @@
 #pragma once
 #include "types.h"
 
-#define LOG(...) ((void)0)
-#define LOGE(...) ((void)0)
-
 #ifdef __cplusplus
 extern "C" {
 #endif
