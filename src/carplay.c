@@ -89,6 +89,13 @@ int carplay_usb_return_state(void)
   return session >= 3 && status == SAID_CARPLAY ? USB_RETURN_NATIVE : USB_RETURN_CONNECTING;
 }
 
+int carplay_usb_grant_valid(void)
+{
+  if (ending || carplay_busy || carplay_link != CARPLAY_LINK_PHONE || carplay_live < 0) return 0;
+  u32 session = dipo_u32(DIPO_SESSION);
+  return (session == 3 || session == 4) && dipo_status_available(dipo_u32(DIPO_STATUS));
+}
+
 static void mark_restore_failed(void)
 {
   wanted = 0;

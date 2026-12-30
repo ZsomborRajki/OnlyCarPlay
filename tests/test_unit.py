@@ -19,6 +19,8 @@ STORIES = [
     "boot_wait", "full_rate",
     "usb_hidden", "usb_tile", "usb_staged", "usb_silent", "usb_denied", "usb_home", "usb_cancel",
     "usb_connecting_home", "usb_manual", "usb_preconnected",
+    "usb_resize", "usb_split_grant", "usb_grant_unplug", "usb_split_unplug", "usb_expired_grant",
+    "usb_grant_tile", "usb_grant_cancel", "usb_grant_reconnect",
     "usb_camera", "usb_call", "usb_popup", "usb_unplug", "usb_other", "usb_live", "usb_timeout",
     "allocations", "allocations8", "allocation_failures", "allocation_recovery",
     "autolaunch_late_grant",
@@ -2338,6 +2340,12 @@ def boot_wait():
           until(lambda: props["live"] == 2 and "at" in drawn, 5000) and len(requests) == 1, props)
 
 
+def usb_partial_layout():
+    global layout
+    layout = (10, 56, 748, 480, 10, 56, 4)
+    emit("notifyDidSetWidgetState()")
+
+
 def usb_takeover():
     global layout
     if STORY == "usb_preconnected":
@@ -2359,6 +2367,9 @@ def usb_takeover():
         Car.connect()
     if STORY == "usb_live":
         live()
+    if STORY == "usb_resize":
+        usb_partial_layout()
+        advance(100)
     if STORY == "usb_silent":
         layout = LAYOUTS[2]
     elif STORY in ("usb_connecting_home", "usb_staged"):
@@ -2410,6 +2421,33 @@ def usb_hidden():
           not Car.says and Car.stream and not Cluster.active(), (requests, props, Car.says))
     if STORY == "usb_denied":
         return
+    if STORY == "usb_grant_tile":
+        place(3)
+        advance(1200)
+        check("a grant through the tile does not repeat the fullscreen request", len(requests) == 1, requests)
+    if STORY in ("usb_split_grant", "usb_split_unplug"):
+        usb_partial_layout()
+        advance(1000)
+        check("partial bounds cannot start playback or trigger another request",
+              not props["requested"] and not Car.says and len(requests) == 1, (props, requests))
+    if STORY in ("usb_grant_unplug", "usb_split_unplug", "usb_expired_grant", "usb_grant_cancel", "usb_grant_reconnect"):
+        if STORY == "usb_expired_grant":
+            advance(6000)
+        elif STORY == "usb_grant_cancel":
+            press(2, 0)
+        else:
+            Car.unplug()
+            if STORY == "usb_grant_reconnect":
+                advance(700)
+                Car.connect()
+                advance(700)
+        writes = len(Car.written)
+        place(4)
+        advance(1500)
+        check("a stale grant leaves stock settings and playback alone",
+              not props["requested"] and picture_size() == Car.UNIT and len(Car.written) == writes
+              and not Car.says and len(requests) == 1, (props, Car.written[writes:], requests))
+        return
     place(4)
     check("fullscreen playback starts without reopening the app",
           until(lambda: props["live"] == 2 and "at" in drawn, 6500) and
@@ -2420,6 +2458,8 @@ def usb_hidden():
 
 
 usb_tile = usb_staged = usb_silent = usb_denied = usb_manual = usb_hidden
+usb_resize = usb_split_grant = usb_grant_unplug = usb_split_unplug = usb_expired_grant = usb_hidden
+usb_grant_tile = usb_grant_cancel = usb_grant_reconnect = usb_hidden
 
 
 def full_rate():
