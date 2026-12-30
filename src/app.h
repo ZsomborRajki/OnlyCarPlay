@@ -68,6 +68,7 @@ extern volatile int carplay_live;
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 
 void carplay_start(void);
+void carplay_enable(void);
 int carplay_requested(void);
 int carplay_stopping(void);
 int carplay_is_connecting(void);
@@ -88,6 +89,9 @@ enum {
 enum { USB_DEPARTURE = 1, USB_DECISION, USB_RECOVERY, USB_GRANT };
 int carplay_usb_return_state(unsigned layout, int *native_page);
 int carplay_usb_release_pending(void);
+int carplay_usb_reconnecting(void);
+int carplay_usb_verify_pending(void);
+void carplay_usb_confirm_full(void);
 int carplay_usb_grant_valid(int stream_required, int require_phone_owner);
 void carplay_touch_press(u32 point);
 int carplay_can_reset(void);

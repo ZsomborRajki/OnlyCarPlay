@@ -14,7 +14,7 @@
         id: exportButton
         objectName: "exportButton"
         parent: box
-        visible: !view.stopping && view.live <= 0 && (view.full ||
+        visible: !view.stopping && !view.reconnecting && view.live <= 0 && (view.full ||
                  (view.compact && view.car < 0 && !action.enabled))
         enabled: view.reportStatus !== 1
         x: view.compact ? action.x : 36

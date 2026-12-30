@@ -1,10 +1,12 @@
 # Collect a diagnostic report on IHU 3.2
 
-The [beta.4 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.4) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
+The [beta.5 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.5) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
 
 ## Compare the beta builds
 
 Start with `-perf`. While parked, let the connection prompt appear, then connect the phone or adapter. Note whether a first picture appears, whether the factory screen takes over and whether the app returns on its own. A camera, call or deliberate Home action should take priority. If needed, reopen the app manually. Save a separate report for each connection method.
+
+For the adapter, keep it powered when its loading screen disappears. Note whether the connecting message stays visible and whether video returns without a tap. If the factory page opens, note its appearance and wait about 10 seconds before reopening iPlayView manually. For a separate cold-start check, open iPlayView with the phone already connected. Record the negotiated resolution for that run.
 
 The optional `-perf-uncached` build permits direct conversion for otherwise eligible buffers with protection 0x204. Compare `cluster_bgra`, `mirror_convert`, flip intervals and center latency with `-perf` using the same phone, changing content and resolution for about 90 seconds per build. A higher direct count alone does not demonstrate a speedup.
 
@@ -50,6 +52,14 @@ The rolling `handoff` lines survive normal app restarts independently of the two
 | 37 | Old layout | New layout observed without Will | Previous app visibility flag |
 | 38 | Phone session state at playback start | Menu status | Stream flag |
 | 39 | Owner before display claim | Menu status | Stream flag |
+| 40 | Session at start of reconnection wait | Menu status | Stream flag |
+| 41 | Replacement session observed | Menu status | Stream flag |
+| 42 | Milliseconds since release | Confirmed fullscreen layout | Reserved |
+| 43 | Session before resuming | Menu status | Stream flag |
+| 44 | Milliseconds since release | New video height | Reserved |
+| 45 | Milliseconds since release | Session | Reason the wait ended without video |
+
+After the loading picture, look for event 40. Event 41 means the worker saw a possible replacement session or stream. Event 42 confirms the fullscreen layout. At event 43, a stream flag of 1 means the app is trying to use an existing stream. A flag of 0 means it is requesting video after a new handshake. Event 44 confirms that a fresh picture reached the app. If event 45 appears instead, keep its reason and the nearby layout events. Continuous adapter power alone cannot tell us whether the CarPlay session changed.
 
 Layout 7 was observed when Sensus left fullscreen on the test unit. Its platform meaning is unconfirmed. Geometry is captured on entry, change and departure. Values use unsigned 32-bit encoding. Visibility is the app's window setting. Event 36 marks an orderly return from the Qt event loop. Compare it with the most recent layout and recovery events from the same launch.
 
@@ -57,7 +67,7 @@ Recovery states are 0 inactive, 1 waiting, 2 connecting, 3 early video, 4 native
 
 For a layout 7 handoff, find `event=1 from=4 to=7` and the following decision in event 2. A transition to recovery state 5 in event 3 means the app asked Sensus for fullscreen. Event 4 with `to=1` means the app accepted a fullscreen grant. If event 36 follows a request with no grant, the app left the event loop before recording a grant. Layout numbers and recovery states are separate, so a layout of 7 alone says nothing about whether video was streaming.
 
-The startup section records the first occurrence of each stage per process. `usb_wait` means the app became hidden before it saw a connection. `usb_connecting` records connection progress. `usb_early_live` means a brief first picture preceded the handoff. Look for `usb_native`, then `usb_request` and `usb_grant` to see whether native video started, iPlayView asked for fullscreen and Sensus granted it. A recovery can also end with `usb_expired` or `usb_cancel`. These markers describe the handoff and do not diagnose the factory decoder’s colors.
+The startup section records the first occurrence of each stage per process. `discovery` marks the early read-only startup step before Qt. `early_phone` indicates a connected phone was observed during that step. Its absence is normal when the phone connects later. `worker` marks the point when normal processing can begin after QML setup. `usb_wait` means the app became hidden before it saw a connection. `usb_connecting` records connection progress. `usb_early_live` means a brief first picture preceded the handoff. Look for `usb_native`, then `usb_request` and `usb_grant` to see whether native video started, iPlayView asked for fullscreen and Sensus granted it. A recovery can also end with `usb_expired` or `usb_cancel`. These markers describe the handoff and do not diagnose the factory decoder’s colors.
 
 ### Read center display timings
 
@@ -86,7 +96,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-Use `iPlayView_v1.2.6-beta.4-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.4-graphics` and the last reads `report_complete=1`.
+Use `iPlayView_v1.2.6-beta.5-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.5-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -101,7 +111,7 @@ Use `iPlayView_v1.2.6-beta.4-graphics.vbf` only when investigating graphics supp
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BL
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BO
 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 
