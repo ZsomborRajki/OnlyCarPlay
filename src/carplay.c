@@ -135,7 +135,7 @@ static int same_identity(const dipo_state *before)
          before->session == dipo_st.session && before->screen == dipo_st.screen && before->input == dipo_st.input;
 }
 
-static void update_camera(u32 now, int was_showing)
+__attribute__((noinline)) static void update_camera(u32 now, int was_showing)
 {
   int previous = cam_state;
   if (carplay_link != CARPLAY_LINK_PHONE || !dipo_st.screen || !dipo_st.input ||
@@ -155,7 +155,6 @@ static void update_camera(u32 now, int was_showing)
     cam_state = CAM_NONE;
   }
   if (previous != cam_state) diag_handoff(DIAG_CAMERA_STATE, cam_state, dipo_st.status, dipo_st.owner);
-  active_before_sync = 0;
 }
 
 int carplay_camera_return_ready(void)
@@ -414,12 +413,13 @@ static int camera_transition(u32 now)
 
 static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
 {
-  if (layout_changing && camera_transition(GetTickCount())) return 4;
   if (usb_waiting() || usb_phase == USB_ASKED || (usb_phase == USB_PROMPT && dipo_st.session == 2)) return 4;
   if (draining || reset_pending) return 10;
   if (!ready || (!active && !wanted)) return 100;
   if (!wait_for_poll || !wanted || ending || dipo_st.stream) return 4;
-  u32 elapsed = GetTickCount() - looked;
+  u32 now = GetTickCount();
+  if (camera_transition(now)) return 4;
+  u32 elapsed = now - looked;
   return elapsed < ACTIVE_POLL_MS ? ACTIVE_POLL_MS - elapsed : 0;
 }
 
@@ -648,11 +648,15 @@ observed:
       }
     }
     if (!ready || !active || !wanted || ending || draining) continue;
-    if (polled && (live_open || cam_state)) update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
-    if (camera_returning && (!cam_state || cam_state == CAM_ACTIVE ||
-        (polled && dipo_u32(dipo_st.screen + 0x58) != SAID_CARPLAY))) {
-      wanted = 0;
-      continue;
+    if (polled && (live_open || cam_state)) {
+      if (cam_state || dipo_st.status == SAID_CAMERA)
+        update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
+      active_before_sync = 0;
+      if (camera_returning && (!cam_state || cam_state == CAM_ACTIVE ||
+          dipo_u32(dipo_st.screen + 0x58) != SAID_CARPLAY)) {
+        wanted = 0;
+        continue;
+      }
     }
     if (away && (!cam_state || (!displaced && cam_state == CAM_ACTIVE && !dipo_display_released()))) {
       wanted = 0;
