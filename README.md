@@ -2,7 +2,7 @@
 
 Minimal, open-source native full-screen Apple CarPlay viewer and 12.3-inch driver display mirror for Volvo Sensus IHU 3.2 head units.
 
-> **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay. Not affiliated with Volvo Cars or Apple.
+> **Use at your own risk.** Installing unofficial software can damage your head unit. Requires **Sensus IHU 3.2** with factory wired Apple CarPlay and OpenGL ES 3.0. Not affiliated with Volvo Cars or Apple.
 
 ## Features
 
@@ -17,7 +17,7 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 ### Prerequisites
 
-- A Volvo SPA head unit running **Sensus IHU 3.2** with working factory Apple CarPlay.
+- A Volvo SPA head unit running **Sensus IHU 3.2** with working factory Apple CarPlay and an OpenGL ES 3.0 context in Qt. For units without ES 3, keep [v1.2.3](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.3).
 - **Homebrew** ([aaayd/SPAppstore](https://github.com/aaayd/SPAppstore/tree/main)) installed on the head unit. If you do not have it yet, follow the install instructions in the [SPAppstore README](https://github.com/aaayd/SPAppstore/tree/main#install) using the latest release.
 
 ### Option 1: Direct from Homebrew (recommended)
@@ -34,14 +34,14 @@ The recommended way to install, update, and remove **iPlayView** is through [SPA
 
 The repository listing restricts iPlayView to IHU 3.2. Homebrew can show a standalone USB package as installable on other generations when the repository listing is unavailable. Confirm your unit is IHU 3.2 before using USB installation.
 
-1. Download `iPlayView_v1.2.3.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
+1. Download `iPlayView_v1.2.4.vbf` from [Releases](https://github.com/ZsomborRajki/iPlayView/releases/latest), or build it locally:
    ```sh
-   build/tools/bin/python build.py usb AS
+   build/tools/bin/python build.py usb AV
    ```
-   This creates `build/iplayview/usb/iPlayView_v1.2.3.vbf`.
-2. Copy `iPlayView_v1.2.3.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
+   This creates `build/iplayview/usb/iPlayView_v1.2.4.vbf`.
+2. Copy `iPlayView_v1.2.4.vbf` to the **root** of a **FAT32** USB stick (not inside a subfolder).
 3. Plug the USB stick into the car and open **Homebrew** -> **Repositories** -> **Install from USB**.
-4. Select `iPlayView_v1.2.3.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
+4. Select `iPlayView_v1.2.4.vbf` to install. Homebrew keeps any replaced version so you can roll back or remove it later from **Installed**.
 
 > **Note:** `iPlayView` uses its own PackageID (`0x000000E5`) and PartNumber (`49000229AA`), so it does not conflict with other apps in Homebrew.
 
