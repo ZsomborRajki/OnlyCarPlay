@@ -88,6 +88,9 @@ extern "C" int ihu_main(void)
   carplay_start();
   diag_checkpoint(DIAG_EVENT_LOOP);
   int rc = QGuiApplication::exec();
+#if IPLAYVIEW_DIAG
+  diag_handoff(DIAG_LOOP_EXIT, carplay_requested(), carplay_busy, rc);
+#endif
   diag_checkpoint(DIAG_SHUTDOWN);
   u32 start = GetTickCount();
   view->window()->hide();
