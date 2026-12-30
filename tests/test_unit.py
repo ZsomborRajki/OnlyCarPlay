@@ -2711,7 +2711,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
         if Library.there:
             Library.server()
     if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
-        "reopen_cluster", "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster",
+        "reopen_cluster", "boot_worker_failed", "boot_touch_failed", "autolaunch", "speed", "speed8", "popupshort", "popupwrap", "unplugcluster",
         "frame_delay", "frame_delay8",
     ):
         Map.install()
@@ -2867,10 +2867,11 @@ boot_during = boot_empty = boot_unplug = boot_rival = boot_replaced = boot_camer
 
 def boot_worker_failed():
     start(initial_state=4, wait_ms=100)
-    check("nothing is touched while a thread cannot be started", props["car"] == -1 and not props["requested"] and
+    check("nothing is touched while a thread cannot be started", props["car"] == 0 and not props["requested"] and
           "CarPlayCoreOwner" not in owned_mutexes and not Car.written and not Car.says, props)
     check("it is tried again", until(lambda: not thread_fails, 2000))
     comes_back("a thread that could not be started", 9000, plug=True)
+    check("and so is the map", until(Cluster.active, 3000))
 
 
 boot_touch_failed = boot_worker_failed

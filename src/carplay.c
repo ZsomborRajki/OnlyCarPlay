@@ -990,10 +990,7 @@ void carplay_enable(void)
 {
   if (shell_ready) return;
   if (!worker_started) worker_started = sys_spawn_thread(carplay_worker, 128 * 1024, 249);
-  if (!worker_started || !touch_start(&ending, &live_since)) {
-    carplay_link = CARPLAY_LINK_CLOSED;
-    return;
-  }
+  if (!worker_started || !touch_start(&ending, &live_since)) return;
   __atomic_store_n(&shell_ready, 1, __ATOMIC_RELEASE);
   ring_wake();
 }
