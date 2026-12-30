@@ -1,6 +1,6 @@
 # Collect a diagnostic report on IHU 3.2
 
-The [beta.3 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.3) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
+The [beta.4 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.4) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
 
 ## Compare the beta builds
 
@@ -40,8 +40,22 @@ The rolling `handoff` lines survive normal app restarts independently of the two
 | 11 | Wait in ms | Observed owner | Stream stop result |
 | 12 | Release mode | Elapsed ms | Connected release result |
 | 20 | Reserved | Shader preparation in ms | 1 succeeded, 0 deferred to first draw |
+| 30 | Layout before Will | App visibility flag | Pending recovery state |
+| 31 | Layout before Did | Layout after Did | App visibility flag |
+| 32 | X | Y | Layout |
+| 33 | Width | Height | Layout |
+| 34 | Secondary X | Secondary Y | Layout |
+| 35 | Old visibility flag | New visibility flag | Layout |
+| 36 | Playback requested | Busy flag | Qt event loop return code |
+| 37 | Old layout | New layout observed without Will | Previous app visibility flag |
+| 38 | Phone session state at playback start | Menu status | Stream flag |
+| 39 | Owner before display claim | Menu status | Stream flag |
+
+Layout 7 was observed when Sensus left fullscreen on the test unit. Its platform meaning is unconfirmed. Geometry is captured on entry, change and departure. Values use unsigned 32-bit encoding. Visibility is the app's window setting. Event 36 marks an orderly return from the Qt event loop. Compare it with the most recent layout and recovery events from the same launch.
 
 Recovery states are 0 inactive, 1 waiting, 2 connecting, 3 early video, 4 native streaming, 5 requested, 6 stale and 7 native page without a stream. Reasons for events 2–4 are 0 allowed, 1 no request, 2 watch inactive, 3 busy, 4 unavailable, 5 established playback, 6 read failed, 7 protected status, 8 disconnected, 9 unsupported layout, 10 expired, 11 cancelled, 12 lost native state, 13 stale, 14 reopened and 15 Home. Release results include 0 success, 8 identity changed, 9 read failed, 10 owner active, 11 stream active, 12 handoff failed, 13 grant timeout and 14 grant changed.
+
+For a layout 7 handoff, find `event=1 from=4 to=7` and the following decision in event 2. A transition to recovery state 5 in event 3 means the app asked Sensus for fullscreen. Event 4 with `to=1` means the app accepted a fullscreen grant. If event 36 follows a request with no grant, the app left the event loop before recording a grant. Layout numbers and recovery states are separate, so a layout of 7 alone says nothing about whether video was streaming.
 
 The startup section records the first occurrence of each stage per process. `usb_wait` means the app became hidden before it saw a connection. `usb_connecting` records connection progress. `usb_early_live` means a brief first picture preceded the handoff. Look for `usb_native`, then `usb_request` and `usb_grant` to see whether native video started, iPlayView asked for fullscreen and Sensus granted it. A recovery can also end with `usb_expired` or `usb_cancel`. These markers describe the handoff and do not diagnose the factory decoder’s colors.
 
@@ -72,7 +86,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-Use `iPlayView_v1.2.6-beta.3-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.3-graphics` and the last reads `report_complete=1`.
+Use `iPlayView_v1.2.6-beta.4-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.4-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -87,7 +101,7 @@ Use `iPlayView_v1.2.6-beta.3-graphics.vbf` only when investigating graphics supp
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BI
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BL
 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 

@@ -27,6 +27,13 @@ STORIES = [
     "usb_brief_staged", "usb_brief_partial", "usb_brief_delayed", "usb_brief_home",
     "usb_black", "usb_black_tile", "usb_black_cancel", "usb_black_stale", "usb_black_stopped",
     "usb_black_silent_stale", "usb_black_partial_stale",
+    "usb7_wired", "usb7_wired_shutdown", "usb7_black", "usb7_stale", "usb7_dongle", "usb7_dongle_shutdown",
+    "usb7_native_will", "usb7_native_resume", "usb7_prepare_will", "usb7_prepare_resume",
+    "usb7_grant_home", "usb7_grant_hidden", "usb7_grant_cancel", "usb7_split_grant",
+    "usb7_drain_unplug", "usb7_drain_stop", "usb7_drain_repeat", "usb7_drain_owner", "usb7_split_owner",
+    "usb7_dongle_late", "usb7_dongle_expired", "usb7_dongle_cancel", "usb7_dongle_established",
+    "usb7_dongle_silent", "usb7_owner_car", "usb7_owner_call", "usb7_owner_lent", "usb7_owner_late", "usb7_owner_screen",
+    "usb7_home", "usb7_camera", "usb7_call", "usb7_unplug", "usb7_cancel", "usb7_other", "usb7_established",
     "usb_grant_call", "usb_grant_camera", "usb_grant_media", "usb_grant_other", "usb_grant_stopped",
     "usb_expired_staged", "usb_cancelled_staged", "usb_grant_transition",
     "allocations", "allocations8", "allocation_failures", "allocation_recovery",
@@ -872,6 +879,9 @@ def on_call(_uc, at, _size, _):
         last_error = 183 if files[r] in Car.shared else 0
     elif n == "MapViewOfFile":
         r = Car.shared[files[arg(0)]]
+        if STORY.startswith("usb7_prepare_") and files[arg(0)] == "DIPOQUEUEMEM":
+            Car.opening_ring = True
+            return pause("ring preparation", now + 100, then=lambda: r)
     elif n == "UnmapViewOfFile":
         assert arg(0) in Car.shared.values()
         r = 1
@@ -1775,6 +1785,7 @@ class Car:
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
     release_delay = 0
     grant_delay = 300
+    first_burst = 0
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
@@ -1937,6 +1948,9 @@ class Car:
         def picture():
             if not c.stream:
                 return
+            if c.first_burst and sent[0] == c.first_burst:
+                c.first_burst = 0
+                return
             if STORY in ("readstill", "readstatus", "readclientrace", "readthreadrace",
                           "readsettingsrace", "readtoldrace", "readownerrace", "readnewclient", "readlateclient") and sent[0] >= 10:
                 return
@@ -2021,7 +2035,7 @@ class Car:
                         c.wrapped_key = True
                     c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
                     c.sent_at.append(now)
-            interval = 1000 / c.get(c.TOLD + 0x10)
+            interval = 61 if c.first_burst else 1000 / c.get(c.TOLD + 0x10)
             if STORY == "readresize" and n == 9:
                 interval += 2
             soon_done.append((now + (wait or interval), picture))
@@ -2322,7 +2336,7 @@ def advance(ms):
                 t[1] = now + t[0]
                 w32(SCRATCH + 128, i)
                 call(u32(u32(t[2]) + 24), t[2], SCRATCH + 128)
-        if updates and not exiting and layout[-1] != 2 and now >= Direct.delay_render_until:
+        if updates and not exiting and layout[-1] not in (2, 7) and now >= Direct.delay_render_until:
             updates = 0
             emit("afterRendering()")
             if Direct.withhold_swaps > 0:
@@ -2350,6 +2364,7 @@ LAYOUTS = {
     2: (0, 0, 0, 0, 0, 0, 2),
     3: (8, 320, 748, 576, 8, 499, 3),
     4: (10, 56, 748, 856, 10, 56, 4),
+    7: (0, 0, 0, 0, 0, 0, 7),
 }
 
 
@@ -2888,6 +2903,224 @@ def usb_black():
 
 usb_black_tile = usb_black_cancel = usb_black_stale = usb_black_stopped = usb_black
 usb_black_silent_stale = usb_black_partial_stale = usb_black
+
+
+def usb7_depart():
+    global layout
+    layout = LAYOUTS[7]
+    emit("notifyWillSetWidgetState()")
+    emit("notifyDidSetWidgetState()")
+    return now
+
+
+def usb7_native_will():
+    global layout
+    connected()
+    if STORY.startswith("usb7_prepare_"):
+        Car.opening_ring = False
+        check("the worker is opening the USB ring", until(lambda: Car.opening_ring, 1500))
+    emit("notifyWillSetWidgetState()")
+    advance(500)
+    check("a pending USB layout transition defers the first display claim",
+          not Car.says and not Car.get(Car.SCREEN + 0x1C) and not requests, (Car.says, requests))
+    if STORY.endswith("_resume"):
+        emit("notifyDidSetWidgetState()")
+        check("a confirmed unchanged fullscreen layout permits playback",
+              until(lambda: props["pictureHeight"] == 856, 4000) and not requests, props)
+        return
+    Car.said(3)
+    Car.phone_takes()
+    layout = LAYOUTS[7]
+    emit("notifyDidSetWidgetState()")
+    advance(500)
+    check("native activation during Will prompts one request without an app display claim",
+          len(requests) == 1 and not Car.says and not props["requested"] and
+          Car.stream and picture_size() == Car.UNIT, (props, requests, Car.says))
+
+
+usb7_prepare_will = usb7_prepare_resume = usb7_native_resume = usb7_native_will
+
+
+def usb7_return(departed, dongle=False):
+    advance(591 - (now - departed))
+    check("one request precedes the observed layout 7 shutdown",
+          len(requests) == 1 and departed <= requests[0] < departed + 400 and
+          not props["requested"] and not props["pictureHeight"] and not Cluster.active() and
+          picture_size() == Car.UNIT and Car.says == [3], (props, requests, Car.says))
+    if STORY.endswith("_shutdown"):
+        host_quit()
+        check("a pending request allows Qt to exit cleanly with Sensus still in control",
+              until(lambda: gui not in threads, 1000) and exit_state.get("rc") == 0 and
+              exit_state["stream"] and exit_state["status"] == 3 and exit_state["owner"] == 3 and
+              len(requests) == 1 and Car.says == [3], exit_state)
+        if diag_enabled:
+            log = Path(real(HOME + r"data\handoff.txt")).read_text()
+            release = "event=10 from=6 to=6 reason=0" if dongle else "event=10 from=6 to=3 reason=3"
+            departure = "event=1 from=4 to=7 reason=0"
+            check("release and layout 7 departure follow the recorded device order",
+                  release in log and departure in log and (log.index(release) < log.index(departure)) == dongle and
+                  re.search(r"event=12 from=0 to=\d+ reason=0\n", log), log)
+            check("diagnostics capture the hidden geometry, request and normal event loop exit",
+                  all(e in log for e in ("event=30 from=4 to=1", "event=31 from=4 to=7 reason=0",
+                        "event=32 from=0 to=0 reason=7", "event=33 from=0 to=0 reason=7",
+                        "event=34 from=0 to=0 reason=7", "event=35 from=1 to=0 reason=7",
+                        "event=3 from=4 to=5 reason=0", "event=36 from=0 to=0 reason=0")), log)
+            run = parse_diag_runs()[1][-1]
+            frames = run["center_frames"]
+            check("session history matches the device frame counts",
+                  (frames["arrived"], frames["decoded"]) == ((4, 4) if dongle else (21, 0)), frames)
+            if not dongle:
+                check("the wired stream closes before any OMX feed",
+                      run["center_timings_us"]["arrive_to_feed [ring_read -> omx_empty_buf]"]["n"] == 0)
+        return
+    if STORY in ("usb7_stale", "usb7_grant_home", "usb7_grant_hidden", "usb7_grant_cancel", "usb7_split_owner"):
+        if STORY == "usb7_stale":
+            Car.said(6)
+        elif STORY == "usb7_grant_cancel":
+            press(2, 0)
+        elif STORY == "usb7_split_owner":
+            usb_partial_layout()
+            Car.put(Car.SCREEN + 0x1C, 1)
+        else:
+            place(3 if STORY == "usb7_grant_home" else 2)
+        advance(400)
+        writes = len(Car.written)
+        place(4)
+        advance(1500)
+        check("a stale layout 7 grant leaves the factory display alone",
+              not props["requested"] and len(Car.written) == writes and len(requests) == 1, (props, requests))
+        return
+    if STORY == "usb7_split_grant":
+        usb_partial_layout()
+        advance(400)
+        check("partial layout 4 keeps the layout 7 request pending",
+              not props["requested"] and len(requests) == 1, (props, requests))
+    place(4)
+    if STORY in ("usb7_drain_unplug", "usb7_drain_stop", "usb7_drain_repeat", "usb7_drain_owner"):
+        writes = len(Car.written)
+        check("a grant during decoder shutdown waits before starting a new session",
+              props["stopping"] and not props["requested"] and len(requests) == 1, (props, requests))
+        if STORY == "usb7_drain_unplug":
+            Car.unplug()
+        elif STORY == "usb7_drain_stop":
+            Car.stop()
+        elif STORY == "usb7_drain_owner":
+            Car.put(Car.SCREEN + 0x1C, 2)
+        else:
+            usb7_depart()
+        advance(2000)
+        check("the grant is rechecked after shutdown and cannot start another recovery",
+              len(Car.written) == writes and not props["requested"] and len(requests) == 1, (props, requests))
+        return
+    check("a matching grant starts fullscreen video",
+          until(lambda: props["pictureHeight"] == 856 and props["live"] == 2, 6500), (props, Car.says))
+    Car.said(3)
+    usb7_depart()
+    advance(6000)
+    check("a second departure cannot repeat recovery", len(requests) == 1 and not props["requested"], requests)
+
+
+def usb7_wired():
+    connected()
+    Decoder.transition_delay = 1100
+    deadline = now + 2500
+    while len(Car.sent) < 21 and now < deadline:
+        advance(5)
+    Decoder.transition_delay = 0
+    check("the wired stream reaches 21 arrivals while OMX is still opening",
+          len(Car.sent) == 21 and not Decoder.given and not Decoder.made and props["requested"], props)
+    Car.said(3)
+    if STORY == "usb7_black":
+        Car.stop()
+    usb7_return(usb7_depart())
+
+
+usb7_wired_shutdown = usb7_black = usb7_stale = usb7_wired
+usb7_grant_home = usb7_grant_hidden = usb7_grant_cancel = usb7_split_grant = usb7_wired
+usb7_drain_unplug = usb7_drain_stop = usb7_drain_repeat = usb7_wired
+usb7_drain_owner = usb7_split_owner = usb7_wired
+
+
+def usb7_dongle():
+    global layout
+    connected()
+    if STORY != "usb7_dongle_established":
+        Car.first_burst = 4
+    live()
+    advance(5093 if STORY == "usb7_dongle_silent" else 4500)
+    Car.car_takes(0)
+    check("the car takes ownership while iPlayView is still fullscreen",
+          until(lambda: picture_size() == Car.UNIT, 500) and props["layoutState"] == 4 and
+          not requests and Car.says == [3], props)
+    advance(3200 if STORY == "usb7_dongle_expired" else 2188)
+    if STORY == "usb7_dongle_cancel":
+        press(2, 0)
+    writes = len(Car.written)
+    if STORY == "usb7_dongle_late":
+        departed = usb7_depart()
+        advance(225)
+        check("layout 7 alone does not request fullscreen", not requests, requests)
+    if STORY == "usb7_owner_car":
+        Car.grant_delay = 2000
+    Car.said(3)
+    if STORY.startswith("usb7_owner_"):
+        Car.put(Car.SCREEN + 0x1C, {"usb7_owner_call": 2, "usb7_owner_lent": 1}.get(STORY, 0))
+        if STORY == "usb7_owner_screen":
+            Car.put(Car.SCREEN_PTR, 0)
+        departed = usb7_depart()
+        advance(200)
+        check("a native page without a phone-owned screen cannot request fullscreen", not requests, requests)
+        if STORY != "usb7_owner_car":
+            Car.put(Car.SCREEN_PTR, Car.SCREEN)
+            Car.put(Car.SCREEN + 0x1C, 3)
+            Car.phone_takes()
+        if STORY != "usb7_owner_late":
+            advance(1000)
+            check("protected and missing screens cancel recovery", not requests, requests)
+            return
+    else:
+        Car.phone_takes()
+    if STORY == "usb7_dongle_silent":
+        layout = LAYOUTS[7]
+        departed = now
+    elif STORY != "usb7_dongle_late" and not STORY.startswith("usb7_owner_"):
+        departed = usb7_depart()
+    if STORY in ("usb7_dongle_expired", "usb7_dongle_cancel", "usb7_dongle_established"):
+        advance(6000)
+        check("prior owner loss cannot revive cancelled, expired or established playback",
+              not requests and len(Car.written) == writes and Car.stream, (props, requests))
+        return
+    usb7_return(departed, True)
+
+
+usb7_dongle_shutdown = usb7_dongle_late = usb7_dongle_expired = usb7_dongle_cancel = usb7_dongle_established = usb7_dongle
+usb7_dongle_silent = usb7_owner_car = usb7_owner_call = usb7_owner_lent = usb7_owner_late = usb7_owner_screen = usb7_dongle
+
+
+def usb7_home():
+    connected()
+    if STORY == "usb7_established":
+        live()
+        advance(2200)
+        Car.said(3)
+    usb7_depart()
+    if STORY == "usb7_home":
+        place(3)
+    elif STORY == "usb7_cancel":
+        press(2, 0)
+    elif STORY == "usb7_unplug":
+        Car.unplug()
+    elif STORY in ("usb7_camera", "usb7_call"):
+        Car.said(int(STORY == "usb7_call"))
+    advance(500 if STORY == "usb7_other" else 310)
+    Car.said(3)
+    Car.phone_takes()
+    advance(6000)
+    check("layout 7 cannot override an interruption, late page or deliberate handoff",
+          not requests and not props["requested"], (props, requests))
+
+
+usb7_camera = usb7_call = usb7_unplug = usb7_cancel = usb7_other = usb7_established = usb7_home
 
 
 def full_rate():
@@ -9707,6 +9940,9 @@ def diag_export():
     check("fresh manual export includes completed session and startup milestones",
           props["reportStatus"] == 2 and len(usb_scans) == 2 and b"reason=disconnected" in out.read_bytes()
           and log in out.read_bytes() and prior in out.read_bytes() and len(out.read_bytes()) < 27 * 1024)
+    report = out.read_bytes()
+    check("session state precedes the first display claim in the manual export",
+          0 <= report.find(b" event=38 ") < report.find(b" event=39 "))
     for mount in ("UH12", "UH13"):
         os.rename(real("\\" + mount), real("\\removed" + mount))
     press(9, 1)
