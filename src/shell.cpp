@@ -400,7 +400,7 @@ private:
       asks = 0;
       if (l.layoutState < 4) page_asks = 0;
       if (l.layoutState == 3) resetTileSettle();
-      if (prev) wish = l.layoutState == 4 || (l.layoutState == 3 && prev != 4);
+      if (prev) wish = l.layoutState == 4 || (l.layoutState == 3 && prev == 2);
       if (prev >= 2 && prev <= 4 && !carplay_busy) unattended = false;
     }
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;

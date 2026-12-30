@@ -52,7 +52,7 @@ STORIES = [
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
-    "gone", "gone_full", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "gone", "gone_full", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
     "touchhistory",
     "library",
@@ -92,7 +92,8 @@ STORIES = [
     "cameracancel", "cameraunplug", "callhidden", "cameraagain", "cameraother",
     "cameraquick", "camerakey", "cameraread", "camerabadlayout", "audioloan",
     "camerastill", "camerahome", "cameratwice", "cameraswitch", "camerasmall",
-    "camerasilent", "cameraslowgrant", "cameraidle", "cameraearly", "launch_covered", "phone_left", "black_page", "black_page_stock", "black_page_other", "black_page_again", "cameranewinput", "camerabounce",
+    "camerasilent", "cameraslowgrant", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_camera",
+    "other_app", "left_unanswered_home", "left_unanswered_cancel", "home_in_pause", "black_page", "black_page_stock", "black_page_other", "black_page_again", "cameranewinput", "camerabounce",
     "camera_dismiss_fast", "camera_dismiss_mid",
     "camera_dismiss_usb", "camera_dismiss_adapter", "camera_dismiss_slow", "camera_dismiss_stock",
     "camera_hold_cancel", "camera_hold_quit", "camera_hold_timeout",
@@ -118,7 +119,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf",
     "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash",
     "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_adapter", "map_adapter_early", "map_library", "map_restore_retry", "map_allocation",
     "map_race", "map_cadence", "map_order", "map_load",
@@ -133,7 +134,7 @@ STORIES = [
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
-    "slowrelease", "restore_tile",
+    "slowrelease", "restore_tile", "restore_camera",
     "lateuiimport", "fastersteady", "es2",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
     "guardzero", "guardoversize", "guardedge", "guard362", "guard363", "guard364", "guard368",
@@ -5259,6 +5260,19 @@ def gone():
 gone_full = gone
 
 
+def gone_refused():
+    connected()
+    live()
+    Car.blocked_write = Car.TOLD + 0x18
+    place(3)
+    check("a size cannot be put back", until(lambda: props["live"] == -6, 3000), props)
+    Car.ends()
+    Car.blocked_write = None
+    advance(3000)
+    Car.starts()
+    check("the new DiPO.exe has nothing to put back, and the tile can be used", until(lambda: now_is("car", "live") == (1, 0), 5000), props)
+
+
 def idleloss():
     start(initial_state=2)
     Car.ends()
@@ -5963,6 +5977,72 @@ def phone_left():
     advance(3000)
     Car.connect()
     comes_back("a new connection", 9000)
+
+
+def phone_left_camera():
+    Car.answers = False
+    connected()
+    check("a fault comes first", until(lambda: props["live"] == -2, 8000), props)
+    Car.answers = True
+    comes_back("a fault", 9000)
+    advance(2300)
+    Car.car_takes(0)
+    advance(3000)
+    camera_on()
+    home_with(6)
+    advance(6000)
+    check("the car icon on the phone counts after a fault, too, and after a camera", not requests and not props["requested"], (requests, props))
+
+
+def other_app():
+    connected()
+    live()
+    place(3)
+    advance(1000)
+    place(7)
+    advance(3000)
+    place(3)
+    advance(9000)
+    check("the home screen stays when another app is left", not requests and not props["requested"], (requests, props))
+    place(2)
+    advance(1000)
+    place(3)
+    check("a tile opened by hand asks for the full screen", until(lambda: requests, 1500), requests)
+
+
+def left_unanswered_home():
+    home = STORY == "left_unanswered_home"
+    Car.grant_delay = 2500
+    connected()
+    check("the driver leaves before the phone answers", until(lambda: Car.asked_phone, 2000) and not Car.stream)
+    if home:
+        place(3)
+    else:
+        press(2, 0)
+    check("the start is given back a little later", until(lambda: props["live"] == -6, 2000) and
+          until(lambda: props["live"] == 0, 5000), props)
+    advance(5000)
+    Car.menu(0)
+    advance(2000)
+    Car.menu(6)
+    advance(9000)
+    check("a camera later does not bring CarPlay back", not requests and not props["requested"], (requests, props))
+
+
+left_unanswered_cancel = left_unanswered_home
+
+
+def home_in_pause():
+    Car.answers = False
+    connected()
+    for _ in range(4):
+        check("another fault", until(lambda: props["requested"], 20000) and until(lambda: props["live"] == -2, 9000), props)
+    place(3)
+    advance(1000)
+    Car.answers = True
+    emit("fullScreenAsked()")
+    place(4)
+    check("CarPlay opened by hand does not wait for the pause of old faults", until(lambda: props["requested"], 500), props)
 
 
 def launch_covered():
@@ -7500,6 +7580,24 @@ def map_gone():
     check("map starts", map_shown())
     Car.ends()
     check("DiPO.exe ends: the display is Volvo's again", until(Cluster.restored, 1500) and Map.mark("off") is None)
+
+
+def map_gone_unseen():
+    connected()
+    live()
+    check("map starts", map_shown())
+    place(3)
+    advance(2000)
+    Car.blocked_read, Car.failed_reads = Car.CLIENT_PTR, 2
+    check("DiPO.exe cannot be read, but has not ended yet", until(lambda: "DiPO.exe" not in files.values(), 1000))
+    Car.ends()
+    check("the display is Volvo's again", until(Cluster.restored, 1500))
+    Car.starts()
+    check("the next DiPO.exe is found", until(lambda: props["car"] == 1, 5000), props)
+    advance(3000)
+    check("and nothing in it leads to an address of the old one", all(u32(u32(Library.SERVER + at)) for at in (0x1C, 0x24)))
+    place(4)
+    comes_back("a DiPO.exe that was lost before it ended", 9000, plug=True)
 
 
 def map_silent():
@@ -9795,6 +9893,22 @@ def restore_tile():
     emit("fullScreenAsked()")
     place(4)
     comes_back("a restore that failed for a time", 5000)
+
+
+def restore_camera():
+    connected()
+    live()
+    Car.blocked_write = Car.TOLD + 0x18
+    place(3)
+    advance(3000)
+    Car.menu(0)
+    advance(1000)
+    writes = len(Car.written)
+    advance(20000)
+    check("nothing is written during the camera while a size waits to be put back", len(Car.written) == writes and
+          now_is("live", "covered") == (-6, 1), (Car.written[writes:], props))
+    Car.blocked_write = None
+    check("the size is put back all the same", until(lambda: props["live"] == 0, 5000) and told() == Car.UNIT[:4], props)
 
 
 def lateuiimport():

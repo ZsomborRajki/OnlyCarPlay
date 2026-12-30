@@ -160,8 +160,7 @@ int carplay_take_camera_return(void)
 
 static void try_later(void)
 {
-  if (wanted || !retry_ms)
-    retry_ms = !retry_ms ? RETRY_MS : retry_ms < RETRY_MOST_MS / 2 ? retry_ms * 2 : RETRY_MOST_MS;
+  if (wanted) retry_ms = !retry_ms ? RETRY_MS : retry_ms < RETRY_MOST_MS / 2 ? retry_ms * 2 : RETRY_MOST_MS;
   retry_from = GetTickCount();
   wanted = 0;
 }
@@ -267,17 +266,20 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent)
   if (ended) {
     dipo_forget();
     ring_forget();
-    pinch_close();
-    map_gone();
-    into_gone();
+  } else dipo_close();
+  pinch_close();
+  map_gone();
+  into_gone();
+  if (ended) {
     active = refused = shown = phone_left = *lent = 0;
     camera_back = CAMERA_NONE;
+    carplay_live = CARPLAY_LIVE_IDLE;
     ring_set_all_policy();
     decoder_set_cover_ts(0);
     carplay_size = 0;
     if (*live_open) end_session(CARPLAY_LIVE_IDLE);
     *live_open = 0;
-  } else dipo_close();
+  }
   carplay_link = refused ? CARPLAY_LINK_CLOSED : CARPLAY_LINK_NONE;
   if (draining || !cluster_released()) release_after_loss = 1;
   else if (!refused) dipo_release_owner();
@@ -422,9 +424,9 @@ static DWORD carplay_worker(void *unused)
     resume_picture = 0;
     wait_for_poll = WAIT_SHORT;
     u32 now = GetTickCount();
-    if (refused && ready && !active && !draining && !ending && gl_view_state >= 0 && now - retry_from >= retry_ms &&
-        decoder_stopped() == 1 && cluster_released()) {
-      if (!dipo_poll(0, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
+    if (refused && ready && !active && !draining && !ending && gl_view_state >= 0 &&
+        now - retry_from >= (retry_ms ? retry_ms : RETRY_MS) && decoder_stopped() == 1 && cluster_released()) {
+      if (!dipo_poll(1, 0) || !dipo_restore_touch_rects() || !dipo_free_display() ||
           (dipo_resized && !restore_sizes(&rival))) try_later();
       else {
         dipo_clear_connect();
@@ -932,7 +934,7 @@ pump:
     if (dipo_st.owner == OWNER_CAR && decoded_at != since && now - since > 1500) {
 owner_lost:
       phone_left = 1;
-      wanted = 0;
+      wanted = retry_ms = 0;
       live_open = lent = resuming = 0;
       end_session(CARPLAY_LIVE_IDLE);
       continue;
@@ -1013,8 +1015,7 @@ void carplay_set_layout(int full_view, unsigned layout)
 {
   if (full_view || layout == 2 || layout == 3) factory_until = 0;
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
-  if (!full_view) wanted = phone_left = 0;
-  if (layout == 3 && !layout_pending) retry_ms = 0;
+  if (!full_view) wanted = phone_left = retry_ms = 0;
   app_layout = layout;
   in_full = full_view;
   ring_wake();
