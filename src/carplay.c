@@ -11,6 +11,8 @@ volatile int carplay_x, carplay_y, carplay_w, carplay_h;
 enum {
   SETTLE_MS = 60000,
   ACTIVE_POLL_MS = 40,
+  IDLE_POLL_MS = 300,
+  PICTURE_WAIT_MS = 20,
   SEARCH_MS = 2000,
   USB_CONNECT_MS = 12000,
   USB_ANSWER_MS = 2000,
@@ -34,6 +36,7 @@ static volatile u32 camera_at;
 static int shown;
 enum { USB_OFF, USB_EARLY, USB_ASKED, USB_GAP, USB_PROMPT, USB_LOADING, USB_ADOPTING };
 static volatile int usb_phase;
+enum { WAIT_SHORT, WAIT_POLL, WAIT_PICTURE };
 static dipo_state usb_source;
 static u32 usb_started, usb_picture_at;
 static int usb_adopted_gap;
@@ -102,7 +105,7 @@ int carplay_is_connecting(void)
   return is_requested() && !layout_pending && !draining && !carplay_busy && carplay_link > 0 &&
          (carplay_live == CARPLAY_LIVE_IDLE || carplay_live == CARPLAY_LIVE_ASKING);
 }
-int carplay_is_showing(void) { return is_requested() && !draining && !carplay_busy && !touch_pending && carplay_live == CARPLAY_LIVE_ACTIVE; }
+int carplay_is_showing(void) { return carplay_live == CARPLAY_LIVE_ACTIVE && is_requested() && !draining && !carplay_busy && !touch_pending; }
 int carplay_touch_ready(void) { return !layout_pending && carplay_link == CARPLAY_LINK_PHONE && carplay_is_showing() && gl_view_state > 0; }
 int carplay_requested(void) { return wanted; }
 int carplay_factory_layout(void) { return app_layout == 7; }
@@ -372,16 +375,35 @@ static DWORD worker_wait_ms(int ready, int wait_for_poll, u32 looked)
 {
   if (usb_waiting() || usb_phase == USB_ASKED || (usb_phase == USB_PROMPT && dipo_st.session == 2)) return 4;
   if (draining || reset_pending) return 10;
-  if (!ready || (!active && !wanted)) return camera_back >= CAMERA_OVER ? ACTIVE_POLL_MS : 100;
-  if (!wait_for_poll || !wanted || ending || dipo_st.stream) return 4;
+  if (!ready) return 100;
+  if (!active && !wanted) {
+    if (camera_back >= CAMERA_OVER) return ACTIVE_POLL_MS;
+    u32 idle = GetTickCount() - looked;
+    return dipo_st.session != 4 || factory_until || try_started_at || idle >= IDLE_POLL_MS - 100 ? 100 : IDLE_POLL_MS - idle;
+  }
+  if (!wait_for_poll || !wanted || ending || (dipo_st.stream && wait_for_poll != WAIT_PICTURE)) return 4;
   u32 elapsed = GetTickCount() - looked;
-  return elapsed < ACTIVE_POLL_MS ? ACTIVE_POLL_MS - elapsed : 0;
+  if (elapsed >= ACTIVE_POLL_MS) return 0;
+  u32 left = ACTIVE_POLL_MS - elapsed;
+  return wait_for_poll == WAIT_PICTURE && left > PICTURE_WAIT_MS ? PICTURE_WAIT_MS : left;
+}
+
+static int playing_undisturbed(u32 now)
+{
+  return is_requested() && !reset_pending && carplay_live == CARPLAY_LIVE_ACTIVE && usb_phase == USB_OFF &&
+         !camera_back && !layout_pending && !touch_pending && !decoder_failed &&
+         gl_view_context_ready() && ring_wakes_worker() && !dipo_ipc_news(now);
 }
 
 static void worker_wait(int ready, int wait_for_poll, u32 looked, int resume_picture)
 {
   if (resume_picture && carplay_live != CARPLAY_LIVE_ACTIVE) cluster_wake();
   ring_wait(worker_wait_ms(ready, wait_for_poll, looked));
+  if (wait_for_poll != WAIT_PICTURE) return;
+  for (u32 now; now = GetTickCount(), now - looked < ACTIVE_POLL_MS && playing_undisturbed(now);) {
+    ring_pump(now);
+    ring_wait(playing_undisturbed(now) ? worker_wait_ms(ready, wait_for_poll, looked) : 4);
+  }
 }
 
 static int wait_for_shell(void)
@@ -414,7 +436,7 @@ static DWORD carplay_worker(void *unused)
   if (!wait_for_shell()) return 0;
   for (int wait_for_poll = 0, resume_picture = 0;; worker_wait(ready, wait_for_poll, looked, resume_picture)) {
     resume_picture = 0;
-    wait_for_poll = 0;
+    wait_for_poll = WAIT_SHORT;
     u32 now = GetTickCount();
 #if IPLAYVIEW_DIAG
     if (ready) dipo_trace_menu(app_layout);
@@ -690,7 +712,7 @@ observed:
       continue;
     }
     if (layout_pending && !live_open) {
-      wait_for_poll = 1;
+      wait_for_poll = WAIT_POLL;
       continue;
     }
     if (polled && usb_phase == USB_PROMPT && !live_open && !dipo_st.stream &&
@@ -711,7 +733,7 @@ observed:
         ring_set_all_policy();
         if (guarded == DIPO_COVERED && !dipo_connect_ready(now)) {
           carplay_live = CARPLAY_LIVE_ASKING;
-          wait_for_poll = 1;
+          wait_for_poll = WAIT_POLL;
         } else wanted = 0;
         continue;
       }
@@ -724,7 +746,7 @@ observed:
     if (!live_open && ((!polled && usb_phase) || (adopting ? dipo_st.session != 4 :
         (usb_phase == USB_GAP || !dipo_connect_ready(now))))) {
       carplay_live = CARPLAY_LIVE_ASKING;
-      wait_for_poll = 1;
+      wait_for_poll = WAIT_POLL;
       continue;
     }
     if (!live_open) {
@@ -968,7 +990,7 @@ owner_lost:
       changed = now;
       carplay_w = 0;
       leave_active(CARPLAY_LIVE_ASKING);
-    }
+    } else if (playing_undisturbed(now)) wait_for_poll = WAIT_PICTURE;
     continue;
 
 unavailable:

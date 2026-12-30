@@ -89,6 +89,7 @@ public:
 
   Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
+      idle_beats(0), slow_beat(false),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
       auto_launch(true), manual_full(false), auto_full_expired(false),
       rearm_on_open(false), tile_generation(0), synced_generation(0), swapped_generation(0),
@@ -293,7 +294,7 @@ public:
   void begin()
   {
     loaded = true;
-    beat_timer = startTimer(decoder_on_frame ? 25 : 10, Qt::CoarseTimer);
+    startBeat(false);
     syncLayout();
     armWatch();
     tryAutoLaunch();
@@ -325,7 +326,8 @@ private:
     TILE_FALLBACK_MS = 700,
     AUTO_FULL_RETRY_MS = 1000,
     AUTO_FULL_TIMEOUT_MS = 5000,
-    AUTO_FULL_MAX_TRIES = 4
+    AUTO_FULL_MAX_TRIES = 4,
+    IDLE_BEATS = 10
   };
   bool fullView() const
   {
@@ -566,6 +568,7 @@ private:
     diag_handoff(DIAG_LAYOUT_VISIBILITY, window_visible, show, last.layoutState);
     window_visible = show;
     gl_view_set_visible(show ? 1 : 0);
+    if (slow_beat) startBeat(false);
     if (!show) {
       view->window()->hide();
       return;
@@ -615,7 +618,8 @@ private:
     tryAutoLaunch();
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
-    if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
+    if (!slow_beat && beats++ % (decoder_on_frame ? 8u : 20u)) return;
+    paceBeat();
     if (!watch_timer && carplay_usb_preventing()) syncLayout();
 #if IPLAYVIEW_DIAG || IPLAYVIEW_GRAPHICS_DIAG
     setProp(P_REPORT_STATUS, "reportStatus", report_status());
@@ -634,6 +638,24 @@ private:
     setProp(P_CAN_RESTART, "canRestart", carplay_can_reset());
   }
 
+  void startBeat(bool slow)
+  {
+    if (beat_timer) killTimer(beat_timer);
+    idle_beats = 0;
+    slow_beat = slow;
+    beat_timer = startTimer(slow ? 200 : decoder_on_frame ? 25 : 10, Qt::CoarseTimer);
+  }
+
+  void paceBeat()
+  {
+    bool idle = decoder_on_frame && !window_visible && !changing && !carplay_busy &&
+                !carplay_requested() && !carplay_stopping();
+    if (!idle) {
+      if (slow_beat) startBeat(false);
+      idle_beats = 0;
+    } else if (!slow_beat && ++idle_beats >= IDLE_BEATS) startBeat(true);
+  }
+
   void armWatch()
   {
     watch_ticks = 24;
@@ -641,7 +663,8 @@ private:
   }
 
   QIVIBuiltInSystemUI *sysui;
-  int watch_timer, watch_ticks, beat_timer;
+  int watch_timer, watch_ticks, beat_timer, idle_beats;
+  bool slow_beat;
   bool changing, window_visible, loaded, awaiting_frame;
   bool auto_launch, manual_full, auto_full_expired, rearm_on_open;
   unsigned tile_generation, synced_generation, swapped_generation;

@@ -72,7 +72,7 @@ STORIES = [
     "readpopuprace", "readpopupsize", "readpopuptouch", "readcalltouch", "readcameraenable",
     "readinputenable", "readthreadenable", "readstatusenable", "readenable", "readrecoverenable",
     "readthreadsize", "readthreadplace", "readinputplace", "readownerenable",
-    "inactivewait", "waitingpoll", "waitingconnect",
+    "inactivewait", "waitingpoll", "waitingconnect", "picturewait", "hiddenidle", "hiddenreplug",
     "livecheck", "readstill", "readresize", "readowner", "readglobals", "readsize", "readthread",
     "readcamera", "readtake", "readchanged", "readprocess", "readinput", "readscreen", "readsession", "readverify",
     "popuprelease", "camerarelease", "unknownrelease", "pausedstop", "pendingpopup",
@@ -345,7 +345,7 @@ gui, threads, current, stacks, born, pending = None, [], None, list(range(32)), 
 class Thread:
     def __init__(self, fn, args, name):
         self.name, self.wake, self.on, self.then, self.waits_for = name, now, None, None, None
-        self.observe_reads, self.handle, self.foreign = None, 0, False
+        self.observe_reads, self.handle, self.foreign, self.wakes = None, 0, False, 0
         self.place = stacks.pop(0)
         for r in R:
             uc.reg_write(r, 0)
@@ -368,6 +368,7 @@ def protect_app(allowed):
 def run(t, result=None):
     global current, stop
     work["wakes"] += 1
+    t.wakes += 1
     current, stop = t, None
     uc.context_restore(t.ctx)
     if result is not None:
@@ -956,7 +957,7 @@ def on_call(_uc, at, _size, _):
                 events[e] = False
                 return 0
             return 258
-        if STORY == "inactivewait" and current is Car.poll_worker:
+        if STORY in ("inactivewait", "picturewait") and current is Car.poll_worker:
             Car.worker_waits.append((now, ms, e))
         current.waits_for = files[e]
         return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: events.get(e), end)
@@ -1308,7 +1309,7 @@ def on_call(_uc, at, _size, _):
         work["looks"] += 1
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
-        if STORY == "inactivewait" and a == 0xD038C:
+        if STORY in ("inactivewait", "picturewait") and a == 0xD038C:
             Car.poll_worker = current
             Car.poll_reads.append(now)
         if STORY == "pendingrace" and Car.stream and Car.says == [3] and a == 0xD03A8:
@@ -2687,6 +2688,10 @@ Library.CALLS.update({
 uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
 
 
+def can_decode(d_):
+    return d_.state == 3 and len(d_.inputs) >= max(1, len(d_.burst)) and d_.free_out and now >= d_.ready
+
+
 def decode(d_):
     if len(d_.inputs) < len(d_.burst):
         return
@@ -2829,7 +2834,7 @@ def advance(ms):
         if now >= end:
             return
         soon = [end] + [t.wake for t in threads if t.wake > now] + [t[1] for t in timers.values() if t[1] > now] + [x[0] for x in soon_done]
-        soon += [Decoder.ready] * (Decoder.ready > now)
+        soon += [Decoder.ready] * (Decoder.ready > now) + [now] * bool(can_decode(Decoder))
         soon += [Direct.delay_render_until] * (Direct.delay_render_until > now)
         now = max(now + .01, min(soon))
 
@@ -7188,6 +7193,86 @@ def inactivewait():
           until(lambda: props["live"] == 2 and drawn["n"] > before, 2000) and tap(), props)
 
 
+def picturewait():
+    connected()
+    live()
+    advance(4000)
+    waits, before, given = Car.worker_waits, len(Car.sent), len(Decoder.given)
+    waits.clear()
+    late = []
+    for _ in range(1000):
+        advance(1)
+        late.append(len(Car.sent) - len(Decoder.given))
+    sent = len(Car.sent) - before
+    check("each picture is fed on arrival without polling for it",
+          sent > 50 and len(Decoder.given) - given == sent and not any(late) and Car.lost == Car.played == 0 and
+          len(waits) <= sent + 26 and all(0 < ms <= 20 for _, ms, _ in waits), (sent, max(late), len(waits), waits[:4]))
+    Decoder.delay = 100
+    advance(1000)
+    waits.clear()
+    advance(200)
+    check("pictures left in a full queue keep the 4 ms fallback",
+          len(Car.sent) > len(Decoder.given) and sum(ms == 4 for _, ms, _ in waits) > 40, waits[:8])
+    Decoder.delay = 0
+    advance(1500)
+    check("a drained queue waits for pictures again", props["live"] == 2 and Car.lost == 0)
+    advance(Car.poll_worker.wake - now + 1)
+    Car.poll_reads.clear()
+    began = now
+    w32(Car.QUEUE + 24, 0)
+    Car.menu(0)
+    advance(40)
+    check("a camera request is seen within 20 ms, before the next status poll is due",
+          Car.poll_reads and Car.poll_reads[0] - began <= 20, (began, Car.poll_reads))
+    advance(450)
+    check("camera pauses the picture", props["live"] == 3, props)
+    Car.menu(6)
+    check("camera return restores video", until(lambda: props["live"] == 2, 5000), props)
+
+
+def hiddenidle():
+    connected()
+    live()
+    beats = lambda: [t[0] for t in timers.values() if t[1] != NEVER and t[0] != 250]
+    check("the visible page keeps its fast beat", beats() == [25], beats())
+    place(3)
+    advance(100)
+    place(2)
+    advance(3000)
+    check("a hidden page slows its beat", beats() == [200] and now_is("live", "requested") == (0, 0), (beats(), props))
+    before = {t: t.wakes for t in threads}
+    advance(3000)
+    woken = sorted(t.wakes - n for t, n in before.items())
+    check("the ring guard and both decoder threads sleep while hidden", len(woken) >= 5 and woken[:3] == [0, 0, 0], woken)
+    check("the other threads stay at their status cadence", sum(woken) <= 36, woken)
+    place(4)
+    check("showing the page restores its fast beat at once", beats() == [25], beats())
+    live()
+    check("the sleeping guard hides the first picture of the next session", Car.played == Car.lost == 0,
+          (Car.played, Car.lost))
+
+
+def hiddenreplug():
+    library_on()
+    library_phone()
+    place(3)
+    advance(100)
+    place(2)
+    advance(1500)
+    told = []
+    for k in range(8):
+        Library.listens = False
+        Car.unplug()
+        advance(3000 + 41 * k)
+        Library.server()
+        advance(150)
+        Library.hello()
+        told.append(len(hid_fields(Library.info()["screen"])))
+        Car.connect()
+        advance(1500)
+    check("every iPhone that connects while the app is hidden hears of two fingers", told == [2] * 8, told)
+
+
 def cameratouch():
     connected()
     live()
@@ -7387,7 +7472,7 @@ def map_recovery_keyframe():
     check("disconnect closes the feed", until(lambda: Cluster.restored() and not Feed.event, 1500))
     Feed.frames = [idr]
     Car.connect()
-    check("a new connection opens the provider", until(lambda: Feed.event, 6000))
+    check("a new connection opens the provider", until(lambda: Feed.event and props["live"] == 2, 6000))
     advance(1000)
     check("the new provider cannot reuse headers from a closed feed", Cluster.restored() and props["live"] == 2, props)
     Feed.frames = [original]
