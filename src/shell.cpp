@@ -75,12 +75,6 @@ static bool str_eq(const char *a, const char *b)
 
 static bool plain_surface;
 static wchar_t plain_marker[300];
-static int factory_layout;
-
-int carplay_factory_layout(void)
-{
-  return __atomic_load_n(&factory_layout, __ATOMIC_ACQUIRE);
-}
 
 bool shell_use_plain_surface(void)
 {
@@ -96,7 +90,7 @@ public:
   Shell(QQuickView *v, QIVIBuiltInSystemUI *ui)
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false),
-      asked_back(false), auto_launch(true), manual_full(false), auto_full_expired(false),
+      auto_launch(true), manual_full(false), auto_full_expired(false),
       rearm_on_open(false), tile_generation(0), synced_generation(0), swapped_generation(0),
       render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
@@ -351,7 +345,6 @@ private:
     setProp(P_RECONNECTING, "reconnecting", carplay_usb_reconnecting());
     shown_key = pictureKey();
     if (shown_key) {
-      asked_back = false;
       gl_view_place(carplay_x, carplay_y, carplay_w, carplay_h);
     } else {
       gl_view_place(0, 0, 0, 0);
@@ -485,9 +478,8 @@ private:
   {
     unsigned prev = last.layoutState;
     last = l;
-    __atomic_store_n(&factory_layout, l.layoutState == 7, __ATOMIC_RELEASE);
     if (fullView()) diag_checkpoint(DIAG_FULL_VIEW);
-    carplay_set_layout(fullView(), l.layoutState == 2 || l.layoutState == 3);
+    carplay_set_layout(fullView(), l.layoutState);
     if (l.layoutState == 2) {
       auto_launch = false;
       manual_full = false;
@@ -516,7 +508,7 @@ private:
       expireFullScreenRequest();
       manual_full = false;
       auto_full_tries = 0;
-      if (!asked_back && ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired))) {
+      if ((prev == 2 && rearm_on_open) || (prev == 3 && !auto_full_expired)) {
         rearm_on_open = false;
         if (!carplay_busy && carplay_live >= 0 && carplay_link >= 0) auto_launch = true;
       }
@@ -610,16 +602,17 @@ private:
         if (carplay_requested() || (window_visible && awaiting_frame && blank_ticks < 24 && !watch_timer)) armWatch();
       }
     }
-    tryAutoLaunch();
-    if (!changing && !asked_back && carplay_camera_return_ready()) {
+    if (!changing && !covered && carplay_camera_over()) {
       syncLayout();
-      if (!changing && carplay_camera_return_ready()) {
-        asked_back = true;
-        armWatch();
+      if (carplay_take_camera_return()) {
         diag_handoff(DIAG_CAMERA_REQUEST, last.layoutState, 4, window_visible);
-        sysui->requestFullScreenView();
+        auto_launch = true;
+        auto_full_expired = false;
+        auto_full_tries = 0;
+        if (last.layoutState == 2) sendFullScreenRequest(GetTickCount());
       }
     }
+    tryAutoLaunch();
     if (shown_key != pictureKey()) syncPicture();
     if (!decoder_on_frame) onFrame();
     if (beats++ % (decoder_on_frame ? 8u : 20u)) return;
@@ -649,7 +642,7 @@ private:
 
   QIVIBuiltInSystemUI *sysui;
   int watch_timer, watch_ticks, beat_timer;
-  bool changing, window_visible, loaded, awaiting_frame, asked_back;
+  bool changing, window_visible, loaded, awaiting_frame;
   bool auto_launch, manual_full, auto_full_expired, rearm_on_open;
   unsigned tile_generation, synced_generation, swapped_generation;
   int render_pending;
