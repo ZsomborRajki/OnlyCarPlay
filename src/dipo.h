@@ -79,6 +79,7 @@ int dipo_is_alive(void);
 void dipo_close(void);
 void dipo_release_owner(void);
 void dipo_end_loan(void);
+int dipo_cover_last(void);
 #if IPLAYVIEW_DIAG
 void dipo_trace_menu(unsigned layout);
 #endif
@@ -113,7 +114,6 @@ int dipo_usb_ready(int streaming);
 int dipo_adopt_display(int (*allow)(void));
 void dipo_confirm_start(void);
 int dipo_start_unanswered(void);
-int dipo_display_released(void);
 enum dipo_release_mode { DIPO_HANDOFF, DIPO_RETRY, DIPO_EXHAUSTED };
 int dipo_release_display(enum dipo_release_mode mode);
 
