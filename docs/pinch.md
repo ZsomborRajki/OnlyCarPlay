@@ -1,12 +1,12 @@
 # Native pinch-to-zoom on IHU 3.2
 
-**Status** — The ARM emulator supplies the touch provider. The package has no live provider and keeps the original single-finger path. Reconnecting with this package alone cannot enable pinch. No parked head unit or iPhone has been tested with this implementation.
+**Status** — The package binds a live touch provider to the injected CarPlay library code. While waiting for USB on build `4971FD1F`, that provider offers the two-contact descriptor and, after the phone accepts it, delivers the app's 12-byte reports. The ARM emulator still supplies its own provider for the gesture checks. No parked head unit or iPhone has been tested with this implementation.
 
-The goal is for the phone to zoom the map under the fingers while labels and CarPlay controls keep their normal size. The app leaves the center video and driver display unchanged. Both fingers can travel sideways together without invoking Home, following the [CarPlay Core change](https://github.com/nis057489/Sensus-CarPlay-Core/commit/a62ac742bca98ed83584305b17cd41362e021b88). The pinned submodule already contains that change. The app does not activate the injection helper.
+The goal is for the phone to zoom the map under the fingers while labels and CarPlay controls keep their normal size. The app leaves the center video and driver display unchanged. Both fingers can travel sideways together without invoking Home, following the [CarPlay Core change](https://github.com/nis057489/Sensus-CarPlay-Core/commit/a62ac742bca98ed83584305b17cd41362e021b88). The pinned submodule already contains that change. The live provider installs that injection helper and uses it for negotiation and report delivery.
 
 ## Touch provider
 
-A trusted, nonblocking provider must supply all four callbacks in `multitouch` from [pinch.h](../src/pinch.h) before startup. The provider owns the phone-facing negotiation and delivery. It must keep the agreed format valid for the entire connection, including when Sensus takes control.
+The packaged app fills `multitouch` from [pinch.h](../src/pinch.h) before startup unless a provider is already present. The live provider owns the phone-facing negotiation and delivery through the injected code. It must keep the agreed format valid for the entire connection, including when Sensus takes control. If injection is unavailable, the offer is declined and factory touch stays in place.
 
 1. While waiting for USB on build `4971FD1F`, iPlayView calls `offer` with the 119-byte HID descriptor. Reserve it for the next connection only. Return a unique nonzero token or zero if unavailable. Decline if connection setup has already started or the receiver cannot guarantee the report format.
 2. At phone connection, `accepted` must return 1 only if the current phone negotiated the supplied descriptor for that token. When iPlayView regains ownership from another app it can call `accepted` again. Confirm the same connection, and reject a token if the phone disconnected or was replaced. A phone already connected at launch, a declined offer, an incomplete provider or build `0F5D5C05` keeps factory touch. Unrecognized builds retain the existing launch guard.
@@ -27,7 +27,7 @@ do
 done
 ```
 
-The emulator checks the reports the provider receives. Actual zoom and app support still require a parked IHU 3.2 and a live provider.
+The emulator checks the reports the stub provider receives. Actual zoom and app support still require a parked IHU 3.2.
 
 1. Record the IHU build, iOS version, map app and version, and whether the connection is wired or through an adapter. Start with Apple Maps on iOS 26 as suggested in [issue #96](https://github.com/ZsomborRajki/iPlayView/issues/96). Record each other app separately.
 2. Open iPlayView with the phone disconnected. Connect at the USB prompt. Pinch inward and outward at the center and near each edge. Check the center of the zoom, label and control sizes, parallel motion and both lift orders.

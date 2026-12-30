@@ -1,5 +1,6 @@
 #include "dipo.h"
 #include "pinch.h"
+#include "into.h"
 
 volatile int carplay_link;
 volatile int carplay_size;
@@ -278,6 +279,7 @@ static void handle_dipo_lost(int *ready, int *live_open, int *lent, int *displac
   if (uncertain) diag_restore_issue(RESTORE_DIPO_LOST);
   wanted = 0;
   pinch_close();
+  into_gone();
   *ready = 0;
   active = 0;
   *lent = 0;

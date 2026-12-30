@@ -1,5 +1,6 @@
 #include "dipo.h"
 #include "pinch.h"
+#include "pinch_live.h"
 
 #define CONTACT_FIELDS \
   0x05, 0x0d, 0x09, 0x22, 0xa1, 0x02, \
@@ -29,6 +30,7 @@ static int release_pending;
 
 void pinch_init(void)
 {
+  pinch_live_bind();
   if (multitouch.offer) sys_lock_init(&lock);
 }
 
@@ -112,11 +114,12 @@ void pinch_poll(int waiting, u32 previous_session)
     pinch_suspend();
   } else if (pending || revalidate) {
     u32 token = pending ? pending : pinch_connection();
-    if (multitouch.accepted(token) == 1) {
+    int ok = multitouch.accepted(token);
+    if (ok == 1) {
       __atomic_store_n(&connection, token, __ATOMIC_RELEASE);
       pending = 0;
       revalidate = 0;
-    } else pinch_close();
+    } else if (ok >= 0) pinch_close();
   }
 }
 
