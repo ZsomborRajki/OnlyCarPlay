@@ -21,6 +21,7 @@ enum {
 static volatile int wanted, in_full, active, ending, draining, reset_pending;
 static volatile int cam_state, layout_pending, touch_pending;
 static volatile int active_before_sync;
+static volatile int waiting_for_usb;
 static volatile u32 live_since;
 static int refused, release_after_loss;
 static u32 drain_started, cam_cleared_at, try_started_at;
@@ -76,6 +77,16 @@ int carplay_camera_return_ready(void)
   if (cam_state != CAM_READY || in_full || layout_pending || !wanted || !active || ending || draining || carplay_busy) return 0;
   u32 sess = dipo_u32(DIPO_SESSION);
   return (sess == 3 || sess == 4) && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
+}
+
+int carplay_usb_return_state(void)
+{
+  if (ending || carplay_busy || carplay_link <= 0 || carplay_live < 0) return USB_RETURN_NONE;
+  if (in_full && (!active || !waiting_for_usb || !is_requested() || carplay_live == CARPLAY_LIVE_ACTIVE))
+    return USB_RETURN_NONE;
+  u32 session = dipo_u32(DIPO_SESSION), status = dipo_u32(DIPO_STATUS);
+  if (session < 2 || session > 4 || !dipo_status_available(status)) return USB_RETURN_NONE;
+  return session >= 3 && status == SAID_CARPLAY ? USB_RETURN_NATIVE : USB_RETURN_CONNECTING;
 }
 
 static void mark_restore_failed(void)
@@ -399,6 +410,7 @@ static DWORD carplay_worker(void *unused)
         continue;
       }
       active = 1;
+      waiting_for_usb = 0;
       looked = now - 250;
     }
     dipo_state before_poll;
@@ -446,6 +458,7 @@ observed:
     if (displaced && !away && !carplay_busy) cam_state = CAM_NONE;
     displaced = away;
     if (carplay_busy) {
+      waiting_for_usb = 0;
       covered_at = now ? now : 1u;
       decoder_set_cover_ts(covered_at);
       if (live_open) ring_mark_covered(covered_at);
@@ -499,6 +512,7 @@ observed:
         continue;
       }
       carplay_size = sz;
+      if (dipo_st.session <= 1 && sz == 2) waiting_for_usb = 1;
     }
     if (carplay_link != CARPLAY_LINK_PHONE) {
       if (live_open) {
@@ -637,6 +651,7 @@ observed:
       given = ring_frames_in();
       decoder_watch_output();
       if (carplay_live != CARPLAY_LIVE_ACTIVE) {
+        waiting_for_usb = 0;
         live_since = now;
         covered_at = 0;
         decoder_set_cover_ts(0);
