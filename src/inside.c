@@ -151,6 +151,7 @@ static void second_screen(inside *p, u32 answer)
   whole = area(p, 0, 0, MAP_W, MAP_H);
   name_value(p, whole, p->safe_area, area(p, 96, 16, 448, 352));
   add(p, areas, whole);
+  set_number(p, screen, KEY(TYPE), MAP_STREAM);
   set_number(p, screen, KEY(FEATURES), 0);
   set_number(p, screen, KEY(MAX_FPS), MAP_RATE);
   set_number(p, screen, KEY(WIDTH_PIXELS), MAP_W);
