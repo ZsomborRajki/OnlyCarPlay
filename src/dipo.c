@@ -1113,7 +1113,7 @@ int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode)
       !dipo_read(dipo_st.screen + 0x1C, &owner, 4) || owner != OWNER_CAR ||
       dipo_u32(DIPO_STATUS) != dipo_st.status || !allow() ||
       !dipo_write_u32(dipo_st.screen + 0x1C, OWNER_PHONE)) return 0;
-  if (mode == DIPO_USB_GAP) dipo_taken = dipo_release_pending = 0;
+  if (mode != DIPO_USB_CONNECT) dipo_taken = dipo_release_pending = pending_start.screen = 0;
   dipo_st.owner = OWNER_PHONE;
   return 1;
 }
