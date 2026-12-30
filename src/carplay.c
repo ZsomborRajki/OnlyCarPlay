@@ -14,6 +14,10 @@ enum {
   USB_FIRST_PICTURE_MS = 2000,
   USB_OWNER_LOSS_MS = 3000,
   USB_RECONNECT_MS = 10000,
+  USB_BURST_MS = 500,
+  USB_SILENCE_MS = 3000,
+  USB_RETRY_MIN_MS = 500,
+  USB_RETRY_LIMIT_MS = 1250,
   CAM_NONE = 0,
   CAM_ACTIVE = 1,
   CAM_CLEARED = 2,
@@ -27,28 +31,71 @@ static int shell_ready;
 static volatile int cam_state, layout_pending, touch_pending;
 static volatile int active_before_sync;
 enum {
-  USB_WATCH_OFF, USB_WATCH_PROMPT, USB_WATCH_PHONE, USB_WATCH_PICTURE,
+  USB_WATCH_OFF, USB_WATCH_PROMPT, USB_WATCH_PHONE, USB_WATCH_PICTURE, USB_WATCH_RETRIED, USB_WATCH_HIDDEN,
   USB_WATCH_RELEASED, USB_WATCH_VERIFY, USB_WATCH_RESUME, USB_WATCH_CLAIMED
 };
 enum {
   USB_HOLD = 40, USB_REPLACEMENT, USB_FULL_CONFIRMED, USB_RESUME_CLAIM, USB_RESUMED, USB_HOLD_END
 };
 static volatile int usb_watch;
+static volatile int usb_layout7_grant;
 static volatile u32 usb_phone_at, usb_picture_at, usb_released_at;
 static int usb_new_session;
+static volatile int usb_retry_armed;
+static dipo_state usb_claim, usb_pin;
+static int usb_pin_state;
+static volatile int usb_check_pin;
+static u32 usb_claim_frame;
 static volatile u32 live_since;
 static int refused, release_after_loss;
 static u32 drain_started, cam_cleared_at, try_started_at;
 static wchar_t try_marker_path[300];
 
 static int is_requested(void) { return wanted && in_full && !ending; }
+#if IPLAYVIEW_DIAG
+static void trace_usb_poll(void)
+{
+  static dipo_state last;
+  static unsigned flags;
+  static int seen;
+  int watch = usb_watch;
+  if (!watch || (watch == USB_WATCH_PROMPT && dipo_st.session <= 1)) {
+    seen = 0;
+    return;
+  }
+  unsigned current = in_full | (layout_pending << 1) | (carplay_busy << 2);
+  unsigned owner = dipo_st.screen && !dipo_st.owner_pending ? dipo_st.owner : ~0u;
+  if (!seen || last.session != dipo_st.session || last.status != dipo_st.status || last.stream != dipo_st.stream)
+    diag_handoff(DIAG_USB_SOURCE, dipo_st.session, dipo_st.status, dipo_st.stream);
+  if (!seen || last.owner != owner || last.stream != dipo_st.stream || flags != current)
+    diag_handoff(DIAG_USB_OWNER, owner, dipo_st.stream, current);
+  if (seen && (last.client != dipo_st.client || last.screen != dipo_st.screen || last.input != dipo_st.input))
+    diag_handoff(DIAG_USB_IDENTITY, last.client != dipo_st.client, last.screen != dipo_st.screen, last.input != dipo_st.input);
+  last = dipo_st;
+  last.owner = owner;
+  flags = current;
+  seen = 1;
+}
+#endif
+
 static int defer_usb_claim(void)
 {
   return layout_pending && (usb_watch == USB_WATCH_PHONE || usb_watch >= USB_WATCH_RELEASED) &&
          !dipo_taken && !dipo_release_pending;
 }
 
-static int allow_display_claim(void) { return is_requested() && !defer_usb_claim(); }
+static int allow_display_claim(void)
+{
+  return is_requested() && !defer_usb_claim() && (!usb_check_pin || carplay_usb_pin_valid());
+}
+
+enum { USB_RETRY_CHANGED = 1, USB_RETRY_EXPIRED, USB_RETRY_UNSAFE, USB_RETRY_PAUSED, USB_RETRY_RIVAL };
+
+static void skip_usb_retry(int reason)
+{
+  if (__sync_bool_compare_and_swap(&usb_retry_armed, 1, 0))
+    diag_handoff(DIAG_USB_RETRY_SKIP, GetTickCount() - usb_released_at, dipo_st.session, reason);
+}
 
 int carplay_is_connecting(void)
 {
@@ -61,6 +108,7 @@ int carplay_stopping(void) { return draining || (active && !wanted); }
 void carplay_set_layout_pending(int pending)
 {
   layout_pending = pending;
+  if (pending) skip_usb_retry(USB_RETRY_PAUSED);
   if (!pending) ring_wake();
 }
 void carplay_touch_press(u32 point) { touch_on_press(point); }
@@ -106,6 +154,27 @@ int carplay_camera_return_ready(void)
   return (sess == 3 || sess == 4) && dipo_u32(DIPO_STATUS) == SAID_CARPLAY;
 }
 
+static int same_identity(const dipo_state *before)
+{
+  return before->client == dipo_st.client && before->settings == dipo_st.settings && before->told == dipo_st.told &&
+         before->session == dipo_st.session && before->screen == dipo_st.screen && before->input == dipo_st.input;
+}
+
+int carplay_usb_pin_request(int urgent)
+{
+  __atomic_store_n(&usb_pin_state, 0, __ATOMIC_RELEASE);
+  if (!urgent) return 1;
+  usb_pin = dipo_st;
+  if (!usb_pin.client || !usb_pin.input || !usb_pin.screen || !dipo_identity_matches(&usb_pin)) return 0;
+  __atomic_store_n(&usb_pin_state, 1, __ATOMIC_RELEASE);
+  return 1;
+}
+
+int carplay_usb_pin_valid(void)
+{
+  return __atomic_load_n(&usb_pin_state, __ATOMIC_ACQUIRE) == 1 && dipo_identity_matches(&usb_pin);
+}
+
 static int note_usb_owner_loss(u32 now, u32 decoded_at)
 {
   if (usb_watch != USB_WATCH_PICTURE || dipo_st.owner != OWNER_CAR || !is_requested() ||
@@ -113,14 +182,22 @@ static int note_usb_owner_loss(u32 now, u32 decoded_at)
       now - usb_phone_at >= USB_CONNECT_MS || decoded_at - usb_picture_at >= USB_FIRST_PICTURE_MS) return 0;
   usb_released_at = now;
   usb_new_session = 0;
+  u32 frames = decoder_frames - usb_claim_frame;
+  usb_retry_armed = !layout_pending && !carplay_busy && dipo_taken && dipo_release_pending &&
+                    usb_claim.owner == OWNER_CAR && usb_claim.status == SAID_OTHER && !usb_claim.stream &&
+                    dipo_st.session == 4 && same_identity(&usb_claim) &&
+                    carplay_w == FULL_W && carplay_h == FULL_H && frames >= 3 && frames <= 5 &&
+                    ring_frames_in() == frames && decoded_at - usb_picture_at <= USB_BURST_MS &&
+                    now - decoded_at >= USB_SILENCE_MS;
   if (!__sync_bool_compare_and_swap(&usb_watch, USB_WATCH_PICTURE, USB_WATCH_RELEASED)) return 0;
   diag_handoff(USB_HOLD, dipo_st.session, dipo_st.status, dipo_st.stream);
+  diag_handoff(DIAG_USB_BURST, frames, now - decoded_at, usb_retry_armed);
   return 1;
 }
 
 int carplay_usb_reconnecting(void)
 {
-  return is_requested() && usb_watch >= USB_WATCH_RELEASED;
+  return usb_watch >= USB_WATCH_RELEASED && is_requested();
 }
 
 int carplay_usb_verify_pending(void)
@@ -139,8 +216,15 @@ void carplay_usb_confirm_full(void)
 static void cancel_usb_hold(int reason)
 {
   diag_handoff(USB_HOLD_END, GetTickCount() - usb_released_at, dipo_st.session, reason);
+  usb_retry_armed = 0;
   usb_watch = USB_WATCH_OFF;
   wanted = 0;
+}
+
+void carplay_usb_cancel_hidden(unsigned reason)
+{
+  if (__sync_bool_compare_and_swap(&usb_watch, USB_WATCH_HIDDEN, USB_WATCH_OFF))
+    diag_handoff(USB_HOLD_END, GetTickCount() - usb_released_at, dipo_st.session, reason);
 }
 
 static int usb_replacement(u32 now)
@@ -151,18 +235,51 @@ static int usb_replacement(u32 now)
   if (dipo_st.session > 4) return -USB_UNAVAILABLE;
   if ((dipo_st.status != SAID_OTHER && dipo_st.status != SAID_CARPLAY) ||
       (dipo_st.owner != OWNER_CAR && dipo_st.owner != OWNER_PHONE)) return -USB_PROTECTED;
+  if (usb_retry_armed) {
+    if (dipo_st.stream || dipo_st.owner != OWNER_CAR || dipo_st.status != SAID_OTHER || !same_identity(&usb_claim))
+      skip_usb_retry(USB_RETRY_CHANGED);
+    else if (layout_pending || !gl_view_context_ready()) skip_usb_retry(USB_RETRY_PAUSED);
+    else if (now - usb_released_at >= USB_RETRY_LIMIT_MS) skip_usb_retry(USB_RETRY_EXPIRED);
+  }
+  if (usb_layout7_grant) {
+    if (dipo_st.session < 3 || !dipo_st.screen || !dipo_st.input || dipo_st.owner != OWNER_PHONE ||
+        (!dipo_st.stream && usb_layout7_grant == USB_RETURN_NATIVE)) return -USB_NATIVE_LOST;
+    return !!dipo_st.stream;
+  }
   if (dipo_st.session == 2) {
     usb_new_session = 1;
     return 0;
   }
   if (!dipo_st.screen || !dipo_st.input) return -USB_UNAVAILABLE;
   if (dipo_st.stream) return dipo_st.owner == OWNER_PHONE;
-  return usb_new_session && dipo_st.owner == OWNER_CAR && dipo_st.status == SAID_OTHER;
+  if (dipo_st.owner != OWNER_CAR || dipo_st.status != SAID_OTHER) return 0;
+  return usb_new_session || (usb_retry_armed && now - usb_released_at >= USB_RETRY_MIN_MS);
+}
+
+static int allow_usb_retry(void)
+{
+  return usb_retry_armed && usb_watch == USB_WATCH_RESUME && is_requested() &&
+         !layout_pending && !draining && !carplay_busy && gl_view_context_ready() &&
+         GetTickCount() - usb_released_at < USB_RETRY_LIMIT_MS;
+}
+
+static int resume_usb_display(int retry)
+{
+  if (usb_replacement(GetTickCount()) != 1 || !gl_view_context_ready()) return 0;
+  if (!retry) return dipo_resume_display(allow_display_claim, 0);
+  if (!allow_usb_retry() || !dipo_retry_available()) {
+    skip_usb_retry(USB_RETRY_UNSAFE);
+    return 0;
+  }
+  diag_handoff(DIAG_USB_RETRY, GetTickCount() - usb_released_at, dipo_st.session, dipo_st.stream);
+  int claim = dipo_resume_display(allow_usb_retry, 1);
+  usb_retry_armed = 0;
+  return claim;
 }
 
 int carplay_usb_release_pending(void)
 {
-  return in_full && usb_watch >= USB_WATCH_RELEASED && GetTickCount() - usb_released_at < USB_OWNER_LOSS_MS;
+  return in_full && usb_watch >= USB_WATCH_RETRIED && GetTickCount() - usb_released_at < USB_OWNER_LOSS_MS;
 }
 
 static int usb_screen_owner(void)
@@ -176,11 +293,12 @@ static int usb_screen_owner(void)
 int carplay_usb_return_state(unsigned layout, int *native_page)
 {
   int watch = usb_watch;
-  if (in_full && (!wanted || (watch >= USB_WATCH_RELEASED && layout != 7))) return -USB_NO_REQUEST;
+  if (in_full && usb_layout7_grant) return -USB_STALE;
+  if (in_full && (!wanted || (watch >= USB_WATCH_RETRIED && layout != 7))) return -USB_NO_REQUEST;
   if (ending || carplay_link <= 0 || carplay_live < 0) return -USB_UNAVAILABLE;
   if (carplay_busy) return -USB_BUSY;
   if (!watch) return -USB_NOT_ARMED;
-  if (in_full && watch >= USB_WATCH_RELEASED && GetTickCount() - usb_released_at >= USB_OWNER_LOSS_MS)
+  if (in_full && watch >= USB_WATCH_RETRIED && GetTickCount() - usb_released_at >= USB_OWNER_LOSS_MS)
     return -USB_EXPIRED;
   if (in_full && watch == USB_WATCH_PHONE && GetTickCount() - usb_phone_at >= USB_CONNECT_MS) return -USB_EXPIRED;
   if (in_full && watch == USB_WATCH_PICTURE && GetTickCount() - usb_picture_at >= USB_FIRST_PICTURE_MS)
@@ -206,13 +324,15 @@ int carplay_usb_return_state(unsigned layout, int *native_page)
 int carplay_usb_grant_valid(int stream_required, int require_phone_owner)
 {
   if (!usb_watch || ending || carplay_busy || carplay_link != CARPLAY_LINK_PHONE || carplay_live < 0) return 0;
+  int held = usb_watch == USB_WATCH_HIDDEN;
+  if (held && (!require_phone_owner || GetTickCount() - usb_released_at >= USB_RECONNECT_MS)) return 0;
   if (require_phone_owner && usb_screen_owner() != OWNER_PHONE) return 0;
   u32 session = dipo_u32(DIPO_SESSION);
   if (session != 3 && session != 4) return 0;
   u32 status = dipo_u32(DIPO_STATUS);
-  if (!dipo_status_available(status)) return 0;
+  if (!dipo_status_available(status) || (held && status == SAID_MEDIA)) return 0;
   u8 stream;
-  return !stream_required || status != SAID_CARPLAY || (dipo_read(DIPO_STREAM, &stream, 1) && stream);
+  return !stream_required || (!held && status != SAID_CARPLAY) || (dipo_read(DIPO_STREAM, &stream, 1) && stream);
 }
 
 static void mark_restore_failed(void)
@@ -246,12 +366,6 @@ static void end_session(int reason)
   if (carplay_live != CARPLAY_LIVE_RESTORE_FAILED) diag_session_end(carplay_live);
   carplay_w = 0;
   ring_reset_stream();
-}
-
-static int same_identity(const dipo_state *before)
-{
-  return before->client == dipo_st.client && before->settings == dipo_st.settings && before->told == dipo_st.told &&
-         before->session == dipo_st.session && before->screen == dipo_st.screen && before->input == dipo_st.input;
 }
 
 static int restore_sizes(int *rival)
@@ -468,7 +582,7 @@ static DWORD carplay_worker(void *unused)
 {
   u32 looked = 0, changed = 0, covered_at = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, searched = 0;
   u32 resume_retry = 0;
-  int rival = 0, draining_disconnect = 0;
+  int rival = 0, draining_disconnect = 0, retry_streaming = 0;
   int ready = 0, live_open = 0, lent = 0, displaced = 0, was_busy = 0, resuming = 0;
   (void)unused;
   sys_touch_stack(8);
@@ -501,6 +615,7 @@ static DWORD carplay_worker(void *unused)
     if (active && (!wanted || ending)) {
       if (live_open) {
         live_open = 0;
+        if (usb_watch == USB_WATCH_HIDDEN) ring_track_release();
         end_session(carplay_live == CARPLAY_LIVE_RESTORE_FAILED ? CARPLAY_LIVE_RESTORE_FAILED : CARPLAY_LIVE_IDLE);
       }
       if (carplay_live > 0) carplay_live = CARPLAY_LIVE_IDLE;
@@ -604,7 +719,48 @@ poll_again:
       polled = 1;
     }
 observed:
+#if IPLAYVIEW_DIAG
+    if (polled) trace_usb_poll();
+#endif
+    if (polled && __atomic_load_n(&usb_pin_state, __ATOMIC_ACQUIRE) == 1 && !same_identity(&usb_pin))
+      __sync_bool_compare_and_swap(&usb_pin_state, 1, -1);
+    if (usb_check_pin && is_requested() && __atomic_load_n(&usb_pin_state, __ATOMIC_ACQUIRE) != 1) {
+      cancel_usb_hold(USB_STALE);
+      continue;
+    }
+    if (usb_watch == USB_WATCH_RETRIED && is_requested()) {
+      if (carplay_busy || !same_identity(&usb_claim) ||
+          (dipo_st.owner != OWNER_PHONE && dipo_st.owner != OWNER_CAR) ||
+          (dipo_st.status != SAID_OTHER && dipo_st.status != SAID_CARPLAY)) {
+        cancel_usb_hold(USB_NATIVE_LOST);
+        continue;
+      }
+      if (polled) {
+        if (retry_streaming && !dipo_st.stream) ring_capture_release(0);
+        else ring_track_release();
+        retry_streaming = dipo_st.stream;
+      }
+      if (dipo_st.owner != OWNER_PHONE || dipo_st.status != SAID_OTHER || !dipo_st.stream) {
+        if (now - usb_released_at >= USB_OWNER_LOSS_MS) cancel_usb_hold(USB_EXPIRED);
+        else {
+          leave_active(CARPLAY_LIVE_ASKING);
+          wait_for_poll = 1;
+        }
+        continue;
+      }
+      if (decoded_at == since && now - usb_released_at >= USB_RECONNECT_MS) {
+        cancel_usb_hold(USB_EXPIRED);
+        continue;
+      }
+      if (decoded_at != since && now - usb_released_at >= USB_OWNER_LOSS_MS)
+        __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_RETRIED, USB_WATCH_OFF);
+    }
     if (carplay_usb_reconnecting()) {
+      if (usb_layout7_grant && !active) {
+        if (now - usb_released_at >= USB_RECONNECT_MS) cancel_usb_hold(USB_EXPIRED);
+        wait_for_poll = 1;
+        continue;
+      }
       int replacement = usb_replacement(now);
       if (replacement < 0 ||
           (usb_watch == USB_WATCH_CLAIMED && polled &&
@@ -631,23 +787,38 @@ observed:
           looked = now - 250;
           continue;
         }
+        if (!dipo_st.stream && !usb_new_session) {
+          if (rival_at_transition(now, &searched)) {
+            skip_usb_retry(USB_RETRY_RIVAL);
+            rival = 1;
+            wanted = 0;
+            continue;
+          }
+          if (!allow_usb_retry() || !dipo_retry_available()) {
+            skip_usb_retry(USB_RETRY_UNSAFE);
+            __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_RESUME, USB_WATCH_RELEASED);
+            continue;
+          }
+        }
       }
     }
     if (polled) {
-      if (usb_watch != USB_WATCH_RESUME) ring_on_poll(active, dipo_st.stream);
-      if (carplay_busy || ((!in_full || !wanted) && usb_watch != USB_WATCH_PROMPT && dipo_st.session <= 1))
+      int watch = usb_watch;
+      if (watch == USB_WATCH_HIDDEN) ring_track_release();
+      if (watch != USB_WATCH_RESUME && live_open) ring_on_poll(active, dipo_st.stream);
+      if (carplay_busy || (watch != USB_WATCH_PROMPT && (!in_full || !wanted) && dipo_st.session <= 1))
         usb_watch = USB_WATCH_OFF;
-      else if (usb_watch == USB_WATCH_PROMPT && dipo_st.session >= 2) {
+      else if (watch == USB_WATCH_PROMPT && dipo_st.session >= 2) {
         usb_phone_at = now;
-        usb_watch = USB_WATCH_PHONE;
+        __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_PROMPT, USB_WATCH_PHONE);
       }
-      if (!dipo_track_connect(active && gl_view_context_ready(), now)) {
+      if (active && gl_view_context_ready() && !dipo_track_connect(now, usb_watch == USB_WATCH_PHONE)) {
         diag_restore_issue(RESTORE_CONNECT_MARK);
         mark_restore_failed();
       }
     }
     if (!ready || !active || !wanted || ending || draining) continue;
-    if (polled) update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
+    if (polled && (live_open || cam_state)) update_camera(now, resume_picture || carplay_live == CARPLAY_LIVE_ACTIVE);
     if (away && (!cam_state || (!displaced && cam_state == CAM_ACTIVE && !dipo_display_released()))) {
       wanted = 0;
       continue;
@@ -705,8 +876,10 @@ observed:
       wait_for_poll = 1;
       continue;
     }
-    if (polled) {
-      int sz = dipo_apply_sizes(1, is_requested(), recheck);
+    if (polled && !(usb_layout7_grant && usb_check_pin)) {
+      int retry = usb_watch == USB_WATCH_RESUME && !dipo_st.stream && !usb_new_session;
+      if (retry && !allow_usb_retry()) continue;
+      int sz = dipo_apply_sizes(1, is_requested(), recheck || retry || usb_check_pin);
       if (sz == DIPO_COVERED) goto observed;
       if (sz == DIPO_UNAVAILABLE) goto unavailable;
       if (sz == DIPO_SIZE_RETRY) {
@@ -735,8 +908,10 @@ observed:
       wait_for_poll = 1;
       continue;
     }
-    if (!live_open && usb_watch != USB_WATCH_RESUME && !dipo_connect_ready(now)) {
+    if (!live_open && usb_watch != USB_WATCH_RESUME &&
+        ((!polled && usb_watch == USB_WATCH_PHONE) || !dipo_connect_ready(now))) {
       carplay_live = CARPLAY_LIVE_ASKING;
+      wait_for_poll = 1;
       continue;
     }
     if (!live_open) {
@@ -808,8 +983,12 @@ observed:
       if (replacement) diag_handoff(USB_RESUME_CLAIM, dipo_st.session, dipo_st.status, dipo_st.stream);
       else if (tries < 3) diag_handoff(DIAG_DISPLAY_CLAIM, dipo_st.owner, dipo_st.status, dipo_st.stream);
       if (!allow_display_claim()) continue;
-      int claim = replacement ? usb_replacement(GetTickCount()) == 1 && gl_view_context_ready() ?
-                                dipo_resume_display(allow_display_claim) : 0 :
+      int retry = replacement && !dipo_st.stream && !usb_new_session;
+      if (retry) {
+        ring_capture_release(1);
+        retry_streaming = 0;
+      }
+      int claim = replacement ? resume_usb_display(retry) :
                   tries++ >= 3 ? 0 : dipo_claim_display(allow_display_claim);
       if (claim == DIPO_UNAVAILABLE) {
         recheck = 1;
@@ -826,6 +1005,14 @@ observed:
         continue;
       }
       if (!claim) {
+        if (retry && !dipo_taken && !dipo_release_pending) {
+          live_open = 0;
+          end_session(CARPLAY_LIVE_IDLE);
+          release_request(ready, &rival);
+          __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_RESUME, USB_WATCH_RELEASED);
+          looked = now - 250;
+          continue;
+        }
         if (usb_watch == USB_WATCH_RESUME) {
           cancel_usb_hold(USB_NATIVE_LOST);
           continue;
@@ -850,8 +1037,12 @@ observed:
         continue;
       }
       if (replacement) {
-        __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_RESUME, USB_WATCH_CLAIMED);
+        __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_RESUME, retry ? USB_WATCH_RETRIED : USB_WATCH_CLAIMED);
+        if (retry) looked = now - 250;
         ring_on_poll(1, dipo_st.stream);
+      } else if (usb_watch == USB_WATCH_PHONE) {
+        usb_claim = dipo_st;
+        usb_claim_frame = decoder_frames;
       }
       lent = 0;
       covered_at = 0;
@@ -871,8 +1062,13 @@ pump:
     u32 seq, ts;
     int have_picture = (resume_picture || resuming || decoder_frames != decoded) && decoder_latest_frame(&seq, &ts);
     int fresh = have_picture && (resuming && ts ? (int)(ts - covered_at) > 0 : seq != decoded);
-    if (gl_view_context_ready() && carplay_w && (polled || (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
-      int synced = sync_touch_and_size(now, &looked, recheck);
+    if (gl_view_context_ready() && carplay_w && ((polled && !(usb_layout7_grant && usb_check_pin)) ||
+        (fresh && carplay_live != CARPLAY_LIVE_ACTIVE))) {
+      if (usb_check_pin && !carplay_usb_pin_valid()) {
+        cancel_usb_hold(USB_STALE);
+        continue;
+      }
+      int synced = sync_touch_and_size(now, &looked, recheck || usb_check_pin);
       if (synced == DIPO_COVERED) goto observed;
       if (synced == DIPO_UNAVAILABLE) goto unavailable;
       if (!synced) continue;
@@ -880,10 +1076,14 @@ pump:
       if (resume_picture && have_picture && dipo_st.stream && !ring_needs_sps() && !ring_was_lost() && !decoder_failed)
         carplay_live = CARPLAY_LIVE_ACTIVE;
     }
-    if (fresh && carplay_w && !ring_needs_sps()) {
+    if (fresh && carplay_w && !ring_needs_sps() && (!usb_check_pin || gl_view_context_ready())) {
       if (!dipo_confirm_start()) {
         cancel_usb_hold(USB_NATIVE_LOST);
         continue;
+      }
+      if (usb_check_pin) {
+        usb_check_pin = 0;
+        __atomic_store_n(&usb_pin_state, 0, __ATOMIC_RELEASE);
       }
       resuming = 0;
       decoded = seq;
@@ -891,10 +1091,10 @@ pump:
       given = ring_frames_in();
       decoder_watch_output();
       if (carplay_live != CARPLAY_LIVE_ACTIVE) {
-        if (usb_watch == USB_WATCH_CLAIMED) {
+        if (usb_watch == USB_WATCH_CLAIMED || usb_watch == USB_WATCH_RETRIED) {
           diag_handoff(USB_RESUMED, now - usb_released_at, carplay_h, 0);
-          usb_watch = USB_WATCH_OFF;
-        } else if (usb_watch && usb_watch != USB_WATCH_PICTURE) {
+          __sync_bool_compare_and_swap(&usb_watch, USB_WATCH_CLAIMED, USB_WATCH_OFF);
+        } else if (usb_watch == USB_WATCH_PHONE || usb_watch == USB_WATCH_PROMPT) {
           usb_picture_at = now;
           usb_watch = USB_WATCH_PICTURE;
         }
@@ -918,7 +1118,7 @@ owner_lost:
       live_open = lent = resuming = 0;
       end_session(CARPLAY_LIVE_IDLE);
       if (carplay_usb_reconnecting()) {
-        ring_capture_release();
+        ring_capture_release(0);
         draining_disconnect = 1;
         release_request(ready, &rival);
         looked = now - 250;
@@ -931,7 +1131,7 @@ owner_lost:
                        (decoded_at != since && !dipo_st.stream && dipo_st.owner == OWNER_PHONE) ||
                        first_timeout || stalled_decode;
     if (retry_stream) {
-      if (usb_watch == USB_WATCH_CLAIMED) {
+      if (usb_watch == USB_WATCH_CLAIMED || usb_watch == USB_WATCH_RETRIED) {
         cancel_usb_hold(USB_NATIVE_LOST);
         continue;
       }
@@ -988,29 +1188,43 @@ void carplay_enable(void)
   ring_wake();
 }
 
-void carplay_set_wanted(int on)
+void carplay_set_wanted(int on, int usb_grant)
 {
   if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending)) return;
+  if (usb_grant && (!usb_watch || carplay_busy || carplay_live < 0 || carplay_link != CARPLAY_LINK_PHONE)) return;
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
   if (!on && carplay_usb_reconnecting()) cancel_usb_hold(USB_CANCELLED);
-  u32 session;
-  usb_watch = on && !carplay_busy && carplay_link == CARPLAY_LINK_READY &&
-              dipo_read(DIPO_SESSION, &session, 4) && session <= 1 ? USB_WATCH_PROMPT : USB_WATCH_OFF;
+  usb_check_pin = usb_grant && __atomic_load_n(&usb_pin_state, __ATOMIC_ACQUIRE);
+  if (usb_check_pin && !carplay_usb_pin_valid()) return;
+  if (usb_grant && usb_watch == USB_WATCH_HIDDEN) {
+    usb_layout7_grant = usb_grant;
+    if (!__sync_bool_compare_and_swap(&usb_watch, USB_WATCH_HIDDEN, USB_WATCH_RELEASED)) return;
+  } else {
+    usb_layout7_grant = USB_RETURN_NONE;
+    u32 session;
+    usb_watch = on && !carplay_busy && carplay_link == CARPLAY_LINK_READY &&
+                dipo_read(DIPO_SESSION, &session, 4) && session <= 1 ? USB_WATCH_PROMPT : USB_WATCH_OFF;
+  }
   wanted = on;
   if (!on) cluster_wake();
   ring_wake();
 }
 
-void carplay_set_layout(int full_view, int tile_or_hidden)
+void carplay_set_layout(int full_view, int tile_or_hidden, int usb_departure)
 {
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
+  if (!full_view) usb_retry_armed = 0;
   if (!full_view && wanted) {
-    if (carplay_usb_reconnecting())
-      diag_handoff(USB_HOLD_END, GetTickCount() - usb_released_at, dipo_st.session, tile_or_hidden ? USB_HOME : USB_BAD_LAYOUT);
-    u32 st = 0;
-    int interrupted = cam_state || (in_full && (active_before_sync || carplay_live == CARPLAY_LIVE_ACTIVE) &&
-                                    dipo_read(DIPO_STATUS, &st, 4) && st == SAID_CAMERA);
-    if (!tile_or_hidden || !interrupted) wanted = 0;
+    if (carplay_usb_reconnecting() || usb_watch == USB_WATCH_RETRIED) {
+      wanted = 0;
+      if (usb_departure) usb_watch = USB_WATCH_HIDDEN;
+      else cancel_usb_hold(tile_or_hidden ? USB_HOME : USB_BAD_LAYOUT);
+    } else {
+      u32 st = 0;
+      int interrupted = cam_state || (in_full && (active_before_sync || carplay_live == CARPLAY_LIVE_ACTIVE) &&
+                                      dipo_read(DIPO_STATUS, &st, 4) && st == SAID_CAMERA);
+      if (!tile_or_hidden || !interrupted) wanted = 0;
+    }
   }
   int leaving = in_full && !full_view;
   in_full = full_view;
