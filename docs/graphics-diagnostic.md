@@ -1,10 +1,10 @@
 # Collect a diagnostic report on IHU 3.2
 
-Homebrew installs v1.2.6 with diagnostics disabled. Build the performance package using the [commands below](#build-and-verify) to collect playback data. It shares the same package ID and version code 14 as the regular build and skips synthetic graphics probes. Installing a diagnostic package replaces the regular app.
+Homebrew installs v1.3.0 with diagnostics disabled. Build the performance package using the [commands below](#build-and-verify) to collect playback data. It shares the same package ID and version code 15 as the regular build and skips synthetic graphics probes. Installing a diagnostic package replaces the regular app.
 
 ## Check the return from the reversing camera
 
-Use `iPlayView_v1.2.6-map-dev-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
+Use `iPlayView_v1.3.0-perf.vbf` while parked. Wait for the full-screen USB prompt, then connect the phone or adapter. Confirm that iPlayView shows live video before checking the camera.
 
 If the camera picture is still visible after leaving Reverse, press Home once to dismiss it. Note whether iPlayView returns with fresh video and working touch, the factory page appears, or the picture stays black. If iPlayView returns, check that a separate Home press during playback exits normally. If the factory page appears, note whether audio continues and whether reopening iPlayView restores video.
 
@@ -16,7 +16,7 @@ Save the `session`, `handoff` and startup lines for the affected launch. Keep a 
 2. Remove the stick after installation. Open iPlayView with the phone disconnected. Check the version label and wait for the full-screen USB prompt before connecting the iPhone. If the phone connected early, Sensus may have negotiated 748 × 480 instead of 748 × 856.
 3. When finished, press Home, switch to another Sensus app, then disconnect the phone. If documenting a problem, note whether you pressed Home first and what appeared on the display. Avoid deliberately repeating a restart.
 4. Insert the stick and let Sensus recognize it. Reopen iPlayView. From the full-screen launcher, tap **Export report to USB**. If Sensus CarPlay is unavailable and the tile action is disabled, use the export button in the tile. Wait for confirmation and for USB activity to stop before removing the stick. If the drive was unavailable, check that it is mounted and writable, then tap again. Launching the app and ending a session do not export anything automatically.
-5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. Save each export under its own name before the next test. After collection, reinstall the normal Homebrew package and check that its label reads **v1.2.6**.
+5. On your computer, open `iPlayView-performance.txt` at the root of the stick. Check the version and session duration because the rolling log can include older runs. Save each export under its own name before the next test. After collection, reinstall the normal Homebrew package and check that its label reads **v1.3.0**.
 
 ## Read the performance report
 
@@ -109,7 +109,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-For a separate graphics investigation, build `iPlayView_v1.2.6-map-dev-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-map-dev-graphics` and the last reads `report_complete=1`.
+For a separate graphics investigation, build `iPlayView_v1.3.0-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.3.0-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -124,8 +124,8 @@ For a separate graphics investigation, build `iPlayView_v1.2.6-map-dev-graphics.
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CG
-IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb CH
+IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb CJ
+IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb CK
 ```
 
 Run the emulator tests for the selected package, then rebuild and check the normal configuration.
@@ -133,7 +133,7 @@ Run the emulator tests for the selected package, then rebuild and check the norm
 ```sh
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_unit.py
-build/tools/bin/python build.py usb CF
+build/tools/bin/python build.py usb CI
 build/tools/bin/python tests/test_package.py
 build/tools/bin/python tests/test_unit.py
 build/tools/bin/python tests/test_speed.py
