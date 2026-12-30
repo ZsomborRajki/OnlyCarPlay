@@ -50,15 +50,20 @@ static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
   if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
 }
 
-static int first_is_full_height(void)
+static int probe_first_picture(u32 got, u32 used, h264_sps *s)
 {
-  u32 got = ring_mem->got, used = ring_mem->used;
   if (got > RING_SIZE || (got & 3) || used < 16 || used > RING_SIZE) return 0;
   if (*(volatile u32 *)(ring_mem->data + got % RING_SIZE) != 8) return 0;
   u32 len = *(volatile u32 *)(ring_mem->data + (got + 12) % RING_SIZE);
   if (!len || len > used - 16) return 0;
+  return h264_probe_sps(s, got + 16, len, ring_copy_out);
+}
+
+static int first_is_full_height(void)
+{
+  u32 got = ring_mem->got, used = ring_mem->used;
   h264_sps s;
-  return h264_probe_sps(&s, got + 16, len, ring_copy_out) && s.width == FULL_W && s.height == FULL_H;
+  return probe_first_picture(got, used, &s) && s.width == FULL_W && s.height == FULL_H;
 }
 
 static DWORD guard_thread(void *unused)
@@ -79,7 +84,8 @@ static DWORD guard_thread(void *unused)
     int wake_other = 0, wake_worker = 0;
     if (ring_mem->used) {
       if (player_policy == PLAYER_FIRST) {
-        player_policy = (!ring_mem->stop && first_is_full_height()) ? PLAYER_NONE : PLAYER_ALL;
+        int next = (!ring_mem->stop && first_is_full_height()) ? PLAYER_NONE : PLAYER_ALL;
+        __sync_bool_compare_and_swap(&player_policy, PLAYER_FIRST, next);
       }
       if (player_policy == PLAYER_NONE && *(volatile u32 *)(ring_mem->data + ring_mem->got % RING_SIZE) == 8) {
         u32 p = ring_mem->put;
@@ -126,6 +132,13 @@ void ring_capture_release(int retry)
   if (release_valid) ring_copy_out(release_tail, release_at, RING_SIZE - sizeof release_tail, sizeof release_tail);
 }
 
+void ring_yield_release(void)
+{
+  player_policy = PLAYER_ALL;
+  release_retry = 0;
+  ring_track_release();
+}
+
 void ring_track_release(void)
 {
   if (!release_valid) return;
@@ -141,6 +154,23 @@ void ring_track_release(void)
   }
   if (bytes != release_bytes) release_progress = now;
   release_bytes = bytes;
+}
+
+void ring_log_release(unsigned origin)
+{
+  diag_handoff(DIAG_USB_BUFFER, origin, release_valid ? release_bytes : 0, release_valid);
+#if IPLAYVIEW_DIAG
+  if (origin == 2) {
+    h264_sps s;
+    int known = release_valid && probe_first_picture(release_at, release_bytes, &s);
+    if (known) {
+      u8 tail[sizeof release_tail];
+      ring_copy_out(tail, release_at, RING_SIZE - sizeof tail, sizeof tail);
+      known = !memcmp(tail, release_tail, sizeof tail);
+    }
+    diag_handoff(DIAG_USB_HANDOFF_SIZE, known ? s.width : 0, known ? s.height : 0, known);
+  }
+#endif
 }
 
 int ring_open(void)
@@ -198,7 +228,7 @@ int ring_open_replacement(void)
   native_reader = 1;
   player_policy = PLAYER_ALL;
   ring_track_release();
-  diag_handoff(DIAG_USB_BUFFER, release_retry, release_valid ? release_bytes : 0, release_valid);
+  ring_log_release(release_retry);
   if (release_valid) {
     ring_at = release_at;
     ring_behind = release_bytes;

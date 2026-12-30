@@ -1,6 +1,6 @@
 # Collect a diagnostic report on IHU 3.2
 
-The [beta.7 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.7) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
+The [beta.8 USB packages](https://github.com/ZsomborRajki/iPlayView/releases/tag/v1.2.6-beta.8) share the same package ID and numeric version as stable v1.2.5. Install one at a time. Only performance packages record playback data. They skip synthetic graphics probes.
 
 ## Compare the beta builds
 
@@ -28,7 +28,7 @@ Check for `report_complete=1` at the end of the file. The report includes up to 
 
 ### If factory CarPlay stays open
 
-If the factory video is discolored or stays in the Sensus tile, note whether iPlayView showed a picture first and whether the music kept playing. If needed, reopen iPlayView from the app browser while parked. Export the report before launching the app again if possible.
+If the factory screen opens, wait 10 seconds before reopening iPlayView. Note whether the factory picture is normal, black or discolored, whether the music keeps playing and whether fullscreen returns on its own. If needed, reopen iPlayView from the app browser while parked. Save the handoff lines for the failed launch as well as the new one.
 
 The rolling `handoff` lines survive normal app restarts independently of the two startup records. Group them by version and launch tick. Times are milliseconds of device uptime. A sudden process termination can lose events since the last save.
 
@@ -67,16 +67,20 @@ The rolling `handoff` lines survive normal app restarts independently of the two
 | 56 | Milliseconds since release | Phone session | Early retry skipped |
 | 57 | Buffer origin | Available bytes | Saved position valid |
 | 58 | Milliseconds since release | Display claim succeeded | Claim result |
+| 59 | Milliseconds since release | Display owner | Stream flag |
+| 60 | Encoded width | Encoded height | Sequence header available |
 
 After the loading picture, look for event 40. Event 41 means the worker saw a possible replacement stream or display request opportunity. Event 42 confirms the fullscreen layout. At event 43, a stream flag of 1 means the app is trying to use an existing stream. A flag of 0 means it is preparing to request video. Event 44 confirms that a fresh picture reached the app. If event 45 appears instead, keep its reason and the nearby layout events. Continuous adapter power alone cannot tell us whether the CarPlay session changed.
 
-Event 53 marks the start of the one-second wait for a newly connected phone. Event 54 checks for three to five full-height pictures within 500 ms followed by at least three seconds of silence. For exactly four pictures, beta 7 also accepts a pause of at least 1.5 seconds if at least three seconds have passed since the initial display claim. A reason of 1 makes the session a candidate for one early retry. The worker must confirm release and check fullscreen, identity and ownership again. Event 55 records the attempt. Compare its tick with the first event 30.
+Event 53 marks the start of the one-second wait for a newly connected phone. Event 54 checks for three to five full-height pictures within 500 ms followed by at least three seconds of silence. For exactly four pictures, a pause of at least 1.5 seconds also qualifies if at least three seconds have passed since the initial display claim. A reason of 1 makes the session a candidate for one retry. The worker must confirm release and check fullscreen, identity and ownership again. The retry window opens 950 ms after release for four pictures or 500 ms for three or five pictures. It closes at 1,250 ms. Event 55 records the attempt. Compare its tick with the first event 30.
 
-Event 58 records the result of that attempt. Reason 0 means the display claim succeeded, 1 means it did not complete, 2 means another viewer appeared and 3 means another error occurred. Look for event 44 to confirm that fresh video arrived. Sensus can still change the layout or close the app without granting fullscreen.
+Event 58 records the result of that attempt. Reason 0 means the display claim completed, 1 means it did not complete, 2 means another viewer appeared and 3 means another error occurred. The claim itself can briefly set the owner to 3. Event 59 means iPlayView retired the retry before displaying a picture. Owner 0 with stream 0 marks a silent return to the car. Owner 3 marks a handoff to the factory CarPlay page, even if the worker missed the ownership change. Look for event 44 to confirm that fresh video reached iPlayView. Sensus can still change the layout or close the app without granting fullscreen.
 
 Event 56 explains a skipped retry. Reason 1 means the state, owner or identity changed, 2 means the retry window expired, 3 means the final display checks failed, 4 means a layout transition or graphics pause and 5 means another viewer appeared.
 
-Event 57 records how the app joined an existing stream. Origin 0 marks a stream release and 1 marks an early retry. If the saved position is invalid, the app waits for fresh video configuration and a keyframe. The original reconnect deadline still applies. A valid position alone cannot confirm successful decoding. Look for event 44.
+Event 57 reports buffered video. Origin 0 marks a stream release and 1 marks an early retry. Origin 2 samples the buffer during a layout 7 handoff after event 59. With `reason=1`, `to` gives the number of bytes observed since the saved position. With `reason=0`, the position is invalid and the byte count is unknown. A positive count alone cannot confirm that either player displayed a picture. The original reconnect deadline still applies.
+
+Event 60 follows origin 2. A reason of 1 gives the encoded width and height from the first buffered H.264 sequence header. This distinguishes a 748 × 480 factory stream from a 748 × 856 fullscreen stream. Zeroes mean no readable first header was available when the worker left fullscreen. A picture arriving later can still reach the factory player. Neither result confirms what appeared on the screen.
 
 Events 50–52 record changes observed by the worker during USB startup. Compare their tick values with the first layout notification (event 30). Short transitions between polls may be missed. Session 4 means connected. Menu 6 is the other page and 3 is CarPlay. Owner 0 means the car, 1 means lent, 2 means call and 3 means the phone. The value 4294967295 marks an unavailable owner or status. Event 51 adds 1 for fullscreen, 2 for a pending layout or cover and 4 for busy. Event 52 uses 1 for each identity that changed and omits the addresses.
 
@@ -115,7 +119,7 @@ An interrupted launch may leave no completed playback session. Export the report
 
 ## Collect a graphics report
 
-Use `iPlayView_v1.2.6-beta.7-graphics.vbf` only when investigating graphics support. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.7-graphics` and the last reads `report_complete=1`.
+For a separate graphics investigation, build `iPlayView_v1.2.6-beta.8-graphics.vbf` locally using the graphics command below. Keep the phone disconnected. The first Qt render captures the device inventory and, if the renderer is available, tests synthetic images. No phone pixels are saved. The local report is limited to 32 KiB. Tap **Export report to USB** on the full-screen launcher or, if CarPlay is unavailable, in the tile. After confirmation, open `iPlayView-graphics.txt` on the stick. Check that the first line reads `iPlayView=1.2.6-beta.8-graphics` and the last reads `report_complete=1`.
 
 ## Read a graphics report
 
@@ -130,7 +134,7 @@ Use `iPlayView_v1.2.6-beta.7-graphics.vbf` only when investigating graphics supp
 Choose one command. Each build replaces the USB output in `build/iplayview/usb/`. If both flags are set, performance mode takes precedence.
 
 ```sh
-IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BU
+IPLAYVIEW_DIRECT_BGRA=1 IPLAYVIEW_DIAG=1 build/tools/bin/python build.py usb BX
 IPLAYVIEW_GRAPHICS_DIAG=1 build/tools/bin/python build.py usb BA
 ```
 
