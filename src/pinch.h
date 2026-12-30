@@ -17,7 +17,8 @@ typedef struct {
 extern touch_provider multitouch;
 
 void pinch_init(void);
-void pinch_poll(int waiting);
+void pinch_poll(int waiting, u32 previous_session);
+void pinch_suspend(void);
 void pinch_close(void);
 u32 pinch_connection(void);
 u32 pinch_cancel(void);

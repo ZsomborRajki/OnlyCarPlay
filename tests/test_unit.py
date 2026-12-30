@@ -48,6 +48,7 @@ STORIES = [
     "touchorder",
     "touchhistory",
     "pinch", "pinch_history", "pinch_cancel", "pinch_fallback", "pinch_failure", "pinch_incomplete", "pinch_stock",
+    "pinch_reconnect", "pinch_handoff", "pinch_press",
     "faster", "clock", "swipes", "broken", "early", "again", "layout", "cancel",
     "blocked", "badsize", "noivi", "noqml", "nogl", "nomarker", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
@@ -7457,6 +7458,21 @@ def pinch():
     advance(200)
     check("a swipe missed by Qt travels its whole path", [a for a, _ in reports[before:]] ==
           [contact(int(x < 300), x, 400) for x in range(120, 301, 60)], reports[before:])
+    advance(150)
+    before = len(reports)
+    contacts((7, 1, 200, 300), (8, 1, 400, 300))
+    contacts((7, 1, 200, 300), (8, 1, 410, 300))
+    check("two unconfirmed fingers need more than jitter to start a gesture", len(reports) == before)
+    contacts((7, 1, 200, 300), (8, 1, 450, 300))
+    check("a pinch missed by Qt follows motion from the second finger",
+          reports[before:] == [(contact(1, 200, 300), contact(1, x, 300)) for x in (400, 410, 450)], reports[before:])
+    contacts((7, 0, 200, 300), (8, 0, 450, 300))
+    advance(150)
+    before = len(reports)
+    contacts((7, 1, 200, 300), (8, 1, 400, 20))
+    contacts((7, 1, 200, 300), (8, 1, 450, 20))
+    contacts((7, 0, 200, 300), (8, 0, 450, 20))
+    check("motion outside the picture cannot confirm a stationary tap", len(reports) == before, reports[before:])
     check("two-contact reports never duplicate factory events", not Car.fingers and not Car.touches)
 
 
@@ -7554,6 +7570,70 @@ def pinch_incomplete():
     check("partial provider leaves all negotiation and input to the car", not TouchLink.offers and tap())
 
 
+def pinch_reconnect():
+    start(initial_state=4)
+    Car.put(Car.SESSION, 2)
+    advance(300)
+    Car.unplug()
+    advance(800)
+    check("an aborted handshake gets a fresh offer at the USB prompt",
+          TouchLink.closed == [1] and len(TouchLink.offers) == 2, (TouchLink.closed, TouchLink.offers))
+    Car.connect()
+    live()
+    check("the new phone confirms only its own offer", TouchLink.accepted == [2] and pinch_tap())
+    contacts((7, 1, 200, 300), (8, 1, 400, 300), pressed=True)
+    Car.unplug()
+    Car.connect()  # The worker sees session 2 without an intervening idle poll.
+    advance(240)
+    check("connection setup retires the previous phone and both fingers",
+          TouchLink.closed == [1, 2] and TouchLink.reports[-1] ==
+          (contact(0, 200, 300), contact(0, 400, 300)), (TouchLink.closed, TouchLink.reports))
+    count = len(TouchLink.reports)
+    check("a phone connected without an offer uses factory touch",
+          until(lambda: props["live"] == 2, 6000) and tap() and len(TouchLink.reports) == count,
+          (Car.fingers, TouchLink.reports))
+
+
+def pinch_handoff():
+    connected()
+    live()
+    for same_phone in (True, False):
+        running.append("Lysview.exe")
+        check("the rival takes ownership", until(lambda: props["car"] == -3, 4000))
+        if not same_phone:
+            Car.unplug()
+            Car.connect()
+            advance(500)
+            TouchLink.allow = False
+        running.remove("Lysview.exe")
+        check("the receiver returns", until(lambda: props["car"] == 2, 4000))
+        if same_phone:
+            live()
+            check("reopening preserves the negotiated format for the same phone",
+                  pinch_tap() and not Car.fingers and not TouchLink.closed, TouchLink.closed)
+        else:
+            live((10, 244, 748, 480))
+            edge(748, 480)
+            check("a replacement phone rejects the old token and keeps factory touch",
+                  TouchLink.accepted == [1, 1, 1] and TouchLink.closed == [1] and Car.fingers == [9], TouchLink.accepted)
+
+
+def pinch_press():
+    connected()
+    live()
+    for delay in (5, 25):
+        before = len(TouchLink.reports)
+        contacts((1, 1, 100, 200), pressed=True)
+        contacts((1, 0, 100, 200), wait=0)
+        press(3, (291 << 16) | 344)
+        advance(delay)
+        contacts((2, 1, 300, 400))
+        contacts((2, 0, 300, 400))
+        check(f"the last release does not consume a press published {delay} ms before its samples",
+              [a for a, _ in TouchLink.reports[before:]] == [contact(1, 100, 200), contact(0, 100, 200),
+                                                            contact(1, 300, 400), contact(0, 300, 400)], TouchLink.reports)
+
+
 def pinch_stock():
     connected()
     Car.size = (748, 480)
@@ -7591,9 +7671,10 @@ def pinch_failure():
           (contact(0, 140, 320), contact(1, 260, 320)))
     before = len(TouchLink.reports)
     contacts((2, 0, 260, 320), wait=0)
+    contacts((3, 1, 460, 440), wait=0)
     contacts((9, 1, 300, 400), pressed=True)
     contacts((9, 0, 300, 400))
-    check("a tap arriving with the last release is preserved", TouchLink.reports[before:] == [
+    check("a tap arriving with the last release ignores motion of a held third finger", TouchLink.reports[before:] == [
         (contact(0, 140, 320), contact(0, 260, 320)),
         (contact(1, 300, 400), contact(0, 260, 320)),
         (contact(0, 300, 400), contact(0, 260, 320))], TouchLink.reports[before:])

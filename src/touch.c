@@ -114,6 +114,34 @@ static int continues(u32 previous, u32 time, u32 picture, int paired_press)
   return !paired_press || ((int)(previous - picture) >= 0 && time - previous < CONTACT_MS);
 }
 
+static int already_down(const touch_sample *hist, int at, const touch_prefix *prefix, u32 picture, int paired_press)
+{
+  const touch_sample *sample = &hist[at];
+  for (int i = at - 1; i >= 0; i--) {
+    if (hist[i].finger == sample->finger)
+      return hist[i].down && continues(hist[i].time, sample->time, picture, paired_press);
+  }
+  int index = prefix_index(prefix, sample->finger);
+  return index < prefix->count && continues(prefix->times[index], sample->time, picture, paired_press);
+}
+
+static int in_picture(const touch_sample *sample)
+{
+  return sample->x - carplay_x <= (u32)carplay_w && sample->y - carplay_y <= (u32)carplay_h;
+}
+
+static int moved(const touch_sample *hist, int at, int n, int paired)
+{
+  const touch_sample *first = &hist[at];
+  if (paired && (!first->finger || !in_picture(first))) return 0;
+  for (int i = at + 1; i < n; i++) {
+    if (hist[i].finger != first->finger) continue;
+    if (paired && (!hist[i].down || !in_picture(&hist[i]))) break;
+    if (hist[i].down && abs_diff(hist[i].x, first->x) + abs_diff(hist[i].y, first->y) > 24) return 1;
+  }
+  return 0;
+}
+
 static int find_gesture(const touch_sample *hist, int n, const touch_prefix *prefix,
                         u32 now, u32 before, u32 picture, u32 seq, int pressed, int paired)
 {
@@ -134,17 +162,7 @@ static int find_gesture(const touch_sample *hist, int n, const touch_prefix *pre
     if ((before && (int)(first->time - before) <= 0) || (int)(first->time - picture) < 0 ||
         (int)(now - first->time) > 1500) break;
     if (!pressed && finger != hist[n - 1].finger) continue;
-    int prev = from - 1;
-    while (prev >= 0 && hist[prev].finger != finger) prev--;
-    if (prev >= 0) {
-      if (hist[prev].down && continues(hist[prev].time, first->time, picture, paired_press)) continue;
-    } else {
-      int index = prefix_index(prefix, finger);
-      if (index < prefix->count && continues(prefix->times[index], first->time, picture, paired_press)) {
-        if (!pressed) return -1;
-        continue;
-      }
-    }
+    if (already_down(hist, from, prefix, picture, paired_press)) continue;
     if (!pressed) return first->down ? from : -1;
     int delta = (int)(first->time - at);
     if (delta < -PRESS_LEAD_MS) break;
@@ -306,7 +324,8 @@ static DWORD touch_worker(void *unused)
     int start_at = -1;
     if (!tracking || pressed) {
       start_at = find_gesture(hist, n, &prefix, now, before, picture, seq, pressed, token != 0);
-      if (token && start_at > 0 && hist[start_at - 1].down && hist[start_at - 1].time == hist[start_at].time)
+      if (token && start_at > 0 && hist[start_at - 1].down && hist[start_at - 1].time == hist[start_at].time &&
+          !already_down(hist, start_at - 1, &prefix, picture, pressed))
         start_at--;
       if (start_at == 0 && end - start > sizeof hist) start_at = -1;
     }
@@ -314,21 +333,25 @@ static DWORD touch_worker(void *unused)
     int swipe = 0;
     if (!tracking && from >= 0 && !pressed && now - last_sent > 100) {
       const touch_sample *f = &hist[from];
-      for (int i = from + 1; i < n; i++) {
-        if (hist[i].finger == f->finger && hist[i].down && abs_diff(hist[i].x, f->x) + abs_diff(hist[i].y, f->y) > 24) swipe = 1;
-      }
+      swipe = moved(hist, from, n, token != 0);
+      if (!swipe && token && from + 1 < n && f[1].down && f[1].time == f->time &&
+          !already_down(hist, from + 1, &prefix, picture, 0))
+        swipe = moved(hist, from + 1, n, 1);
       if (from && !f[-1].down && f[-1].x == (u32)carplay_x && f[-1].y == (u32)carplay_y &&
           f->time - f[-1].time < 60) {
         swipe = 0;
       }
     }
-    if (!tracking && (from < 0 || (!pressed && !swipe))) {
-      if (pressed && ++waits > PRESS_WAIT_MS / PRESS_RETRY_MS) {
+    if (pressed && start_at < 0) {
+      if (++waits > PRESS_WAIT_MS / PRESS_RETRY_MS) {
         handled = seq;
         waits = 0;
       }
-      continue;
+      /* Give a provisional landing the same grace as an idle press. Keep
+         servicing the old gesture while the new press waits for samples. */
+      if (!tracking || (waits && waits <= PRESS_GRACE_MS / PRESS_RETRY_MS)) continue;
     }
+    if (!tracking && !pressed && !swipe) continue;
     int dispatch = check_dispatch(input, thread, session, token != 0);
     if (picture != *g_live_since || token != pinch_connection()) dispatch = DISPATCH_REJECT;
     if (load_seq() != seq) continue;
@@ -338,12 +361,12 @@ static DWORD touch_worker(void *unused)
     }
     if (n) before = hist[n - 1].time;
     last_sent = now;
-    handled = seq;
-    waits = 0;
     if (dispatch != DISPATCH_READY || (token && hdr[0])) {
+      handled = seq;
       if (tracking) tracking = pinch_cancel();
       continue;
     }
+    if (start_at >= 0) handled = seq;
     if (token) {
       if (n) tail = hist[n - 1];
       tracking = pinch_update(token, hist, from, n, start_at, now);

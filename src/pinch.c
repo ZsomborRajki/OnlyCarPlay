@@ -23,6 +23,7 @@ typedef struct {
 touch_provider multitouch;
 static sys_lock lock;
 static u32 pending, connection;
+static int revalidate;
 static contact slots[2];
 static int release_pending;
 
@@ -82,23 +83,39 @@ void pinch_close(void)
   __atomic_store_n(&connection, 0, __ATOMIC_RELEASE);
   multitouch.close(token ? token : pending);
   pending = 0;
+  revalidate = 0;
   release_pending = 0;
   sys_zero(slots, sizeof slots);
   sys_lock_leave(&lock);
 }
 
-void pinch_poll(int waiting)
+void pinch_suspend(void)
+{
+  if (pinch_connection()) {
+    pinch_cancel();
+    revalidate = 1;
+  } else if (dipo_st.session <= 1) pinch_close();
+}
+
+void pinch_poll(int waiting, u32 previous_session)
 {
   if (!multitouch.offer || !multitouch.accepted || !multitouch.report || !multitouch.close) return;
-  if (dipo_bld->sum != 0x4971FD1Fu || carplay_link <= 0) {
+  if (dipo_bld->sum != 0x4971FD1Fu || dipo_st.session > 4) {
     pinch_close();
   } else if (dipo_st.session <= 1) {
-    if (pinch_connection() || !waiting) pinch_close();
+    if (previous_session > 1 || !waiting) pinch_close();
     if (waiting && !pending) pending = multitouch.offer(descriptor, sizeof descriptor);
-  } else if (pending && carplay_link == CARPLAY_LINK_PHONE) {
-    if (multitouch.accepted(pending) == 1) {
-      __atomic_store_n(&connection, pending, __ATOMIC_RELEASE);
+  } else if (dipo_st.session == 2) {
+    /* A pending offer follows setup. An accepted token belongs to the previous phone. */
+    if (pinch_connection()) pinch_close();
+  } else if (carplay_link <= 0) {
+    pinch_suspend();
+  } else if (pending || revalidate) {
+    u32 token = pending ? pending : pinch_connection();
+    if (multitouch.accepted(token) == 1) {
+      __atomic_store_n(&connection, token, __ATOMIC_RELEASE);
       pending = 0;
+      revalidate = 0;
     } else pinch_close();
   }
 }

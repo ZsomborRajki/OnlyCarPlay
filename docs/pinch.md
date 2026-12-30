@@ -9,9 +9,9 @@ The goal is for the phone to zoom the map under the fingers while labels and Car
 A trusted, nonblocking provider must supply all four callbacks in `multitouch` from [pinch.h](../src/pinch.h) before startup. The provider owns the phone-facing negotiation and delivery. It must keep the agreed format valid for the entire connection, including when Sensus takes control.
 
 1. While waiting for USB on build `4971FD1F`, iPlayView calls `offer` with the 119-byte HID descriptor. Reserve it for the next connection only. Return a unique nonzero token or zero if unavailable. Decline if connection setup has already started or the receiver cannot guarantee the report format.
-2. At phone connection, `accepted` must return 1 only if that token's phone negotiated the supplied descriptor. A phone already connected at launch, a declined offer, an incomplete provider or build `0F5D5C05` keeps factory touch. Unrecognized builds retain the existing launch guard.
+2. At phone connection, `accepted` must return 1 only if the current phone negotiated the supplied descriptor for that token. When iPlayView regains ownership from another app it can call `accepted` again. Confirm the same connection, and reject a token if the phone disconnected or was replaced. A phone already connected at launch, a declined offer, an incomplete provider or build `0F5D5C05` keeps factory touch. Unrecognized builds retain the existing launch guard.
 3. For an accepted connection, `report` receives the token and exactly 12 bytes. Each six-byte contact carries its fixed ID (0 or 1), a down byte and little-endian X and Y in the range 0–32767. Read or copy the bytes before returning. Return 1 on success. Reject expired tokens. A failed send triggers an all-up report in the same format.
-4. `close` retires the token on disconnection, loss of the receiver or shutdown. Cancel pending offers and discard queued input for that token. The control worker handles negotiation and close. Reports normally come from the touch worker and can also accompany close.
+4. `close` retires the token on disconnection, aborted setup, loss of the receiver or shutdown. Cancel pending offers and discard queued input for that token. A new setup observed without an idle USB prompt ends the previous connection and keeps factory touch. The control worker handles negotiation and close. Reports normally come from the touch worker and can also accompany handoff or close.
 
 Qt confirms the initial press. The existing swipe fallback also works if Qt misses the press. The worker follows at most 64 recent samples, groups motion at the same timestamp and releases a missing contact after 150 ms. Either finger can lift first. The surviving finger keeps its ID. Popups, camera, calls and Home release both contacts. No control or preference changes the format mid-connection.
 
@@ -20,7 +20,8 @@ Qt confirms the initial press. The existing swipe fallback also works if Qt miss
 After the [local build](../README.md#build-and-test-locally), run the touch scenarios with the normal package.
 
 ```sh
-for story in pinch pinch_history pinch_cancel pinch_fallback pinch_failure pinch_incomplete pinch_stock touchorder touchhistory swipes
+for story in pinch pinch_history pinch_cancel pinch_fallback pinch_failure pinch_incomplete pinch_stock \
+             pinch_reconnect pinch_handoff pinch_press touchorder touchhistory swipes
 do
   build/tools/bin/python tests/test_unit.py "$story" || exit 1
 done
