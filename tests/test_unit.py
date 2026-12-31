@@ -4864,7 +4864,7 @@ def message_playing():
         start()
         place(4)
         requests.clear()
-    for moves, lasts in ((1300, 1850), (1060, 1870), (1340, 1640), (1340, 1040)):
+    for moves, lasts in ((1300, 1850), (1060, 1870), (1340, 1640), (1340, 1040), (2790, 1395)):
         what = "a message of %d ms that moved the app after %d ms" % (lasts, moves)
         advance(1500)
         if kind == "connecting":
@@ -4911,8 +4911,8 @@ def message_home():
     message_reopen()
     live()
     advance(1500)
-    message(2200, 1500)
-    message_stays("Home 0.7 s after a message that left the app alone")
+    message(3800, 1500)
+    message_stays("Home 2.3 s after a message that left the app alone")
     Car.unplug()
     for lasts in range(1500, 1800, 50):
         message_reopen()

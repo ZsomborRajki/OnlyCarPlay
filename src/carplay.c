@@ -25,7 +25,7 @@ enum {
   ADAPTER_BACK_MS = 1000,
   CAMERA_CLEAR_MS = 500,
   CAMERA_RETURN_MS = 5000,
-  MESSAGE_MS = 500
+  MESSAGE_MS = 2000
 };
 
 static volatile int wanted, in_full, active, ending, draining, phone_left;
