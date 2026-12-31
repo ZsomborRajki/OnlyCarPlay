@@ -88,8 +88,6 @@ static u32 cover_ts, cover_gen;
 
 static int direct_stride, direct_rows, direct_count;
 static u32 direct_gen;
-static int direct_back[OUT_QUEUE];
-static u32 direct_back_in, direct_back_out;
 
 static struct {
   HANDLE dll;
@@ -193,10 +191,11 @@ static u32 missing_outputs_locked(void)
 
 static void direct_maybe_return(int slot)
 {
-  if (!capture_on || slot < 0 || slot >= MAX_BUFS) return;
+  if (!capture_on || slot < 0) return;
   if (slot == slot_newest || slot == slot_gl) return;
   if (direct_gpu_busy & (1u << (unsigned)slot)) return;
-  direct_back[direct_back_in++ % OUT_QUEUE] = slot;
+  out_all[slot]->filled = 0;
+  out_ready[out_put++ % OUT_QUEUE] = out_all[slot];
   SetEvent(ev_filled);
 }
 
@@ -222,7 +221,6 @@ static int check_direct_ready(void)
   if (!ok) return 0;
   sys_lock_enter(&dec_lock);
   direct_gpu_busy = 0;
-  direct_back_in = direct_back_out = 0;
   direct_count = (int)count;
   direct_stride = (int)stride;
   direct_rows = (int)rows;
@@ -240,7 +238,6 @@ static int close_omx(void)
   capture_on = 0;
   direct_count = 0;
   direct_gpu_busy = 0;
-  direct_back_out = direct_back_in;
   slot_newest = -1;
   slot_gl = -1;
   sys_lock_leave(&dec_lock);
@@ -647,16 +644,11 @@ static DWORD capture_thread(void *unused)
     sys_lock_enter(&dec_lock);
     for (;;) {
       omx_buf *batch[MAX_BUFS];
-      u32 count = 0, pictures = 0;
+      u32 count = 0;
       int need_poll = 0;
       wait = capture_on ? 250 : INFINITE;
       if (capture_active_locked()) {
         while (out_got != out_put && count < MAX_BUFS) batch[count++] = out_ready[out_got++ % OUT_QUEUE];
-        pictures = count;
-        while (direct_back_out != direct_back_in && count < MAX_BUFS) {
-          int k = direct_back[direct_back_out++ % OUT_QUEUE];
-          batch[count++] = out_all[k];
-        }
         if (!count && direct_gpu_busy && missing_outputs_locked() >= DIRECT_EXTRA) {
           if (!polled) need_poll = 1;
           else wait = direct_gpu_busy == (~0u >> (MAX_BUFS - direct_count)) ? 4 : 16;
@@ -671,7 +663,7 @@ static DWORD capture_thread(void *unused)
         sys_lock_enter(&dec_lock);
         continue;
       }
-      if (pictures) publish_batch(batch, pictures);
+      publish_batch(batch, count);
       sys_lock_enter(&dec_lock);
       for (u32 n = 0; n < count; n++) {
         omx_buf *b = batch[n];
