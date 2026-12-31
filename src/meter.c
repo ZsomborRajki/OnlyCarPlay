@@ -52,7 +52,7 @@ static const struct { void **at; const wchar_t *dll, *symbol; const char *name; 
   X(cluster) X(stream) X(map) X(word) X(owner) X(session) X(plays) X(kind) X(ask) X(asknot) X(menu) X(client) X(screen) X(input) \
   X(hook) X(on) X(fingers) X(port) X(data) X(infos) X(sessions) X(asked) X(came) X(ended) \
   X(sealed) X(stick) X(gap) \
-  X(size) X(reconnect) X(again) X(state) X(away) X(key)
+  X(size) X(reconnect) X(again) X(state) X(away) X(key) X(taps) X(tried) X(answered)
 #define STATE_ID(name) S_##name,
 enum { STATES(STATE_ID) STATE_COUNT };
 #define STATE_NAME(name) #name,
@@ -521,6 +521,9 @@ static void look_inside(u32 client, u32 now)
   note(S_sealed, (int)seen.sealed, now);
   note(S_port, seen.port != 0, now);
   note(S_again, (int)seen.again, now);
+  note(S_taps, (int)seen.taps, now);
+  note(S_tried, (int)seen.tried, now);
+  note(S_answered, (int)seen.answered, now);
   note(S_key, peek_u32(&dipo, DIPO_KEY) != seen.lib + LIB_BUTTON, now);
 }
 

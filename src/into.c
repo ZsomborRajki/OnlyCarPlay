@@ -17,7 +17,7 @@ enum {
 };
 
 static const u32 LOAD_IP = 0xE59FC000, LOAD_PC = 0xE59FF000;
-static const u32 CODE_SUM = 0x6FE040E6;
+static const u32 CODE_SUM = 0x0D0D5AEF;
 static const into_code CODE[] = {
   { 0x10D4, 5 }, { 0x16F4, 13 }, { 0x6B38, 5 }, { 0x7570, 17 }, { 0x8070, 6 }, { 0x15C8C, 5 },
   { 0x15E88, 26 }, { 0x1604C, 8 }, { 0x161DC, 20 }, { 0x74540, 6 }, { 0x74E2C, 4 }, { 0x7956C, 8 },
@@ -28,7 +28,8 @@ static const into_code CODE[] = {
   { 0x2C878, 9 }, { 0x2C920, 8 }, { 0x2CAF0, 6 }, { 0xE470, 6 }, { 0x13204, 58 }, { 0x16BA8, 59 },
   { 0x1C79C, 9 }, { 0x1C840, 10 }, { 0x1C868, 10 }, { 0x1D88, 19 }, { 0x2D6C, 14 }, { 0x44040, 3 },
   { 0x444F0, 21 }, { 0x44B80, 23 }, { 0x72E84, 9 }, { 0x7CA0C, 18 }, { 0x7CC44, 19 }, { 0x9F458, 18 },
-  { 0x7E384, 6 }, { 0x7E44C, 5 }, { 0x74D38, 6 }, { 0x74DF0, 8 }, { 0xE020, 5 }, { 0x74638, 5 }
+  { 0x7E384, 6 }, { 0x7E44C, 5 }, { 0x74D38, 6 }, { 0x74DF0, 8 }, { 0xE020, 5 }, { 0x74638, 5 },
+  { 0x1CD68, 9 }, { 0x1EFB4, 28 }
 };
 
 #define FINGER \

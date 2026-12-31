@@ -1,4 +1,5 @@
 #include "dipo.h"
+#include "camera.h"
 #include "pinch.h"
 #include "into.h"
 #include "navigation.h"
@@ -939,6 +940,7 @@ static DWORD carplay_worker(void *unused)
   sys_touch_stack(8);
   if (!wait_for_shell()) return 0;
   reconnect_init();
+  camera_init();
   for (;; worker_wait()) {
     u32 now = GetTickCount();
     wait_for_poll = WAIT_SHORT;

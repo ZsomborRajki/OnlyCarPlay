@@ -36,6 +36,7 @@ enum {
   LIB_DICT_GET = 0x1CAD4,
   LIB_DICT_SET = 0x1CAF8,
   LIB_TEXT_NEW = 0x1CCA4,
+  LIB_TEXT_LENGTH = 0x1CD68,
   LIB_LIST_TYPED = 0x25D54,
   LIB_DICT_NUMBER = 0x26118,
   LIB_DICT_TYPED = 0x26160,
@@ -97,11 +98,11 @@ enum {
 };
 
 enum { AGAIN_ASKED_MS = 1000 };
-enum { ICON_SIDE = 120, ICON_ROOM = 2048, CAMERA_STEPS = 8 };
+enum { ICON_SIDE = 120, ICON_ROOM = 8192, CAMERA_STEPS = 4 };
 enum { CLIENT_SESSION = 4, CLIENT_SETTINGS = 0x3C, CLIENT_ENDED = 0x50, CLIENT_STATE = 0x68, CLIENT_RUNS = 2 };
 
 typedef struct { u32 infos, came, ended; } inside_counters;
-typedef struct { u32 call, with, hold, id; } camera_step;
+typedef struct { u32 call, with, hold; } camera_step;
 
 typedef struct {
   u32 magic, input, lib;

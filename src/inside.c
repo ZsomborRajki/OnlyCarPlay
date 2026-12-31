@@ -66,7 +66,7 @@ enum {
 
 enum { NO_MEANING = 4, PHONE_AWAITED = 2, SETTINGS_SIZES = 0x60, FULL_MM = 153, STOCK_MM = 86 };
 enum { ALREADY_THERE = 183, NOT_YET = 258 };
-enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000, CAMERA_MS = 2000 };
+enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000, CAMERA_MS = 4000, TAP_MS = 30000 };
 
 typedef struct { u32 finger, time, down, x, y; } touch;
 
@@ -178,16 +178,15 @@ static void second_screen(inside *p, u32 answer)
 
 static void camera_icon(inside *p, u32 answer)
 {
-  u32 icons = list(p), icon = dictionary(p), key = text(p, p->prerendered), yes = WORD(PLACE(YES));
+  u32 icons = list(p), icon = dictionary(p), yes = WORD(PLACE(YES));
   name_value(p, icon, p->image_data, LIB(DATA_NEW, 0, p->icon, p->icon_bytes));
   set_number(p, icon, KEY(WIDTH_PIXELS), ICON_SIDE);
   set_number(p, icon, KEY(HEIGHT_PIXELS), ICON_SIDE);
-  LIB(DICT_SET, icon, key, yes);
-  LIB(RELEASE, key);
+  name_value(p, icon, p->prerendered, yes);
   add(p, icons, icon);
   set(p, answer, KEY(OEM_ICONS), icons);
   set(p, answer, KEY(OEM_ICON_LABEL), text(p, p->label));
-  LIB(DICT_SET, answer, KEY(OEM_ICON_VISIBLE), yes);
+  set(p, answer, KEY(OEM_ICON_VISIBLE), yes);
 }
 
 static int is_own_screen(inside *p, u32 data)
@@ -534,28 +533,35 @@ static u32 shown(inside *p, u32 what)
 
 u32 inside_camera(inside *p)
 {
-  for (u32 i = p->works, t; p->step[i].call && shown(p, SHOWN_OWNER) == OWNER_PHONE; i++) {
-    u32 (*call)() = (u32 (*)())p->step[i].call;
-    p->tried = p->step[i].id;
-    p->answered = call(p->step[i].with);
-    if (p->step[i].hold) {
-      DO(SLEEP, p->step[i].hold);
+  u32 mine = p->tapping, first = p->works, i = first;
+  do {
+    const camera_step *step = p->step + i;
+    u32 (*call)() = (u32 (*)())step->call, t;
+    if (shown(p, SHOWN_OWNER) != OWNER_PHONE) break;
+    p->tried = step->with;
+    p->answered = call(step->with);
+    if (step->hold) {
+      DO(SLEEP, step->hold);
       call(0);
     }
     for (t = DO(TICKS); shown(p, SHOWN_OWNER) == OWNER_PHONE && DO(TICKS) - t < CAMERA_MS;) DO(SLEEP, 50);
     if (shown(p, SHOWN_OWNER) != OWNER_PHONE && shown(p, SHOWN_WORD) == SAID_CAMERA) p->works = i;
-  }
+    else if (!step->hold) call(0);
+    if (!p->step[++i].call) i = 0;
+  } while (i != first && DO(TICKS) - mine < TAP_MS);
   p->tried = 0;
   BARRIER();
-  p->tapping = 0;
+  if (p->tapping == mine) p->tapping = 0;
   return 0;
 }
 
 HOOK(inside_tap)
 {
-  (void)r;
+  u32 now = DO(TICKS) | 1, was = p->tapping;
   p->taps++;
-  if (__atomic_exchange_n(&p->tapping, 1, __ATOMIC_ACQ_REL)) return 0;
+  if (LIB(TEXT_LENGTH, r[1])) return PLACE(REQUEST_UI);
+  if (was && now - was < TAP_MS) return 0;
+  p->tapping = now;
   u32 thread = DO(CREATE_THREAD, 0, 0, p->thunk[HOOK_CAMERA], p, 0, 0);
   if (thread) DO(CLOSE, thread);
   else p->tapping = 0;

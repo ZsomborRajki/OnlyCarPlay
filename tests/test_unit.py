@@ -59,6 +59,7 @@ STORIES = [
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "icon_key", "icon_key_wide", "icon_next", "icon_nothing", "icon_unknown", "icon_closed", "icon_elsewhere",
+    "icon_late", "icon_reversed", "icon_address", "icon_stuck",
     "touchorder",
     "touchhistory",
     "library",
@@ -187,7 +188,7 @@ MISSING_RENDERER = {
     "direct_no_sampler": "glBindSampler", "direct_no_finish": "glFinish", "direct_no_destroy": "eglDestroyImageKHR",
 }
 
-INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "meter", "reconnect_meter"}
+INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "meter", "reconnect_meter", "camera_meter"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
@@ -1124,11 +1125,13 @@ def on_call(_uc, at, _size, _):
         assert Car.interface, "IPILib without its object"
         assert arg(0) == 1, "only single-finger touches should be sent"
         Car.name_finger(arg(0), u32(arg(1)), arg(2))
-    elif n.startswith(("?NotifyRmtCtlEvent@", "?NotifyCameraActivationEvent@", "?RequestCameraViewChangeToVFunc@")):
+    elif n.startswith(("?NotifyRmtCtlEvent@", "?NotifyCameraActivationEvent@")):
         assert Car.interface and current.foreign, "only DiPO.exe asks for the camera"
         Library.wishes.append((n[1:].split("@")[0], arg(0)))
         if Library.wishes[-1] == Library.camera:
-            soon_done.append((now + 400, lambda: Car.menu(0)))
+            soon_done.append((now + Library.camera_ms, lambda: Car.menu(0)))
+        if Library.sticks:
+            return pause("Sleep", now + Library.sticks)
     elif n == "OMX_Deinit" and Decoder.fail_once("deinit"):
         r = 1
     elif n == "OMX_FreeHandle" and Decoder.fail_once("release"):
@@ -2023,7 +2026,7 @@ class Library:
     answers = "map"
     ended = 0
     keys, calls = [], []
-    wishes, camera = [], None
+    wishes, camera, camera_ms, sticks = [], None, 400, 0
     comes, ends_in, session = True, 300, 4
 
     class Data(bytes):
@@ -2120,8 +2123,10 @@ class Library:
         elif n == "text_new":
             assert a[2] == 0x08000100
             r = cls.new(cstr(a[1]))
+        elif n == "text_length":
+            r = len(thing(a[0])) if a[0] and isinstance(thing(a[0]), str) else 0
         elif n == "release":
-            if cls.absent(a[0]):
+            if cls.absent(a[0]) or a[0] == u32(cls.LIB + cls.at["yes"]):
                 return
             cls.things[a[0]][1] -= 1
             assert cls.things[a[0]][1] >= 0, "released once too often: %s" % cls.things[a[0]]
@@ -2265,9 +2270,9 @@ class Library:
         return cls.things[answer][0]
 
     @classmethod
-    def tap_icon(cls):
+    def tap_icon(cls, address=None):
         cls.went_on.clear()
-        cls.enter(u32(cls.SESSION + 0x3C), (cls.SESSION, 0, 0x77))
+        cls.enter(u32(cls.SESSION + 0x3C), (cls.SESSION, 0 if address is None else cls.new(address), 0x77))
         return cls.went_on
 
     @classmethod
@@ -10744,13 +10749,9 @@ def icon_opens(*wishes):
     advance(1000)
 
 
-KEYS = [("48", "power"), ("272", "p_fwd"), ("19", "cancel"), ("61", "p_camera"), ("7", "talk")]
+KEYS = [("48", "power"), ("272", "p_fwd"), ("19", "cancel"), ("61", "p_camera"), ("7", "talk"), ("61", "Camera")]
 PRESSED = ("NotifyRmtCtlEvent", 61), ("NotifyRmtCtlEvent", 0)
-ACTIVATED = "NotifyCameraActivationEvent", 1
-
-
-def view(which):
-    return "RequestCameraViewChangeToVFunc", which
+ACTIVATED, TAKEN_BACK = ("NotifyCameraActivationEvent", 1), ("NotifyCameraActivationEvent", 0)
 
 
 def icon_key():
@@ -10766,10 +10767,69 @@ icon_key_wide = icon_key
 
 def icon_next():
     car_keys(KEYS)
-    Library.camera = view(2)
+    Library.camera = ACTIVATED
     icon_there()
-    icon_opens(*PRESSED, ACTIVATED, view(1), view(2))
-    icon_opens(view(2))
+    icon_opens(*PRESSED, ACTIVATED)
+    icon_opens(ACTIVATED)
+    Library.camera = PRESSED[0]
+    icon_opens(ACTIVATED, TAKEN_BACK, *PRESSED)
+    icon_opens(*PRESSED)
+
+
+def icon_late():
+    car_keys(KEYS)
+    Library.camera, Library.camera_ms = PRESSED[0], 5400
+    icon_there()
+    for i in range(3):
+        Library.wishes.clear()
+        Library.tap_icon()
+        check("the camera opens late, each time", until(camera_holds, 14000) and Library.wishes.count(PRESSED[0]) == 1, (i, Library.wishes))
+        advance(3000)
+        Car.menu(6)
+        until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000)
+        advance(1000)
+
+
+def icon_reversed():
+    car_keys(KEYS)
+    icon_there()
+    Library.tap_icon()
+    advance(5000)
+    Car.menu(0)
+    advance(3000)
+    check("the reversing camera comes at the second call", Library.wishes == [*PRESSED, ACTIVATED], Library.wishes)
+    Library.wishes.clear()
+    Car.menu(6)
+    until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000)
+    advance(1000)
+    Library.camera = PRESSED[0]
+    icon_opens(ACTIVATED, TAKEN_BACK, *PRESSED)
+
+
+def icon_address():
+    Library.camera = ACTIVATED
+    icon_there()
+    check("a request for a video goes where the car sends it", [w[0] for w in Library.tap_icon("videoplayback:")] == ["request_ui"])
+    advance(3000)
+    check("and does not open the camera", Library.wishes == [] and props.get("covered") != 1, Library.wishes)
+    check("an empty address is the icon's", Library.tap_icon("") == [] and until(camera_holds, 5000), Library.wishes)
+
+
+def icon_stuck():
+    car_keys(KEYS)
+    icon_there()
+    Library.sticks = 100000
+    Library.tap_icon()
+    advance(29000)
+    Library.tap_icon()
+    advance(500)
+    check("the car's call does not return, and a tap waits for it", Library.wishes == [PRESSED[0]], Library.wishes)
+    Library.sticks, Library.camera = 0, PRESSED[0]
+    advance(1000)
+    Library.wishes.clear()
+    icon_opens(*PRESSED)
+    advance(75000)
+    check("the first tap goes no further when its call returns at last", Library.wishes == [PRESSED[1]] and props["live"] == 2, (Library.wishes, props))
 
 
 def icon_nothing():
@@ -10779,17 +10839,17 @@ def icon_nothing():
         advance(500)
         check("a second tap meanwhile changes nothing", Library.tap_icon() == [] and Library.wishes == [ACTIVATED], Library.wishes)
         advance(8500)
-        check("every call is tried once", Library.wishes == [ACTIVATED, view(1), view(2), view(3)], Library.wishes)
+        check("the call is tried once and taken back", Library.wishes == [ACTIVATED, TAKEN_BACK], Library.wishes)
         check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
         Library.wishes.clear()
     Library.tap_icon()
     advance(500)
     Car.menu(0)
-    advance(3000)
+    advance(5000)
     check("the reversing camera comes meanwhile: nothing more is asked", Library.wishes == [ACTIVATED], Library.wishes)
     Library.wishes.clear()
     Library.tap_icon()
-    advance(3000)
+    advance(5000)
     check("nor while it is there, and it stays", Library.wishes == [] and camera_holds(), Library.wishes)
 
 
@@ -10802,7 +10862,7 @@ def icon_unknown():
     icon_there()
     Library.tap_icon()
     advance(9000)
-    check("a file that is cut off names no key", [w[0] for w in Library.wishes].count("NotifyRmtCtlEvent") == 0 and len(Library.wishes) == 4, Library.wishes)
+    check("a file that is cut off names no key", Library.wishes == [ACTIVATED, TAKEN_BACK], Library.wishes)
 
 
 def icon_closed():
@@ -13673,6 +13733,21 @@ def reconnect_meter():
     beside.quit = True
     advance(4000)
     check("the meter ends", beside.ended == 0)
+
+
+def camera_meter():
+    car_keys(KEYS)
+    Library.camera = ACTIVATED
+    icon_there()
+    unit = with_meter()
+    advance(1500)
+    Library.tap_icon()
+    advance(9000)
+    timeline = meter_report(unit).split("timeline")[1]
+    for name, steps in (("taps", "0>1"), ("tried", "0>61 61>1 1>0"), ("owner", "3>2")):
+        got = " ".join(re.findall(rf" {name} (\S+)", timeline))
+        check(f"the timeline has {name} {steps}", steps in got, got)
+    beside.quit = True
 
 
 def meter():
