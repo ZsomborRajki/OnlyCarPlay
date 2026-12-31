@@ -414,32 +414,26 @@ static int connect_ipc(void)
   if (slot >= 0) wake_h = CreateEventW(0, 0, 0, (const wchar_t *)(tbl + 0x1488 + 128 * slot));
   UnmapViewOfFile(tbl - 4);
   CloseHandle(list_map);
-  if (slot < 0 || !wake_h) {
-    if (wake_h) CloseHandle(wake_h);
-    return 0;
+  volatile ipc_queue *q = 0;
+  HANDLE lock_h = 0, ev_h = 0;
+  if (wake_h) {
+    wsprintfW(w, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", slot);
+    q = dipo_open_shared(w, &q_map);
   }
-  wsprintfW(w, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", slot);
-  volatile ipc_queue *q = dipo_open_shared(w, &q_map);
-  if (!q) {
-    CloseHandle(wake_h);
-    return 0;
+  if (q && q->room == IPC_ROOM) {
+    wsprintfW(w, L"UI_FUNCDB_QUEUE_SYNC_FUNCTION_%02d", slot);
+    lock_h = CreateMutexW(0, 0, w);
+    wsprintfW(w, L"UI_FUNCDB_SERVER_FUNCWAIT_%02d", slot);
+    ev_h = CreateEventW(0, 0, 0, w);
   }
-  if (q->room != IPC_ROOM) {
-    UnmapViewOfFile((const void *)q);
-    CloseHandle(q_map);
-    CloseHandle(wake_h);
-    return 0;
-  }
-  wsprintfW(w, L"UI_FUNCDB_QUEUE_SYNC_FUNCTION_%02d", slot);
-  HANDLE lock_h = CreateMutexW(0, 0, w);
-  wsprintfW(w, L"UI_FUNCDB_SERVER_FUNCWAIT_%02d", slot);
-  HANDLE ev_h = CreateEventW(0, 0, 0, w);
   if (!lock_h || !ev_h) {
     if (lock_h) CloseHandle(lock_h);
     if (ev_h) CloseHandle(ev_h);
-    UnmapViewOfFile((const void *)q);
-    CloseHandle(q_map);
-    CloseHandle(wake_h);
+    if (q) {
+      UnmapViewOfFile((const void *)q);
+      CloseHandle(q_map);
+    }
+    if (wake_h) CloseHandle(wake_h);
     return 0;
   }
   ipc_wake = wake_h;
@@ -474,35 +468,23 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 put = ipc_q->put, st = ipc_q->state;
     Sleep(5);
     if (st != IPC_FREE || ipc_q->state != IPC_FREE || ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
-    if (!allow() || dipo_u32(DIPO_STATUS) != expected || (staged && !allow())) {
-      ReleaseMutex(ipc_mutex);
-      return 0;
-    }
+    int go = allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
     int ours = ipc_q->state == IPC_FREE && ipc_q->put == put;
-    if (factory) {
-      if (!ours || !factory_ready(factory, SAID_CARPLAY) || !allow() ||
-          !dipo_write_u32(DIPO_STATUS, SAID_OTHER)) {
-        ReleaseMutex(ipc_mutex);
-        return 0;
-      }
-      *staged = 1;
-      if (!factory_ready(factory, SAID_OTHER) || !allow()) {
-        ReleaseMutex(ipc_mutex);
-        return 0;
+    if (go && factory) {
+      go = ours && factory_ready(factory, SAID_CARPLAY) && allow() && dipo_write_u32(DIPO_STATUS, SAID_OTHER);
+      if (go) {
+        *staged = 1;
+        go = factory_ready(factory, SAID_OTHER) && allow();
       }
     }
-    if (ours) {
-      if (staged && expected != SAID_CARPLAY) {
-        if (!dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) {
-          ReleaseMutex(ipc_mutex);
-          return 0;
-        }
+    if (go && ours && staged && expected != SAID_CARPLAY) {
+      go = dipo_write_u32(DIPO_STATUS, SAID_CARPLAY);
+      if (go) {
         *staged = 1;
-        if (!allow()) {
-          ReleaseMutex(ipc_mutex);
-          return 0;
-        }
+        go = allow();
       }
+    }
+    if (go && ours) {
       ipc_q->got = 0;
       ipc_q->data[0] = 0;
       ipc_q->data[1] = status;
@@ -514,6 +496,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
       SetEvent(ipc_wake);
     }
     ReleaseMutex(ipc_mutex);
+    if (!go) return 0;
     if (!ours) continue;
     u32 t = GetTickCount();
     while (ipc_q->state < 3 && GetTickCount() - t < 2000) Sleep(1);
