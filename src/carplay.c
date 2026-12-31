@@ -57,9 +57,15 @@ enum { VIEW_CLOSED, VIEW_OPEN, VIEW_LENT, VIEW_RESUMING };
 static int rival, ready, view, was_busy, draining_disconnect;
 static int polled, missed, recheck, resume_picture, wait_for_poll;
 
+static int phone_comes(void)
+{
+  return usb_phase == USB_PROMPT && dipo_st.session == 2 && GetTickCount() - usb_started < USB_CONNECT_MS;
+}
+
 int carplay_usb_reconnecting(void)
 {
-  return wanted && (usb_phase == USB_GAP || reconnect_runs);
+  if (!wanted) return 0;
+  return reconnect_runs ? 1 + reconnect_runs : usb_phase == USB_GAP || phone_comes();
 }
 
 int carplay_usb_preventing(void)
@@ -395,8 +401,7 @@ static int sync_touch_and_size(u32 now, int check)
 
 static DWORD worker_wait_ms(void)
 {
-  if (usb_waiting() || usb_phase == USB_ASKED ||
-      (usb_phase == USB_PROMPT && dipo_st.session == 2 && GetTickCount() - usb_started < USB_CONNECT_MS)) return 4;
+  if (usb_waiting() || usb_phase == USB_ASKED || phone_comes()) return 4;
   if (draining) return 10;
   if (!ready) return 100;
   if (!active && !wanted) {
@@ -680,7 +685,7 @@ static int ready_for_phone(u32 now)
     else if (size < 0) refuse();
     if (size < 0) return 0;
     carplay_size = size;
-    if (dipo_st.session <= 1 || reconnect_runs) usb_started = now;
+    if (dipo_st.session <= 1 || reconnect_runs == RECONNECT_ACTS) usb_started = now;
     if (dipo_st.session <= 2 && size == 2) usb_phase = USB_PROMPT;
   }
   if (carplay_link != CARPLAY_LINK_PHONE) {

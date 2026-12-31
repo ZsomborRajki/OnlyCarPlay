@@ -54,12 +54,14 @@ Item {
                                       : live === -3 ? "No picture received."
                                       : live === -2 ? "Sensus CarPlay did not respond."
                                       : "The CarPlay video stream is unavailable.") + " Trying again..."
-        if (waiting && reconnecting) return "Connecting to CarPlay..."
-        if (waiting && car === 1) return "Connect your iPhone by USB to start CarPlay."
+        if (waiting && reconnecting === 1) return "Connecting to CarPlay..."
+        if (waiting && reconnecting === 2) return "CarPlay did not come back. Unplug your iPhone or adapter and plug it in again."
+        if (waiting && reconnecting) return "Reconnecting CarPlay for full screen. This takes about 15 seconds. Leave your iPhone or adapter plugged in."
+        if (waiting && car === 1) return "Connect your iPhone or wireless adapter by USB to start CarPlay."
         if (waiting) return "Opening CarPlay..."
-        if (car === 2 && size !== 2) return "iPhone connected. Reconnect USB for full screen."
+        if (car === 2 && size !== 2) return "iPhone connected. CarPlay reconnects for full screen when you open it."
         if (car === 2) return "iPhone connected."
-        return full ? "Connect your iPhone by USB or tap Open CarPlay."
+        return full ? "Connect your iPhone or wireless adapter by USB, or tap Open CarPlay."
                     : "Tap Open full screen to launch CarPlay."
     }
 

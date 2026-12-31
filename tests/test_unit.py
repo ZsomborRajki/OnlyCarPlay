@@ -55,7 +55,7 @@ STORIES = [
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
-    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
+    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "touchorder",
@@ -9951,7 +9951,7 @@ def ends(within=9000):
     ended = until(lambda: Library.calls and not Car.get(Car.CLIENT + 0x68), within)
     advance(300)
     check("its session is ended, once, and the page says that it connects", ended and [c[0] for c in Library.calls] == ["stop"] and
-          Car.get(Car.SESSION) == 2 and now_is("car", "reconnecting", "requested") == (1, 1, 1) and os.path.exists(real(RECONNECT_TRY)), (Library.calls, props))
+          Car.get(Car.SESSION) == 2 and now_is("car", "reconnecting", "requested") == (1, 4, 1) and os.path.exists(real(RECONNECT_TRY)), (Library.calls, props))
     check("the car's keys lead where they did", key_leads_home() and not Library.keys, (hex(Car.get(Car.KEY_PTR)), Library.keys))
 
 
@@ -10005,15 +10005,30 @@ def reconnect_lost():
     ends()
     begins()
     advance(9000)
-    check("the page says for ten seconds that it connects", props["reconnecting"] == 1, props)
-    check("then it asks for the cable", until(lambda: now_is("car", "reconnecting", "requested") == (1, 0, 1), 3000), props)
+    check("the page says for ten seconds that it reconnects", props["reconnecting"] == 4, props)
+    check("then it says that CarPlay did not come back", until(lambda: now_is("car", "reconnecting", "requested") == (1, 2, 1), 3000), props)
     advance(60000)
-    check("and nothing more is tried", len(Library.calls) == 2 and key_leads_home() and not os.path.exists(real(RECONNECT_TRY)), Library.calls)
+    check("and nothing more is tried", props["reconnecting"] == 2 and len(Library.calls) == 2 and key_leads_home() and not os.path.exists(real(RECONNECT_TRY)), Library.calls)
     Library.comes = True
     Car.unplug()
     advance(3000)
+    check("without the iPhone the page asks for it", now_is("car", "reconnecting", "requested") == (1, 0, 1), props)
     Library.plug()
     full_again()
+
+
+def reconnect_leaves():
+    there_before()
+    ends()
+    advance(200)
+    Car.unplug()
+    for _ in range(7):
+        advance(1000)
+        check("the adapter starts itself again, and the page says that CarPlay comes back", now_is("car", "reconnecting", "requested") == (1, 3, 1), props)
+    Library.plug()
+    full_again()
+    advance(5000)
+    check("nothing is ended a second time", [c[0] for c in Library.calls].count("stop") == 1, Library.calls)
 
 
 def reconnect_unplug():
@@ -10022,10 +10037,12 @@ def reconnect_unplug():
     advance(1000)
     Car.unplug()
     advance(500)
-    check("pulled out in the pause: the page asks for it", now_is("car", "reconnecting", "requested") == (1, 0, 1), props)
-    advance(10000)
-    check("and nothing is begun for nobody", len(Library.calls) == 1, Library.calls)
+    check("pulled out in the pause: the page waits for it", now_is("car", "reconnecting", "requested") == (1, 3, 1), props)
+    advance(28000)
+    check("and nothing is begun for nobody", len(Library.calls) == 1 and props["reconnecting"] == 3, (Library.calls, props))
+    check("after half a minute the page asks for it", until(lambda: now_is("car", "reconnecting", "requested") == (1, 0, 1), 3000), props)
     Library.plug()
+    check("as soon as it is there the page says that it connects", until(lambda: now_is("car", "reconnecting", "requested") == (1, 1, 1), 200), props)
     full_again()
 
 

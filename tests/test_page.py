@@ -150,6 +150,11 @@ tell(size=2, requested=1)
 look("waiting")
 check("waiting full screen shows USB hint and Cancel",
       "USB" in says() and label() == "Cancel")
+for reconnecting, text in ((3, "Leave your iPhone or adapter plugged in"), (4, "Leave your iPhone or adapter plugged in"), (2, "did not come back")):
+    tell(reconnecting=reconnecting)
+    look("reconnecting-%d" % reconnecting)
+    check("the page says how the reconnection goes (%d)" % reconnecting, text in says() and label() == "Cancel")
+tell(reconnecting=0)
 
 
 for car, live in ((1, 0), (2, 0), (2, 1)):
@@ -169,7 +174,7 @@ did("Cancel stops waiting", (2, 0))
 
 tell(size=0, requested=0, car=2)
 look("ready")
-check("connected phone shows reconnect hint and Open CarPlay", "Reconnect" in says() and label() == "Open CarPlay")
+check("connected phone shows reconnect hint and Open CarPlay", "reconnects" in says() and label() == "Open CarPlay")
 
 tap("action")
 did("full view action starts CarPlay", (2, 1))
