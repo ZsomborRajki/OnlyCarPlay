@@ -58,13 +58,14 @@ STORIES = [
     "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
+    "icon_key", "icon_key_wide", "icon_next", "icon_nothing", "icon_unknown", "icon_closed", "icon_elsewhere",
     "touchorder",
     "touchhistory",
     "library",
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_write", "pinch_half",
     "setup_room", "setup_hook", "setup_left", "setup_never", "setup_relaunch", "pinch_exit", "pinch_replaced",
-    "pinch_update_1_3_0", "pinch_update_1_4_0", "pinch_update_1_5_0_ended", "pinch_update_1_5_1", "pinch_update_1_5_1_ended", "faster", "clock", "swipes", "broken", "early", "early_camera", "early_adapter", "early_rival", "early_other", "early_init", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
+    "pinch_update_1_3_0", "pinch_update_1_4_0", "pinch_update_1_5_0_ended", "pinch_update_1_5_1", "pinch_update_1_5_1_ended", "pinch_update_1_7_1", "pinch_update_1_7_1_ended", "faster", "clock", "swipes", "broken", "early", "early_camera", "early_adapter", "early_rival", "early_other", "early_init", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendingexit", "pendingfactory", "pendingcamera", "pendinginput", "pendingtimeout",
@@ -125,7 +126,7 @@ STORIES = [
     "cluster_fault", "cluster_fault_throw", "cluster_fault_idle", "cluster_fault_moments", "cluster_fault_exit",
     "cluster_fault_crash", "cluster_fault_crash_small", "cluster_fault_stuck",
     "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_left_refused", "map_left_killed", "map_left_version", "map_left_unnoted", "map_left_foreign", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last",
-    "map_update_1_5_1",
+    "map_update_1_5_1", "map_update_1_7_1",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "decodertimeout",
     "autolaunch_direct_hide",
@@ -836,6 +837,8 @@ def on_call(_uc, at, _size, _):
         files[arg(0)].write(data)
         w32(arg(3), len(data))
         r = 1
+    elif n == "SetFilePointer":
+        r = files[arg(0)].seek(arg(1))
     elif n == "GetFileSize":
         f = files[arg(0)]
         if f.writable():
@@ -1011,6 +1014,10 @@ def on_call(_uc, at, _size, _):
         r = Library.CALLS[n]()
         if r is None:
             return
+    elif n == "ReadProcessMemory" and STUBS <= arg(1) < STUBS + 0xF000:
+        uc.mem_write(arg(2), bytes(arg(3)) if STORY == "icon_elsewhere" else bytes(uc.mem_read(arg(1), arg(3))))
+        w32(arg(4), arg(3))
+        r = 1
     elif n == "ReadProcessMemory" and Library.LIB <= arg(1):
         work["looks"] += 1
         assert files[arg(0)] == "DiPO.exe"
@@ -1117,6 +1124,11 @@ def on_call(_uc, at, _size, _):
         assert Car.interface, "IPILib without its object"
         assert arg(0) == 1, "only single-finger touches should be sent"
         Car.name_finger(arg(0), u32(arg(1)), arg(2))
+    elif n.startswith(("?NotifyRmtCtlEvent@", "?NotifyCameraActivationEvent@", "?RequestCameraViewChangeToVFunc@")):
+        assert Car.interface and current.foreign, "only DiPO.exe asks for the camera"
+        Library.wishes.append((n[1:].split("@")[0], arg(0)))
+        if Library.wishes[-1] == Library.camera:
+            soon_done.append((now + 400, lambda: Car.menu(0)))
     elif n == "OMX_Deinit" and Decoder.fail_once("deinit"):
         r = 1
     elif n == "OMX_FreeHandle" and Decoder.fail_once("release"):
@@ -1991,7 +2003,7 @@ class Library:
     KNOB = b"a knob"
     STREAMS = {"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]}
     NOT_CODE = {
-        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller", "left",
+        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller", "left", "yes",
     }
     there = listens = False
     refuses = hides = None
@@ -2011,6 +2023,7 @@ class Library:
     answers = "map"
     ended = 0
     keys, calls = [], []
+    wishes, camera = [], None
     comes, ends_in, session = True, 300, 4
 
     class Data(bytes):
@@ -2030,6 +2043,7 @@ class Library:
         for a in cls.names:
             w32(cls.LIB + a, 0xE12FFF1E)
         w32(cls.LIB + cls.at["setup_from"], 0xE51FF004, BACK | 1)
+        w32(cls.LIB + cls.at["yes"], cls.new(True))
         words = [int(a, 16) + 4 * k for a, n in re.findall(r"\{ (0x\w+), (\d+) \}", into) for k in range(int(n))]
         total = 0x811C9DC5
         for a in words[:-1]:
@@ -2169,9 +2183,10 @@ class Library:
             cls.commands.append(dict(thing(a[1])))
             cls.asked(cls.commands[-1])
         elif n == "session":
+            w32(cls.SESSION + 0x3C, cls.LIB + cls.at["request_ui"])
             w32(cls.SESSION + 0x48, cls.LIB + cls.at["setup"])
             cls.went_on.append((n, a[:3]))
-        elif n in ("copy", "setup"):
+        elif n in ("copy", "setup", "request_ui"):
             cls.went_on.append((n, a[:3]))
         elif n == "button":
             cls.keys.append(tuple(a[1:3]))
@@ -2248,6 +2263,12 @@ class Library:
                   {at + 4 * 8: cls.LIB + cls.at["setup_caller"], at + 36 + 16: answer}, r9=q)
         assert cls.went_on == [("setup", [cls.SESSION, 2, 3])], cls.went_on
         return cls.things[answer][0]
+
+    @classmethod
+    def tap_icon(cls):
+        cls.went_on.clear()
+        cls.enter(u32(cls.SESSION + 0x3C), (cls.SESSION, 0, 0x77))
+        return cls.went_on
 
     @classmethod
     def finger(cls, down, x, y):
@@ -10679,12 +10700,139 @@ def reconnect_dipo():
     check("the next one is as after a start of the car", until(lambda: now_is("live", "pictureHeight") == (2, 856), 9000) and len(Library.calls) == 1, props)
 
 
+def car_keys(keys, wide=False):
+    at, unit = 12 + 982201 * 4, 1 if wide else 2
+    names, texts = at + 0x2000, at + 0x4000
+    count = len(keys)
+    words = count if wide else (count + 1) // 2
+    rows = at + 12 + 4 * (words + 1)
+    out = bytearray(texts + 0x1000)
+    struct.pack_into("<3I", out, 0, (0xE001 if wide else 1) << 16, names, texts)
+    struct.pack_into("<3I", out, at, 0x20000 | (1 if wide else 4), count << 16 | 1, (2 if wide else 6) << 28)
+    for i, (number, name) in enumerate(keys):
+        code = i * 8 // unit
+        struct.pack_into("<I" if wide else "<H", out, at + 12 + (4 * i if wide else 4 * (i // 2) + (0 if i & 1 else 2)), code)
+        struct.pack_into("<I", out, rows + 4 * i, i * 16 if wide else i * 16 << 16)
+        out[names + 8 * i:names + 8 * i + len(number)] = number.encode()
+        text = name.encode("utf-16le")
+        out[texts + 64 * i:texts + 64 * i + len(text)] = text
+    put("\\windows\\initDB.dat", bytes(out))
+
+
+def icon_there():
+    library_on()
+    library_phone()
+    icon, = Library.told["oemIcons"]
+    check("the iPhone is told of one icon with its name", Library.told["oemIconVisible"] is True and Library.told["oemIconLabel"] == "Camera" and
+          (icon["widthPixels"], icon["heightPixels"], icon["prerendered"]) == (120, 120, True), Library.told)
+    check("and gets its picture whole", bytes(icon["imageData"]) == (Path(__file__).parents[1] / "assets" / "camera.png").read_bytes())
+    Library.wishes.clear()
+
+
+def camera_holds():
+    return Car.get(Car.SCREEN + 0x58) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("covered") == 1
+
+
+def icon_opens(*wishes):
+    check("the car's own way out of CarPlay is not taken", Library.tap_icon() == [])
+    check("the camera is over CarPlay", until(camera_holds, 12000), (Library.wishes, props))
+    advance(4000)
+    check("by these calls and no other, and it stays", Library.wishes == list(wishes) and camera_holds(), Library.wishes)
+    Library.wishes.clear()
+    Car.menu(6)
+    check("CarPlay is back after it, on the full screen", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
+    advance(1000)
+
+
+KEYS = [("48", "power"), ("272", "p_fwd"), ("19", "cancel"), ("61", "p_camera"), ("7", "talk")]
+PRESSED = ("NotifyRmtCtlEvent", 61), ("NotifyRmtCtlEvent", 0)
+ACTIVATED = "NotifyCameraActivationEvent", 1
+
+
+def view(which):
+    return "RequestCameraViewChangeToVFunc", which
+
+
+def icon_key():
+    car_keys(KEYS, STORY == "icon_key_wide")
+    Library.camera = PRESSED[0]
+    icon_there()
+    icon_opens(*PRESSED)
+    icon_opens(*PRESSED)
+
+
+icon_key_wide = icon_key
+
+
+def icon_next():
+    car_keys(KEYS)
+    Library.camera = view(2)
+    icon_there()
+    icon_opens(*PRESSED, ACTIVATED, view(1), view(2))
+    icon_opens(view(2))
+
+
+def icon_nothing():
+    icon_there()
+    for _ in range(2):
+        Library.tap_icon()
+        advance(500)
+        check("a second tap meanwhile changes nothing", Library.tap_icon() == [] and Library.wishes == [ACTIVATED], Library.wishes)
+        advance(8500)
+        check("every call is tried once", Library.wishes == [ACTIVATED, view(1), view(2), view(3)], Library.wishes)
+        check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
+        Library.wishes.clear()
+    Library.tap_icon()
+    advance(500)
+    Car.menu(0)
+    advance(3000)
+    check("the reversing camera comes meanwhile: nothing more is asked", Library.wishes == [ACTIVATED], Library.wishes)
+    Library.wishes.clear()
+    Library.tap_icon()
+    advance(3000)
+    check("nor while it is there, and it stays", Library.wishes == [] and camera_holds(), Library.wishes)
+
+
+def icon_unknown():
+    car_keys(KEYS)
+    path = Path(real("\\windows\\initDB.dat"))
+    whole = path.read_bytes()
+    at = 12 + 982201 * 4
+    path.write_bytes(whole[:at + 30])
+    icon_there()
+    Library.tap_icon()
+    advance(9000)
+    check("a file that is cut off names no key", [w[0] for w in Library.wishes].count("NotifyRmtCtlEvent") == 0 and len(Library.wishes) == 4, Library.wishes)
+
+
+def icon_closed():
+    Library.camera = ACTIVATED
+    icon_there()
+    host_quit()
+    advance(4000)
+    check("the app ends as it should", exit_state.get("rc") == 0, exit_state)
+    Car.menu(3)
+    advance(1500)
+    Library.tap_icon()
+    advance(3000)
+    check("in the car's own CarPlay the icon works on while the iPhone stays", Library.wishes == [ACTIVATED] and Car.get(Car.STATUS) == 0, Library.wishes)
+
+
+def icon_elsewhere():
+    library_on()
+    library_phone()
+    check("the car's functions are not where they should be: no icon, and the car's own way stays",
+          "oemIcons" not in Library.told and "oemIconVisible" not in Library.told and [w[0] for w in Library.tap_icon()] == ["request_ui"], Library.told)
+
+
 def leftover(version, killed):
     block, data = Library.ROOM, bytearray(zlib.decompress((Path(__file__).parent / ("inside-%s.z" % version)).read_bytes()))
     if version >= "1.5.0":
         thunk, does, switches, on = 596, 676, 12, (killed, killed, 0, killed)
         calls = ("CreateThread", "WaitForSingleObject", "CloseHandle", "GetTickCount", "ReadProcessMemory",
                  "accept", "recv", "closesocket", "ioctlsocket", "select")
+        if version == "1.7.1":
+            does, calls = 708, calls[:5] + ("WriteProcessMemory", "Sleep", "CreateMutexW", "GetLastError") + calls[5:]
     else:
         thunk, does, switches, on = 468, 596, 872, (killed and version == "1.4.0", 0, killed, killed)
         calls = ("CreateThread", "WaitForSingleObject", "CloseHandle", "accept", "recv", "closesocket",
@@ -10724,12 +10872,13 @@ def pinch_update():
     advance(1200)
     Library.server()
     advance(300)
-    check("the next one hears of two fingers", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER])
+    check("the next one hears of two fingers and of the icon", hid_fields(library_phone()) == [ONE_FINGER, ONE_FINGER] and "oemIcons" in Library.told)
     check("and they arrive", len(gesture(*APART)) == 50 and not stale() and pinch_tap(), stale()[:3])
 
 
 pinch_update_1_3_0 = pinch_update_1_4_0 = pinch_update
 pinch_update_1_5_0_ended = pinch_update_1_5_1 = pinch_update_1_5_1_ended = pinch_update
+pinch_update_1_7_1 = pinch_update_1_7_1_ended = pinch_update
 
 
 def map_update():
@@ -10756,7 +10905,7 @@ def map_update():
           hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
 
 
-map_update_1_4_0 = map_update_1_5_0 = map_update_1_5_1 = map_update
+map_update_1_4_0 = map_update_1_5_0 = map_update_1_5_1 = map_update_1_7_1 = map_update
 
 
 def touchorder():

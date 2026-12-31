@@ -2,10 +2,12 @@
 #include "dipo.h"
 #include "inside.h"
 #include "into.h"
+#include "camera.h"
 
 enum {
   SERVER_COPY = 0x1C,
   SERVER_SESSION = 0x24,
+  MAGIC_1_7_1 = 0x50414D83,
   MAGIC_1_5_1 = 0x50414D82,
   MAGIC_1_5 = 0x50414D81,
   ON_1_5 = 16,
@@ -15,7 +17,7 @@ enum {
 };
 
 static const u32 LOAD_IP = 0xE59FC000, LOAD_PC = 0xE59FF000;
-static const u32 CODE_SUM = 0xFFAB90C8;
+static const u32 CODE_SUM = 0x6FE040E6;
 static const into_code CODE[] = {
   { 0x10D4, 5 }, { 0x16F4, 13 }, { 0x6B38, 5 }, { 0x7570, 17 }, { 0x8070, 6 }, { 0x15C8C, 5 },
   { 0x15E88, 26 }, { 0x1604C, 8 }, { 0x161DC, 20 }, { 0x74540, 6 }, { 0x74E2C, 4 }, { 0x7956C, 8 },
@@ -26,7 +28,7 @@ static const into_code CODE[] = {
   { 0x2C878, 9 }, { 0x2C920, 8 }, { 0x2CAF0, 6 }, { 0xE470, 6 }, { 0x13204, 58 }, { 0x16BA8, 59 },
   { 0x1C79C, 9 }, { 0x1C840, 10 }, { 0x1C868, 10 }, { 0x1D88, 19 }, { 0x2D6C, 14 }, { 0x44040, 3 },
   { 0x444F0, 21 }, { 0x44B80, 23 }, { 0x72E84, 9 }, { 0x7CA0C, 18 }, { 0x7CC44, 19 }, { 0x9F458, 18 },
-  { 0x7E384, 6 }, { 0x7E44C, 5 }, { 0x74D38, 6 }, { 0x74DF0, 8 }
+  { 0x7E384, 6 }, { 0x7E44C, 5 }, { 0x74D38, 6 }, { 0x74DF0, 8 }, { 0xE020, 5 }, { 0x74638, 5 }
 };
 
 #define FINGER \
@@ -36,6 +38,10 @@ static const into_code CODE[] = {
   0x75, 0x07, 0x95, 0x01, 0x81, 0x01, \
   0x05, 0x01, 0x09, 0x30, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, \
   0x09, 0x31, 0x81, 0x02, 0xC0
+
+enum { ICON_BYTES = sizeof (const u8[]){
+#embed "../assets/camera.png"
+} };
 
 static const inside FIRST = {
   .magic = INSIDE_MAGIC,
@@ -52,6 +58,13 @@ static const inside FIRST = {
   .origin_y = "originYPixels",
   .show_ui = "showUI",
   .app = L"CarPlayCoreOwner",
+  .image_data = "imageData",
+  .prerendered = "prerendered",
+  .label = "Camera",
+  .icon_bytes = ICON_BYTES,
+  .icon = {
+#embed "../assets/camera.png"
+  },
   .listener = NO_SOCKET,
   .conn = NO_SOCKET
 };
@@ -101,7 +114,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 {
   static const u32 NONE[3];
   u32 mail = block + head[1] - 64, is[2];
-  if ((head[0] == MAGIC_1_5 || head[0] == MAGIC_1_5_1) && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
+  if ((head[0] == MAGIC_1_5 || head[0] == MAGIC_1_5_1 || head[0] == MAGIC_1_7_1) && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
   if (head[0] == MAGIC_1_4 &&
       (!dipo_write_u32(block + PLACED_1_4, 0) || !dipo_read(mail, is, sizeof is) ||
        (is[0] == MAILBOX_1_3 && !dipo_write_u32(mail + 4, 0)))) return 0;
@@ -111,7 +124,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 static u32 write_block(void)
 {
   void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader,
-                                     inside_button, (void (*)(void))inside_again };
+                                     inside_button, (void (*)(void))inside_again, inside_tap, (void (*)(void))inside_camera };
   u32 from = (u32)inside_begin & ~1u, code = ((u32)inside_end & ~1u) - from;
   u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = room ? room : (room = into_room(bytes));
   HANDLE core = sys_load_dll("coredll.dll"), net = sys_load_dll("ws2.dll");
@@ -123,6 +136,7 @@ static u32 write_block(void)
     memcpy(mine + data, (const void *)from, code);
     p->input = DIPO_INPUT;
     p->lib = lib;
+    camera_steps(p->step);
     for (int i = 0; i < HOOKS; i++) {
       p->thunk[i][0] = LOAD_IP;
       p->thunk[i][1] = LOAD_PC;

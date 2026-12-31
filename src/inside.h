@@ -4,7 +4,7 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D83,
+  INSIDE_MAGIC = 0x50414D84,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
   INSIDE_SETTINGS = 512
@@ -50,6 +50,7 @@ enum {
   LIB_LISTEN = 0x543E4,
   LIB_BUTTON = 0x72F44,
   LIB_COPY = 0x74540,
+  LIB_REQUEST_UI = 0x74D38,
   LIB_SETUP = 0x74E2C,
   LIB_STOP = 0x774C8,
   LIB_SESSION = 0x7956C,
@@ -59,11 +60,12 @@ enum {
   LIB_DICT_KEYS = 0x82E90,
   LIB_DICT_VALUES = 0x82EA8,
   LIB_OWN_SCREEN = 0x9F458,
+  LIB_YES = 0xA1630,
   LIB_CLIENT = 0xA2838,
   LIB_LEFT = 0xA2FFC
 };
 
-enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOKS };
+enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOK_TAP, HOOK_CAMERA, HOOKS };
 
 enum {
   DO_CREATE_THREAD,
@@ -95,9 +97,11 @@ enum {
 };
 
 enum { AGAIN_ASKED_MS = 1000 };
+enum { ICON_SIDE = 120, ICON_ROOM = 2048, CAMERA_STEPS = 8 };
 enum { CLIENT_SESSION = 4, CLIENT_SETTINGS = 0x3C, CLIENT_ENDED = 0x50, CLIENT_STATE = 0x68, CLIENT_RUNS = 2 };
 
 typedef struct { u32 infos, came, ended; } inside_counters;
+typedef struct { u32 call, with, hold, id; } camera_step;
 
 typedef struct {
   u32 magic, input, lib;
@@ -121,9 +125,14 @@ typedef struct {
   struct { u8 number, down; u16 x, y; } report[2];
   u32 session, thread, port, sealed;
   volatile u32 again, again_at, again_client, full_session;
+  volatile u32 tapping, taps, tried, answered, works;
   volatile u32 listener, conn;
   u32 aes[16], chacha[72], head[32];
   u8 key[32], iv[16], nonce[8];
+  camera_step step[CAMERA_STEPS + 1];
+  char image_data[12], prerendered[12], label[8];
+  u32 icon_bytes;
+  u8 icon[ICON_ROOM];
 } inside;
 
 void inside_begin(void);
@@ -134,4 +143,6 @@ void inside_report(void);
 u32 inside_reader(inside *p);
 void inside_button(void);
 u32 inside_again(inside *p);
+void inside_tap(void);
+u32 inside_camera(inside *p);
 void inside_end(void);

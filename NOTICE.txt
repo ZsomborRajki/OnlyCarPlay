@@ -26,6 +26,9 @@ screen is from neexbeast, in its pull request 14. The handling of a finger that 
 core/carplay.c, and the removal of the two-finger Home gesture is its a62ac742bca98ed83584305b17cd41362e021b88.
 That an iPhone's session can be ended and the next one begun with the cable left in, and how long the pause between
 them has to be, is from CarPlay Core's work for the IHU 3.0; src/reconnect.c and its part of src/inside.c follow it.
+That an iPhone shows an icon of the car among its apps, and that the numbers of the car's buttons stand in keyTable of
+\windows\initDB.dat and how that table is laid out, was found by klusekP: SensusCarPlay-Source
+(https://github.com/klusekP/SensusCarPlay-Source, GPL-3.0). src/camera.c reads the table with code of our own.
 The car's CarPlay library and the iPhone in tests/test_unit.py are ported from its tests, and tests/map.h264 and
 tests/map.txt are its files.
 
