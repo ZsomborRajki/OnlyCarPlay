@@ -451,7 +451,6 @@ static int save_qt(qt_state *q)
   glGetIntegerv(GL_VIEWPORT, q->viewport);
   glGetIntegerv(GL_CURRENT_PROGRAM, &q->program);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &q->unit);
-  if (drain_errors()) return 0;
   if (q->unit != GL_TEXTURE0) glActiveTexture(GL_TEXTURE0);
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &q->texture);
   glGetIntegerv(GL_SAMPLER_BINDING, &q->sampler);
