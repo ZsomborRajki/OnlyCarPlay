@@ -12,7 +12,8 @@ void map_gone(void);
 void map_end(void);
 
 extern volatile u32 map_stream;
+extern volatile int key_missing;
 void map_allow(int display);
-int map_open(void);
+int map_open(int whole);
 int map_next(soft_picture *frame);
 void map_close(void);

@@ -19,7 +19,7 @@ static const u32 NONE[2];
 
 volatile u32 map_stream;
 static volatile int display;
-static volatile int key_missing;
+volatile int key_missing;
 
 static u32 there, made;
 static inside_counters was;
@@ -283,7 +283,7 @@ static void settings(const u8 *a, u32 n)
   need_key = 1;
 }
 
-int map_open(void)
+int map_open(int whole)
 {
   u32 range[2], kept = 0;
   source = there;
@@ -296,7 +296,7 @@ int map_open(void)
   at = range[1];
   due_since = shown_at = GetTickCount();
   due_took = ~0u;
-  if (put - at <= INSIDE_RING) return 1;
+  if (whole && put - at <= INSIDE_RING) return 1;
   at = put;
   if (!dipo_read(INSIDE(source, settings_bytes), &kept, 4) || kept > INSIDE_SETTINGS ||
       !dipo_read(INSIDE(source, settings), packet, kept)) return 0;
