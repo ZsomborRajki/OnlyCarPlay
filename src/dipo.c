@@ -477,35 +477,23 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 put = ipc_q->put, st = ipc_q->state;
     Sleep(5);
     if (st != IPC_FREE || ipc_q->state != IPC_FREE || ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
-    if (!allow() || dipo_u32(DIPO_STATUS) != expected || (staged && !allow())) {
-      ReleaseMutex(ipc_mutex);
-      return 0;
-    }
+    int go = allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
     int ours = ipc_q->state == IPC_FREE && ipc_q->put == put;
-    if (factory) {
-      if (!ours || !factory_ready(factory, SAID_CARPLAY) || !allow() ||
-          !dipo_write_u32(DIPO_STATUS, SAID_OTHER)) {
-        ReleaseMutex(ipc_mutex);
-        return 0;
-      }
-      *staged = 1;
-      if (!factory_ready(factory, SAID_OTHER) || !allow()) {
-        ReleaseMutex(ipc_mutex);
-        return 0;
+    if (go && factory) {
+      go = ours && factory_ready(factory, SAID_CARPLAY) && allow() && dipo_write_u32(DIPO_STATUS, SAID_OTHER);
+      if (go) {
+        *staged = 1;
+        go = factory_ready(factory, SAID_OTHER) && allow();
       }
     }
-    if (ours) {
-      if (staged && expected != SAID_CARPLAY) {
-        if (!dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) {
-          ReleaseMutex(ipc_mutex);
-          return 0;
-        }
+    if (go && ours && staged && expected != SAID_CARPLAY) {
+      go = dipo_write_u32(DIPO_STATUS, SAID_CARPLAY);
+      if (go) {
         *staged = 1;
-        if (!allow()) {
-          ReleaseMutex(ipc_mutex);
-          return 0;
-        }
+        go = allow();
       }
+    }
+    if (go && ours) {
       ipc_q->got = 0;
       ipc_q->data[0] = 0;
       ipc_q->data[1] = status;
@@ -517,6 +505,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
       SetEvent(ipc_wake);
     }
     ReleaseMutex(ipc_mutex);
+    if (!go) return 0;
     if (!ours) continue;
     u32 t = GetTickCount();
     while (ipc_q->state < 3 && GetTickCount() - t < 2000) Sleep(1);
