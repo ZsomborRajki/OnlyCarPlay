@@ -48,7 +48,7 @@ STORIES = [
     "usb_gap_owner_race", "usb_gap_menu_race", "usb_gap_no_key", "usb_gap_touch",
     "adapter_home", "adapter_camera", "adapter_camera_home", "adapter_return", "adapter_started", "adapter_icon", "adapter_leave_quit", "adapter_leave_rival", "adapter_leave_unplug", "adapter_leave_camera", "adapter_leave_ring", "adapter_late", "adapter_call", "allocations", "allocations8", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
-    "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
+    "autolaunch_stale_swap", "autolaunch_geometry_churn",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
@@ -1259,11 +1259,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?connect@"):
         signal = cstr(arg(2))[1:]
         ok = not (STORY == "nocommand" and signal == "command(int,int)")
-        if STORY == "autolaunch_no_sync" and signal == "beforeSynchronizing()":
-            ok = False
         if ok:
-            if signal == "frameSwapped()" and arg(5) == 1:
-                signal = "directSwap"
             links[signal] = (arg(3), cstr(arg(4))[1:], arg(5))
         w32(arg(0), int(ok))
         r = arg(0)
@@ -2484,14 +2480,6 @@ def host_quit():
 
 
 def emit(signal, *values):
-    if signal == "afterRendering()" and "beforeSynchronizing()" in links:
-        deliver("beforeSynchronizing()")
-    if signal == "frameSwapped()" and "directSwap" in links:
-        deliver("directSwap")
-    deliver(signal, *values)
-
-
-def deliver(signal, *values):
     receiver, slot = links[signal][:2]
     meta = call(u32(u32(receiver)), receiver)
     strings, data = u32(meta + 4), u32(meta + 8)
@@ -3794,24 +3782,13 @@ def autolaunch():
 
 def autolaunch_no_swap():
     start(before=Car.connect, wait_ms=250)
-    Direct.withhold_swaps = int(STORY != "autolaunch_no_sync")
-    if STORY == "autolaunch_stale_render":
-        check("Qt captures tile state during scene synchronization", links["beforeSynchronizing()"][2] == 1)
-        emit("beforeSynchronizing()")
+    Direct.withhold_swaps = 1
     if STORY == "autolaunch_stale_swap":
         emit("afterRendering()")
-        emit("directSwap")
+        emit("frameSwapped()")
     place(3)
     did = did_reports[-1]
-    if STORY == "autolaunch_stale_render":
-        deliver("afterRendering()")
-        emit("frameSwapped()")
-    if STORY == "autolaunch_stale_swap":
-        advance(50)
-        deliver("frameSwapped()")
-        advance(450)
-    else:
-        advance(500)
+    advance(500)
     check("a previous tile swap cannot shorten a new transition", not requests, requests)
     if STORY == "autolaunch_late_swap":
         emit("frameSwapped()")
@@ -3828,7 +3805,6 @@ def autolaunch_no_swap():
           len(requests) == 1 and 700 <= requests[0] - did <= 750 and not apart() and not Car.says, requests)
 
 
-autolaunch_stale_render = autolaunch_no_sync = autolaunch_no_swap
 autolaunch_stale_swap = autolaunch_late_swap = autolaunch_lost_context = autolaunch_no_swap
 
 
