@@ -20,7 +20,8 @@ CarPlay Core by nis057489 (https://github.com/nis057489/Sensus-CarPlay-Core, GPL
 December 2026 for the IHU 3.2 only. The iPhone's map on the driver display is from Lysview 2.0 by Zephyre195. The
 second finger was found by mazzarin: Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps, GPL-2.0). That
 the second screen is named with its type for wireless adapters was found by ppftt and by BlazingUFO, in the pull
-requests 11 and 12 of CarPlay Core. The handling of a finger that stays in src/touch.c follows CarPlay Core's
+requests 11 and 12 of CarPlay Core. That the map comes back by itself ten seconds after it gave way to the middle
+screen is from neexbeast, in its pull request 14. The handling of a finger that stays in src/touch.c follows CarPlay Core's
 core/carplay.c, and the removal of the two-finger Home gesture is its a62ac742bca98ed83584305b17cd41362e021b88.
 The car's CarPlay library and the iPhone in tests/test_unit.py are ported from its tests, and tests/map.h264 and
 tests/map.txt are its files.

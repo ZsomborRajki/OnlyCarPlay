@@ -19,7 +19,9 @@ enum {
   REPAIR_RETRY_MS = 1500,
   MIN_FLIP_MS = 34,
   MAP_POLL_MS = 25,
-  MAP_SILENT_MS = 60000
+  MAP_SILENT_MS = 60000,
+  REST_MS = 10000,
+  MOST_REST_MS = 320000
 };
 
 enum {
@@ -474,7 +476,7 @@ static int start_surface(u32 token, u32 now)
 
 static void play(void)
 {
-  u32 token = 0, came = 0;
+  u32 token = 0, came = 0, since = 0, rest = 0;
   int open = 0, pending = 0, late = 0;
   soft_picture frame = {0};
   while (!stopping) {
@@ -485,17 +487,22 @@ static void play(void)
       continue;
     }
     u32 now = GetTickCount(), stream = __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE);
-    if (stream != token) late = 0;
-    else if (centre_waits(now)) late = 1;
+    if (centre_waits(now) && !key_missing) late = 1;
     if (stream != token || !stream || late) {
       close_cluster();
       map_close();
-      open = pending = 0;
-      if (stream == token && dev_state != DEV_PERMANENT_FAIL) wait_cluster(INFINITE);
+      open = pending = late = 0;
+      if (stream != token) rest = 0;
+      else if (dev_state != DEV_PERMANENT_FAIL) {
+        if (!rest || now - since >= MOST_REST_MS) rest = REST_MS;
+        else if (rest < MOST_REST_MS) rest *= 2;
+        wait_cluster(stream ? rest : INFINITE);
+        since = GetTickCount();
+      }
       token = stream;
       continue;
     }
-    if (!open && !(open = map_open())) {
+    if (!open && !(open = map_open(!rest))) {
       wait_cluster(100);
       continue;
     }

@@ -120,7 +120,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -8116,6 +8116,40 @@ def map_lost_camera():
     check("which is not taken for an answer: the map is asked for again and comes", map_shown(4000), Library.commands)
 
 
+def map_lost_often():
+    global now
+    connected()
+    live()
+    check("map starts", map_shown())
+    original, asked = Library.send, 0
+
+    def send(kind, data):
+        nonlocal asked
+        key = not kind and data[4] & 31 == 5
+        if not key or Cluster.active() or len(Map.asks()) > asked:
+            original(kind, data)
+        if key:
+            asked = len(Map.asks())
+    Library.send = send
+
+    def back(ms):
+        Map.lose()
+        return until(Cluster.restored, 200) and map_shown(ms)
+    quick = []
+    for _ in range(10):
+        advance(1000)
+        quick.append(back(1000))
+    check("ten losses in a quarter of a minute: the map is back within a second each time", all(quick) and len(Map.asks()) == 10, quick)
+    advance(1000)
+    check("then the iPhone is left alone for a minute", not back(50000) and len(Map.asks()) == 10 and Map.mark("key") is None, Map.asks())
+    check("and the map comes back by itself", map_shown(10000) and len(Map.asks()) == 11, Map.asks())
+    advance(500)
+    Map.check_image()
+    now += 60000
+    advance(1000)
+    check("a loss a minute later is asked for at once", back(1000) and len(Map.asks()) == 12, Map.asks())
+
+
 def map_overrun():
     connected()
     live()
@@ -8288,12 +8322,80 @@ def map_late():
     check("a map that falls ever further behind gives the display back", until(Cluster.restored, 30000))
     Map.slow, before = 0, Map.reads
     advance(5000)
-    check("it is neither drawn, decoded nor asked for on this connection", Cluster.restored() and Map.reads == before and
+    check("it is neither drawn, decoded nor asked for while it rests", Cluster.restored() and Map.reads == before and
           not Map.asks() and props["live"] == 2, (Map.reads - before, Map.asks(), props))
+    check("and comes back by itself, from a whole picture", map_shown(6000) and len(Map.asks()) == 1, Map.asks())
+    advance(500)
+    Map.check_image()
     Car.unplug()
     advance(1500)
     Car.connect()
     check("the next connection has it again", Map.offered() and map_shown(6000))
+
+
+def map_behind():
+    Decoder.delay = 300
+    gone = until(Cluster.restored, 1500)
+    Decoder.delay = 0
+    return gone
+
+
+def map_rests():
+    global now
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(3500)
+
+    def rests(seconds):
+        global now
+        gone, asks, reads = map_behind(), len(Map.asks()), Map.reads
+        advance(3000)
+        now += seconds * 1000 - 4000
+        advance(500)
+        still = Cluster.restored() and (len(Map.asks()), Map.reads) == (asks, reads)
+        return gone and still and map_shown(1500) and len(Map.asks()) == asks + 1 and Map.reads - reads < 10
+    held = [rests(seconds) for seconds in (10, 20, 40, 80, 160, 320, 320)]
+    check("each time the centre falls behind again the map rests twice as long, five minutes at most", all(held), held)
+    now += 320000
+    advance(1000)
+    check("after five minutes without trouble it begins with ten seconds again", map_shown() and rests(10))
+    map_behind()
+    asks, reads = len(Map.asks()), Map.reads
+    advance(19000)
+    Decoder.delay = 300
+    advance(1500)
+    Decoder.delay = 0
+    advance(3000)
+    check("a centre that is behind at the end of a rest prolongs it", Cluster.restored() and (len(Map.asks()), Map.reads) == (asks, reads),
+          (Map.asks(), Map.reads - reads))
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next connection does not wait for its end", map_shown(6000))
+    advance(3500)
+    check("and begins with ten seconds", rests(10))
+    map_behind()
+    host_quit()
+    advance(3000)
+    check_clean_exit(freed=2)
+
+
+def map_rests_deaf():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(3500)
+    Library.answers = "nothing"
+    Map.lose()
+    advance(8000)
+    check("a deaf iPhone is asked three times", len(Map.asks()) == 3 and Cluster.restored(), Map.asks())
+    Decoder.delay = 300
+    advance(1500)
+    Decoder.delay = 0
+    advance(15000)
+    check("and no more after the centre fell behind", len(Map.asks()) == 3, Map.asks())
+    check("a whole picture that it sends by itself brings the map back", map_shown(20000) and len(Map.asks()) == 3, Map.asks())
 
 
 def map_leftover():
@@ -8674,8 +8776,9 @@ def map_load():
     advance(1000)
     Decoder.delay = 0
     advance(3000)
-    check("the map stays away on the same connection, which goes on", Cluster.restored() and not Map.asks()
+    check("the map stays away for now, and its stream goes on", Cluster.restored() and not Map.asks()
           and u32(Map.word("put")) > reads)
+    check("and comes back by itself, from a whole picture", map_shown(8000) and len(Map.asks()) == 1 and props["live"] == 2, Map.asks())
     Car.unplug()
     advance(1500)
     Car.connect()
