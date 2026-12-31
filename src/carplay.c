@@ -554,7 +554,7 @@ static int look(u32 now)
       now - looked < (active || !ready || camera_back >= CAMERA_OVER || adapter_returns(now) ? ACTIVE_POLL_MS : 250u)) return 1;
   looked = now;
   if (!ready) {
-    if (dipo_is_alive()) dipo_poll_cover();
+    dipo_poll_cover();
     if (searched && now - searched < SEARCH_MS) return 0;
     searched = now | 1u;
     if (carplay_link == CARPLAY_LINK_UNSUPPORTED) return 0;
