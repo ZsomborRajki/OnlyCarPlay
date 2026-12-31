@@ -2,6 +2,8 @@
 #include "app.h"
 
 enum {
+  DIPO_KEY = 0xBF138,
+  DIPO_AWAY = 0xC2AD8,
   DIPO_STATUS = 0xC2ADC,
   DIPO_CLIENT = 0xD038C,
   DIPO_SESSION = 0xD0390,
@@ -10,7 +12,8 @@ enum {
   DIPO_INPUT = 0xD03AC,
   DIPO_ASK = 0xD03B9,
   DIPO_ASK_NOT = 0xD03BC,
-  DIPO_STREAM = 0xD03ED
+  DIPO_STREAM = 0xD03ED,
+  DIPO_CALLS = 0xD0574
 };
 
 enum {
@@ -101,6 +104,7 @@ int dipo_claim_display(int (*allow)(void));
 enum dipo_prevention { DIPO_USB_CONNECT, DIPO_USB_GAP, DIPO_USB_RETURN };
 int dipo_prevent_takeover(int (*allow)(void), enum dipo_prevention mode);
 int dipo_yield_phone(const dipo_state *source, int *native);
+int dipo_let_go(void);
 void dipo_resume_factory(const dipo_state *source, int (*allow)(void));
 int dipo_usb_ready(int streaming);
 int dipo_adopt_display(int (*allow)(void));

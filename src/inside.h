@@ -4,7 +4,7 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D82,
+  INSIDE_MAGIC = 0x50414D83,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
   INSIDE_SETTINGS = 512
@@ -48,9 +48,12 @@ enum {
   LIB_CHACHA_RUN = 0x2C920,
   LIB_CHACHA_END = 0x2CAF0,
   LIB_LISTEN = 0x543E4,
+  LIB_BUTTON = 0x72F44,
   LIB_COPY = 0x74540,
   LIB_SETUP = 0x74E2C,
+  LIB_STOP = 0x774C8,
   LIB_SESSION = 0x7956C,
+  LIB_START = 0x7A0A0,
   LIB_ASKED = 0x7F410,
   LIB_LIST_VALUES = 0x82E68,
   LIB_DICT_KEYS = 0x82E90,
@@ -59,7 +62,7 @@ enum {
   LIB_CLIENT = 0xA2838
 };
 
-enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOKS };
+enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOKS };
 
 enum {
   DO_CREATE_THREAD,
@@ -67,6 +70,10 @@ enum {
   DO_CLOSE,
   DO_TICKS,
   DO_READ,
+  DO_WRITE,
+  DO_SLEEP,
+  DO_CREATE_MUTEX,
+  DO_LAST_ERROR,
   DO_ACCEPT,
   DO_RECV,
   DO_CLOSE_SOCKET,
@@ -74,6 +81,20 @@ enum {
   DO_SELECT,
   DOES
 };
+
+enum {
+  AGAIN_NO,
+  AGAIN_ASKED,
+  AGAIN_ENDING,
+  AGAIN_PAUSE,
+  AGAIN_COVERED,
+  AGAIN_BEGUN,
+  AGAIN_REFUSED,
+  AGAIN_GONE
+};
+
+enum { AGAIN_ASKED_MS = 1000 };
+enum { CLIENT_SESSION = 4, CLIENT_SETTINGS = 0x3C, CLIENT_ENDED = 0x50, CLIENT_STATE = 0x68, CLIENT_RUNS = 2 };
 
 typedef struct { u32 infos, came, ended; } inside_counters;
 
@@ -92,11 +113,13 @@ typedef struct {
   char id[40], url[96];
   char initial_url[12], enabled_features[16], alt_screen[12], view_areas[12], initial_view_area[16];
   char safe_area[12], origin_x[16], origin_y[16], show_ui[8];
+  wchar_t app[20];
 
   volatile u32 client_session;
   u32 fingers, second, last[2];
   struct { u8 number, down; u16 x, y; } report[2];
   u32 session, thread, port, sealed;
+  volatile u32 again, again_at, again_client, full_session;
   volatile u32 listener, conn;
   u32 aes[16], chacha[72], head[32];
   u8 key[32], iv[16], nonce[8];
@@ -108,4 +131,6 @@ void inside_session(void);
 void inside_setup(void);
 void inside_report(void);
 u32 inside_reader(inside *p);
+void inside_button(void);
+u32 inside_again(inside *p);
 void inside_end(void);
