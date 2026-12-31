@@ -113,6 +113,7 @@ class QQuickItem;
 class QQuickWindow {
 public:
   void setColor(const QColor &c);
+  void setClearBeforeRendering(bool on);
   void update();
 };
 
