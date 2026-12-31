@@ -12,14 +12,12 @@ struct ArgList {
   char buf[1024];
 };
 
-static void build_args(ArgList *a)
+static void build_args(ArgList *a, const wchar_t *exe_path)
 {
-  static wchar_t exe_path[260];
-  int n = (int)GetModuleFileNameW(0, exe_path, 260), out = 0;
+  int out = 0;
   const wchar_t *cmd = ihu_cmdline;
-  a->argc = 0;
   a->argv[a->argc++] = a->buf;
-  for (int i = 0; i < n; i++) a->buf[out++] = exe_path[i] < 128 ? (char)exe_path[i] : '?';
+  for (; *exe_path; exe_path++) a->buf[out++] = *exe_path < 128 ? (char)*exe_path : '?';
   a->buf[out++] = 0;
   while (cmd && *cmd && a->argc < ARGS_MAX && out < 1000) {
     int quoted = 0;
@@ -32,12 +30,6 @@ static void build_args(ArgList *a)
     }
     a->buf[out++] = 0;
   }
-  for (int i = a->argc; i <= ARGS_MAX; i++) a->argv[i] = 0;
-}
-
-static QString to_qstring(const wchar_t *s)
-{
-  return QString::fromWCharArray((const qt_wchar *)s, (int)ihu_wcslen(s));
 }
 
 extern "C" int ihu_main(void)
@@ -47,6 +39,7 @@ extern "C" int ihu_main(void)
   wchar_t app_dir[260], path[320];
   int n = (int)GetModuleFileNameW(0, app_dir, 260);
   if (n <= 0 || n >= 260) return 0;
+  build_args(&args, app_dir);
   while (n > 0 && app_dir[n - 1] != L'\\') n--;
   if (!n) return 0;
   app_dir[n] = 0;
@@ -59,10 +52,9 @@ extern "C" int ihu_main(void)
   wsprintfW(data_dir, L"%sdata\\", g_base_dir);
   g_data_dir = data_dir;
   sys_init();
-  build_args(&args);
   bool by_unit = args.argc > 5 && args.argv[5][0] == '1';
 
-  wsprintfW(path, L"%sqml\\main.qml", app_dir);
+  int path_len = wsprintfW(path, L"%sqml\\main.qml", app_dir);
   carplay_start();
   new (ihu_alloc(1024)) QGuiApplication(args.argc, args.argv, 0x050100);
   static const struct { QByteArrayData data; char chars[6]; } basic = { { -1, 5, 0, sizeof(QByteArrayData) }, "basic" };
@@ -86,7 +78,7 @@ extern "C" int ihu_main(void)
     return 0;
   }
   cluster_init();
-  view->setSource(QUrl::fromLocalFile(to_qstring(path)));
+  view->setSource(QUrl::fromLocalFile(QString::fromWCharArray((const qt_wchar *)path, path_len)));
   if (!shell_attach_qml(shell)) {
     carplay_shutdown();
     cluster_shutdown(GetTickCount());

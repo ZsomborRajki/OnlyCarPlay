@@ -58,8 +58,8 @@ static const char *const DOES_NAME[DOES] = {
 };
 
 u32 into_at;
-static u32 lib;
-static int refused;
+static u32 lib, room;
+static int refused, failures;
 
 static int known(void)
 {
@@ -68,7 +68,8 @@ static int known(void)
     if (!dipo_read(lib + CODE[i].at, words, CODE[i].words * 4)) return 0;
     for (u32 k = 0; k < CODE[i].words; k++) sum = (sum ^ words[k]) * 0x01000193u;
   }
-  return sum == CODE_SUM;
+  refused = sum != CODE_SUM;
+  return !refused;
 }
 
 static u32 server_now(u32 *hook)
@@ -99,7 +100,7 @@ static u32 write_block(void)
 {
   void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader };
   u32 from = (u32)inside_begin & ~1u, code = ((u32)inside_end & ~1u) - from;
-  u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = into_room(bytes);
+  u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = room ? room : (room = into_room(bytes));
   HANDLE core = sys_load_dll("coredll.dll"), net = sys_load_dll("ws2.dll");
   u8 *mine = ihu_alloc(2 * bytes);
   inside *p = (inside *)mine;
@@ -123,25 +124,19 @@ static u32 write_block(void)
   return ok ? at : 0;
 }
 
-static int install(void)
+static void install(void)
 {
-  u32 hook[3], thunk[4], head[3], server = server_now(hook);
-  if (!server) return 1;
-  lib = hook[0] - LIB_COPY;
-  if (!known()) {
-    if (!dipo_read(hook[0], thunk, sizeof thunk) || thunk[0] != LOAD_IP ||
-        !dipo_read(thunk[2], head, sizeof head) || head[0] >> 8 != INSIDE_MAGIC >> 8) return 0;
-    lib = head[2];
-    if (!known()) return 0;
-    if (head[0] == INSIDE_MAGIC) {
-      into_at = thunk[2];
-      return 1;
-    }
-    if (!retire(thunk[2], head, server)) return 0;
-  }
-  into_at = write_block();
+  u32 hook[3], thunk[4], head[3] = {0}, server = server_now(hook);
+  if (!server) return;
+  if (failures < 7) failures++;
+  if (!dipo_read(hook[2], thunk, sizeof thunk) ||
+      (thunk[0] == LOAD_IP && !dipo_read(thunk[2], head, sizeof head))) return;
+  int ours = head[0] >> 8 == INSIDE_MAGIC >> 8;
+  lib = ours ? head[2] : hook[2] - LIB_SESSION;
+  if (!known()) return;
+  if (head[0] == INSIDE_MAGIC) into_at = thunk[2];
+  else if (!ours || retire(thunk[2], head, server)) into_at = write_block();
   if (into_at) attach();
-  return into_at != 0;
 }
 
 u32 into_room(u32 bytes)
@@ -152,16 +147,16 @@ u32 into_room(u32 bytes)
 int into_ready(u32 now)
 {
   static u32 tried;
-  if (!refused && (!tried || now - tried >= (into_at ? 30u : 100u))) {
+  if (!refused && (!tried || (int)(now - tried) >= (into_at ? 30 : 100 << failures))) {
     tried = now | 1;
     if (into_at) attach();
-    else refused = !install();
+    else install();
   }
   return into_at != 0;
 }
 
 void into_gone(void)
 {
-  into_at = 0;
-  refused = 0;
+  into_at = room = 0;
+  refused = failures = 0;
 }

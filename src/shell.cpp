@@ -4,41 +4,37 @@
 static_assert(sizeof(QByteArrayData) == 16, "");
 
 static const struct {
-  QByteArrayData data[13];
-  char chars[107];
+  QByteArrayData data[11];
+  char chars[87];
 } shell_strings = {
   {
-    { -1, 5, 0, 13 * 16 - 0 * 16 + 0 },
-    { -1, 6, 0, 13 * 16 - 1 * 16 + 6 },
-    { -1, 0, 0, 13 * 16 - 2 * 16 + 13 },
-    { -1, 5, 0, 13 * 16 - 3 * 16 + 14 },
-    { -1, 9, 0, 13 * 16 - 4 * 16 + 20 },
-    { -1, 6, 0, 13 * 16 - 5 * 16 + 30 },
-    { -1, 9, 0, 13 * 16 - 6 * 16 + 37 },
-    { -1, 6, 0, 13 * 16 - 7 * 16 + 47 },
-    { -1, 10, 0, 13 * 16 - 8 * 16 + 54 },
-    { -1, 7, 0, 13 * 16 - 9 * 16 + 65 },
-    { -1, 13, 0, 13 * 16 - 10 * 16 + 73 },
-    { -1, 12, 0, 13 * 16 - 11 * 16 + 87 },
-    { -1, 6, 0, 13 * 16 - 12 * 16 + 100 },
+    { -1, 5, 0, 11 * 16 - 0 * 16 + 0 },
+    { -1, 6, 0, 11 * 16 - 1 * 16 + 6 },
+    { -1, 0, 0, 11 * 16 - 2 * 16 + 13 },
+    { -1, 5, 0, 11 * 16 - 3 * 16 + 14 },
+    { -1, 9, 0, 11 * 16 - 4 * 16 + 20 },
+    { -1, 6, 0, 11 * 16 - 5 * 16 + 30 },
+    { -1, 9, 0, 11 * 16 - 6 * 16 + 37 },
+    { -1, 6, 0, 11 * 16 - 7 * 16 + 47 },
+    { -1, 10, 0, 11 * 16 - 8 * 16 + 54 },
+    { -1, 7, 0, 11 * 16 - 9 * 16 + 65 },
+    { -1, 13, 0, 11 * 16 - 10 * 16 + 73 },
   },
-  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated\0onSwapSignal\0onSync"
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated"
 };
 
 static const unsigned shell_meta_data[] = {
-  7, 0, 0, 0, 11, 14, 0, 0, 0, 0, 0, 0, 0, 1,
-  8, 0, 69, 2, 0x06,
-  1, 0, 70, 2, 0x0a,
-  3, 0, 71, 2, 0x0a,
-  4, 0, 72, 2, 0x0a,
-  5, 0, 73, 2, 0x0a,
-  6, 0, 74, 2, 0x0a,
-  7, 0, 75, 2, 0x0a,
-  9, 0, 76, 2, 0x0a,
-  10, 0, 77, 2, 0x0a,
-  11, 0, 78, 2, 0x0a,
-  12, 0, 79, 2, 0x0a,
-  43, 43, 43, 43, 43, 43, 43, 43, 43, 43, 43,
+  7, 0, 0, 0, 9, 14, 0, 0, 0, 0, 0, 0, 0, 1,
+  8, 0, 59, 2, 0x06,
+  1, 0, 60, 2, 0x0a,
+  3, 0, 61, 2, 0x0a,
+  4, 0, 62, 2, 0x0a,
+  5, 0, 63, 2, 0x0a,
+  6, 0, 64, 2, 0x0a,
+  7, 0, 65, 2, 0x0a,
+  9, 0, 66, 2, 0x0a,
+  10, 0, 67, 2, 0x0a,
+  43, 43, 43, 43, 43, 43, 43, 43, 43,
   0
 };
 
@@ -134,9 +130,8 @@ public:
   Shell(QQuickView *v, QIVIBuiltInSystemUI *ui, bool from_unit, bool quiet)
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       idle_beats(0), slow_beat(false),
-      changing(false), window_visible(false), loaded(false), awaiting_frame(false),
+      changing(false), window_visible(false), loaded(false), awaiting_frame(false), tile_swapped(false),
       wish(!quiet), by_unit(from_unit), unattended(!quiet && (from_unit || bad_starts > '0')), bar_ready_at(GetTickCount() + BAR_START_MS),
-      tile_generation(0), synced_generation(0), swapped_generation(0),
       render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), asks(0), page_asks(0), asked_at(0), tile_ready_at(0),
@@ -152,8 +147,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 11) shell_metacall(this, c, id, a);
-      id -= 11;
+      if (id < 9) shell_metacall(this, c, id, a);
+      id -= 9;
     }
     return id;
   }
@@ -204,11 +199,6 @@ public:
     follow();
   }
 
-  void onSync()
-  {
-    synced_generation = __atomic_load_n(&tile_generation, __ATOMIC_ACQUIRE);
-  }
-
   void onDraw()
   {
     __atomic_store_n(&render_pending, 0, __ATOMIC_RELEASE);
@@ -237,21 +227,17 @@ public:
     if (!__atomic_exchange_n(&frame_pending, 1, __ATOMIC_SEQ_CST)) QMetaObject::activate(this, &shell_meta, 0, 0);
   }
 
-  void onSwapSignal()
-  {
-    __atomic_store_n(&swapped_generation, synced_generation, __ATOMIC_RELEASE);
-  }
-
   void onSwapped()
   {
     gl_view_poll_direct();
     awaiting_frame = false;
+    tile_swapped = true;
     if (!frames++) note_plain(PLAIN_WORKS);
   }
 
   void onFull()
   {
-    if (!sysui || changing || carplay_busy) return;
+    if (changing || carplay_busy) return;
     syncLayout();
     if (changing || carplay_busy) return;
     if (last.layoutState != 3 || !window_visible || carplay_link <= 0 || carplay_stopping()) return;
@@ -324,7 +310,7 @@ private:
   };
   bool fullView() const
   {
-    return sysui && last.layoutState == 4 &&
+    return last.layoutState == 4 &&
            last.x == FULL_X && last.y == FULL_Y &&
            last.width == FULL_W && last.height == FULL_H;
   }
@@ -352,7 +338,7 @@ private:
 
   void resetTileSettle()
   {
-    __atomic_add_fetch(&tile_generation, 1u, __ATOMIC_RELEASE);
+    tile_swapped = false;
     tile_ready_at = GetTickCount();
   }
 
@@ -360,8 +346,7 @@ private:
   {
     u32 elapsed = GetTickCount() - tile_ready_at;
     return elapsed >= TILE_FALLBACK_MS ||
-           (elapsed >= TILE_READY_MS && __atomic_load_n(&swapped_generation, __ATOMIC_ACQUIRE) ==
-            __atomic_load_n(&tile_generation, __ATOMIC_RELAXED) && gl_view_context_ready());
+           (elapsed >= TILE_READY_MS && tile_swapped && gl_view_context_ready());
   }
 
   void syncLaunching()
@@ -483,7 +468,7 @@ private:
 
   void syncLayout(bool did = false)
   {
-    if (!sysui || changing) return;
+    if (changing) return;
     SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
     int desc = l.layoutState == 2 ? 1 : 2;
     if (described != desc) {
@@ -591,10 +576,9 @@ private:
   QIVIBuiltInSystemUI *sysui;
   int watch_timer, watch_ticks, beat_timer, idle_beats;
   bool slow_beat;
-  bool changing, window_visible, loaded, awaiting_frame;
+  bool changing, window_visible, loaded, awaiting_frame, tile_swapped;
   bool wish, by_unit, unattended;
   u32 bar_ready_at;
-  unsigned tile_generation, synced_generation, swapped_generation;
   int render_pending;
   u8 render_beats;
   unsigned frames, blank_ticks;
@@ -621,8 +605,6 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 6) s->onDraw();
   else if (id == 7) s->onFrame();
   else if (id == 8) gl_view_invalidate();
-  else if (id == 9) s->onSwapSignal();
-  else if (id == 10) s->onSync();
 }
 
 static Shell *active_shell;
@@ -657,7 +639,8 @@ static bool load_ivi(void)
 
 Shell *shell_create(QQuickView *view, bool by_unit)
 {
-  QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
+  if (!load_ivi()) return 0;
+  QIVIBuiltInSystemUI *sysui = new (ihu_alloc(1024)) QIVIBuiltInSystemUI();
   shell_meta.d.superdata = qobject_meta_import;
   wsprintfW(start_marker, L"%sstart-try", g_data_dir);
   bad_starts = read_mark(start_marker);
@@ -665,20 +648,16 @@ Shell *shell_create(QQuickView *view, bool by_unit)
   if (quiet) DeleteFileW(start_marker);
   Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui, by_unit, quiet);
   active_shell = s;
-  if (connect_sig(view->object(), "2beforeSynchronizing()", s, "1onSync()", Qt::DirectConnection))
-    connect_sig(view->object(), "2frameSwapped()", s, "1onSwapSignal()", Qt::DirectConnection);
   bool ok = connect_sig(s, "2frameReady()", s, "1onFrame()", Qt::QueuedConnection);
   ok &= connect_sig(view->object(), "2frameSwapped()", s, "1onSwapped()");
   ok &= gl_view_init() &&
         connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&
         connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
-  if (sysui) {
-    ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
-    ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
-    sysui->requestGetStartUpInformation();
-    sysui->requestSwitchImageOperationOnTile(true);
-  }
-  return (sysui && ok) ? s : 0;
+  ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
+  ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
+  sysui->requestGetStartUpInformation();
+  sysui->requestSwitchImageOperationOnTile(true);
+  return ok ? s : 0;
 }
 
 bool shell_attach_qml(Shell *shell)
