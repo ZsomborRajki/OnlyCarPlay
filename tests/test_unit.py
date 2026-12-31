@@ -57,7 +57,7 @@ STORIES = [
     "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
-    "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_key", "reconnect_led", "reconnect_dipo",
+    "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "touchorder",
     "touchhistory",
     "library",
@@ -1990,7 +1990,7 @@ class Library:
     KNOB = b"a knob"
     STREAMS = {"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]}
     NOT_CODE = {
-        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller",
+        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller", "left",
     }
     there = listens = False
     refuses = hides = None
@@ -2060,7 +2060,7 @@ class Library:
 
     @classmethod
     def may_write(cls, a, size):
-        return a >= cls.ROOM or (a, size) in ((cls.SERVER + 0x1C, 4), (cls.SERVER + 0x24, 4))
+        return a >= cls.ROOM or (a, size) in ((cls.SERVER + 0x1C, 4), (cls.SERVER + 0x24, 4), (cls.LIB + cls.at["left"], 4))
 
     @classmethod
     def look(cls, a, size):
@@ -8293,11 +8293,11 @@ def map_restart():
         advance(1500)
         Car.connect()
         check("the next iPhone brings its map", Map.offered() and map_shown(6000))
-        return
-    check("a new start finds the stream, asks for a whole picture and shows the map",
-          map_shown(8000) and len(Map.asks()) == 1, (props, Library.commands))
-    advance(500)
-    Map.check_image()
+    else:
+        check("a new start finds the stream, asks for a whole picture and shows the map",
+              map_shown(8000) and len(Map.asks()) == 1, (props, Library.commands))
+        advance(500)
+        Map.check_image()
     check("nothing is put into DiPO.exe a second time", (Library.rooms, Library.maps) == rooms, (rooms, Library.rooms, Library.maps))
 
 
@@ -10557,7 +10557,8 @@ def reconnect_reopened():
     advance(2000)
     host_quit()
     advance(3000)
-    Library.SESSION += 0x80
+    if STORY == "reconnect_reopened":
+        Library.SESSION += 0x80
     Library.runs(0)
     Library.plug()
     advance(3000)
@@ -10568,6 +10569,9 @@ def reconnect_reopened():
     ends()
     begins()
     full_again()
+
+
+reconnect_same_place = reconnect_reopened
 
 
 def reconnect_key():
