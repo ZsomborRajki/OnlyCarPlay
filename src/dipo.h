@@ -71,7 +71,6 @@ void dipo_init(void);
 int dipo_discover(void);
 int dipo_attach(void);
 int dipo_rival_running(void);
-int dipo_is_alive(void);
 void dipo_close(void);
 void dipo_release_owner(void);
 int dipo_cover_last(void);
@@ -129,5 +128,7 @@ void ring_mark_covered(u32 covered_ts);
 u32 ring_frames_in(void);
 u32 ring_keys(void);
 
-int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr);
+extern volatile int touch_forget;
+int touch_start(const volatile u32 *live_since_ptr);
+void touch_wake(void);
 int touch_prepare(void);

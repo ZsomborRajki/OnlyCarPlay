@@ -2,6 +2,7 @@
 #include "h264.h"
 
 #define RING_SIZE 0x70800u
+#define NO_PUT 0xFFFFFFFFu
 
 enum { PLAYER_ALL, PLAYER_FIRST, PLAYER_NONE, MAX_SCAN_RECS = 256, MAX_SCAN_NALS = 32, PREFIX_CAP = 8192 };
 
@@ -12,15 +13,13 @@ typedef struct {
 
 static volatile dipo_ring *ring_mem;
 static HANDLE ring_mutex, ring_event, ev_ring, ev_guard;
-static u8 *frame_scratch;
 static u8 prefix[PREFIX_CAP];
 static u32 prefix_len;
 static int prefix_has_config;
 
 static volatile int player_policy;
 static const volatile u32 *guard_used;
-static u32 guard_put;
-static int guard_valid;
+static u32 guard_put = NO_PUT;
 
 static u32 ring_at, ring_seen, ring_behind;
 static u32 cover_bytes, cover_mark_ts;
@@ -37,6 +36,19 @@ static void clear_prefix(void)
   prefix_has_config = 0;
 }
 
+static u32 bytes_after(u32 at)
+{
+  return (ring_mem->put - at + RING_SIZE) % RING_SIZE;
+}
+
+static void lose_track(u32 at)
+{
+  ring_at = at;
+  cover_bytes = 0;
+  scan_valid = 0;
+  ring_lost = 1;
+}
+
 static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
 {
   u32 at = (from + offset) % RING_SIZE;
@@ -46,20 +58,15 @@ static void ring_copy_out(u8 *dst, u32 from, u32 offset, u32 len)
   if (part < len) sys_copy(dst + part, (const void *)ring_mem->data, len - part);
 }
 
-static int probe_first_picture(u32 got, u32 used, h264_sps *s)
-{
-  if (got > RING_SIZE || (got & 3) || used < 16 || used > RING_SIZE) return 0;
-  if (*(volatile u32 *)(ring_mem->data + got % RING_SIZE) != 8) return 0;
-  u32 len = *(volatile u32 *)(ring_mem->data + (got + 12) % RING_SIZE);
-  if (!len || len > used - 16) return 0;
-  return h264_probe_sps(s, got + 16, len, ring_copy_out);
-}
-
 static int first_is_full_height(void)
 {
   u32 got = ring_mem->got, used = ring_mem->used;
   h264_sps s;
-  return probe_first_picture(got, used, &s) && s.width == FULL_W && s.height == FULL_H;
+  if (got > RING_SIZE || (got & 3) || used < 16 || used > RING_SIZE) return 0;
+  if (*(volatile u32 *)(ring_mem->data + got % RING_SIZE) != 8) return 0;
+  u32 len = *(volatile u32 *)(ring_mem->data + (got + 12) % RING_SIZE);
+  if (!len || len > used - 16) return 0;
+  return h264_probe_sps(&s, got + 16, len, ring_copy_out) && s.width == FULL_W && s.height == FULL_H;
 }
 
 static DWORD guard_thread(void *unused)
@@ -90,7 +97,6 @@ static DWORD guard_thread(void *unused)
         ring_mem->got = p;
         ring_mem->used = 0;
         __atomic_store_n(&guard_put, p, __ATOMIC_RELEASE);
-        __atomic_store_n(&guard_valid, 1, __ATOMIC_RELEASE);
       }
     }
     wake_other = ring_mem->used || ring_mem->stop;
@@ -138,8 +144,7 @@ int ring_open(void)
     }
     HANDLE m = CreateMutexW(0, 0, L"DIPOQUEUELOCK");
     HANDLE e = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
-    u8 *buf = (m && e) ? ihu_alloc(RING_SIZE + PREFIX_CAP) : 0;
-    if (!buf) {
+    if (!m || !e) {
       if (m) CloseHandle(m);
       if (e) CloseHandle(e);
       UnmapViewOfFile((const void *)r);
@@ -148,28 +153,18 @@ int ring_open(void)
     }
     ring_mutex = m;
     ring_event = e;
-    frame_scratch = buf + PREFIX_CAP;
     ring_mem = r;
   }
   if (!guard_used && sys_spawn_thread(guard_thread, 0, 100)) guard_used = &ring_mem->used;
   if (!guard_used) return 0;
   u32 put = ring_mem->put;
   if (put > RING_SIZE || (put & 3)) return 0;
+  ring_discard();
   if (!dipo_st.stream) guard_next_picture();
-  ring_at = ring_seen = put;
-  __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
-  ring_behind = 0;
-  cover_bytes = 0;
-  cover_mark_ts = 0;
-  scan_valid = 0;
   got_prev = ring_mem->got;
   got_moved_at = GetTickCount();
   stream_begun = 0;
   first_seen_at = 0;
-  clear_prefix();
-  need_sps = 1;
-  active_has_pps = 0;
-  ring_lost = 0;
   return 1;
 }
 
@@ -197,7 +192,7 @@ void ring_mark_fresh_key(void)
 void ring_mark_covered(u32 covered_ts)
 {
   if (!ring_mem) return;
-  cover_bytes = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
+  cover_bytes = bytes_after(ring_at);
   cover_mark_ts = covered_ts;
 }
 
@@ -211,10 +206,9 @@ void ring_on_poll(int active, u32 stream)
 void ring_discard(void)
 {
   ring_at = ring_seen = ring_mem->put;
-  __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&guard_put, NO_PUT, __ATOMIC_RELEASE);
   ring_behind = 0;
   cover_bytes = 0;
-  cover_mark_ts = 0;
   scan_valid = 0;
   clear_prefix();
   need_sps = 1;
@@ -230,9 +224,9 @@ void ring_reset_stream(void)
   frames_in = 0;
 }
 
-static int sps_dimensions_ok(const h264_sps *s)
+static int read_sps(h264_sps *s, const u8 *nal, u32 len)
 {
-  return s->width == FULL_W && (s->height == FULL_H || s->height == STOCK_H);
+  return h264_parse_sps(s, nal, len) && s->width == FULL_W && (s->height == FULL_H || s->height == STOCK_H);
 }
 
 static int apply_sps(const h264_sps *s)
@@ -297,7 +291,7 @@ static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
         info->has_sps = 1;
         ring_copy_out(sps_buf, from, at + 4u, copy_len);
         while (copy_len > 0 && !sps_buf[copy_len - 1]) copy_len--;
-        info->sps_ok = h264_parse_sps(&info->size, sps_buf, copy_len) && sps_dimensions_ok(&info->size);
+        info->sps_ok = read_sps(&info->size, sps_buf, copy_len);
       }
     }
     at += 4u + nal_len;
@@ -311,9 +305,11 @@ static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
   if (n <= 4u) return;
   ring_copy_out(hdr, from, 0, 4);
   if (hdr[0] || hdr[1] || (hdr[2] != 1 && (hdr[2] || hdr[3] != 1))) return;
+  u8 *data = decoder_buffer(0, n);
+  if (!data) return;
   h264_frame f;
-  ring_copy_out(frame_scratch, from, 0, n);
-  h264_parse_annexb(&f, frame_scratch, n);
+  ring_copy_out(data, from, 0, n);
+  h264_parse_annexb(&f, data, n);
   if (!f.valid) return;
   info->valid = 1;
   info->has_vcl = f.has_vcl;
@@ -322,7 +318,7 @@ static void inspect_ring_record(u32 from, u32 n, ring_rec_info *info)
   info->has_prefix = f.has_prefix;
   if (f.sps) {
     info->has_sps = 1;
-    info->sps_ok = h264_parse_sps(&info->size, f.sps, f.sps_len) && sps_dimensions_ok(&info->size);
+    info->sps_ok = read_sps(&info->size, f.sps, f.sps_len);
   }
 }
 
@@ -338,12 +334,6 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   if (scan_valid && scan_at == ring_at && scan_end == end) return 0;
   u32 pos = ring_at;
   u32 rem = (end - pos + RING_SIZE) % RING_SIZE;
-  if (rem <= 4u) {
-    scan_valid = 1;
-    scan_at = ring_at;
-    scan_end = end;
-    return 0;
-  }
   ring_rec_span cur_cfg[MAX_SCAN_NALS], best_cfg[MAX_SCAN_NALS], best_key = {0};
   u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
   int cur_cfg_n = 0, best_cfg_n = 0, found = 0;
@@ -425,38 +415,34 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   u32 cfg_len = 0, prior_len = 0;
   int have_cfg_sps = 0, have_cfg_pps = 0;
   h264_sps cfg_sps, key_sps;
-  memset(&cfg_sps, 0, sizeof cfg_sps);
-  memset(&key_sps, 0, sizeof key_sps);
   for (int i = 0; i < best_cfg_n; i++) {
     h264_frame cf;
+    u8 *data = prefix + cfg_len;
     if (best_cfg[i].len > sizeof prefix - cfg_len) return 0;
-    ring_copy_out(frame_scratch, best_cfg[i].from, 0, best_cfg[i].len);
-    if (!h264_parse_avcc(&cf, frame_scratch, best_cfg[i].len)) h264_parse_annexb(&cf, frame_scratch, best_cfg[i].len);
+    ring_copy_out(data, best_cfg[i].from, 0, best_cfg[i].len);
+    if (!h264_parse_avcc(&cf, data, best_cfg[i].len)) h264_parse_annexb(&cf, data, best_cfg[i].len);
     if (!cf.valid || cf.has_vcl) return 0;
     if (cf.sps) {
-      if (!h264_parse_sps(&cfg_sps, cf.sps, cf.sps_len) || !sps_dimensions_ok(&cfg_sps)) return 0;
+      if (!read_sps(&cfg_sps, cf.sps, cf.sps_len)) return 0;
       have_cfg_sps = 1;
     }
     if (cf.has_pps) have_cfg_pps = 1;
-    sys_copy(prefix + cfg_len, frame_scratch, best_cfg[i].len);
     cfg_len += best_cfg[i].len;
     if (i < best_prior_n) prior_len = cfg_len;
   }
 
-  ring_copy_out(frame_scratch, best_key.from, 0, best_key.len);
-  if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < *behind) {
-    ring_at = ring_mem->put;
-    cover_bytes = 0;
-    cover_mark_ts = 0;
-    ring_lost = 1;
-    scan_valid = 0;
+  u8 *data = decoder_buffer(cfg_len, best_key.len);
+  if (!data) return 0;
+  ring_copy_out(data, best_key.from, 0, best_key.len);
+  if (bytes_after(ring_at) < *behind) {
+    lose_track(ring_mem->put);
     return 0;
   }
   h264_frame kf;
-  if (!h264_parse_avcc(&kf, frame_scratch, best_key.len)) h264_parse_annexb(&kf, frame_scratch, best_key.len);
+  if (!h264_parse_avcc(&kf, data, best_key.len)) h264_parse_annexb(&kf, data, best_key.len);
   if (!kf.valid || !kf.has_idr) return 0;
   if (kf.sps) {
-    if (!h264_parse_sps(&key_sps, kf.sps, kf.sps_len) || !sps_dimensions_ok(&key_sps)) return 0;
+    if (!read_sps(&key_sps, kf.sps, kf.sps_len)) return 0;
     if (!apply_sps(&key_sps)) return 0;
   } else if (have_cfg_sps) {
     if (!apply_sps(&cfg_sps)) return 0;
@@ -471,26 +457,26 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
     if (best_key_start < cover_bytes) frame_ts = cover_mark_ts;
     cover_bytes = best_key_end >= cover_bytes ? 0 : cover_bytes - best_key_end;
   }
-  *behind = (ring_mem->put - best_key.next + RING_SIZE) % RING_SIZE;
+  *behind = bytes_after(best_key.next);
   ring_at = best_key.next;
   scan_valid = 0;
   frames_in++;
   keys_in++;
-  if (cfg_len) sys_copy(frame_scratch - cfg_len, prefix, cfg_len);
-  decoder_push(frame_scratch - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len);
+  if (cfg_len) sys_copy(data - cfg_len, prefix, cfg_len);
+  decoder_push(data - cfg_len, cfg_len + best_key.len, frame_ts, 1, has_config, prior_len);
   return 1;
 }
 
-static void dispatch_frame(u32 len, u32 now)
+static void dispatch_frame(u8 *data, u32 len, u32 now)
 {
   h264_frame f;
-  if (!h264_parse_avcc(&f, frame_scratch, len)) h264_parse_annexb(&f, frame_scratch, len);
+  if (!h264_parse_avcc(&f, data, len)) h264_parse_annexb(&f, data, len);
   if (!f.valid) return;
   frames_in++;
   keys_in += f.has_idr;
   if (f.sps) {
     h264_sps s;
-    if (!h264_parse_sps(&s, f.sps, f.sps_len) || !sps_dimensions_ok(&s)) {
+    if (!read_sps(&s, f.sps, f.sps_len)) {
       need_sps = ring_lost = 1;
       return;
     }
@@ -505,14 +491,14 @@ static void dispatch_frame(u32 len, u32 now)
       clear_prefix();
       if (len > sizeof prefix) return;
     }
-    sys_copy(prefix + prefix_len, frame_scratch, len);
+    sys_copy(prefix + prefix_len, data, len);
     prefix_len += len;
     prefix_has_config |= has_config;
     return;
   }
   if (!need_sps) {
-    if (prefix_len) sys_copy(frame_scratch - prefix_len, prefix, prefix_len);
-    decoder_push(frame_scratch - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);
+    if (prefix_len) sys_copy(data - prefix_len, prefix, prefix_len);
+    decoder_push(data - prefix_len, prefix_len + len, now, f.has_idr, has_config || prefix_has_config, 0);
   }
   clear_prefix();
 }
@@ -527,18 +513,11 @@ void ring_pump(u32 now)
   u32 end = ring_seen;
   u32 behind = (cur_put - ring_at + RING_SIZE) % RING_SIZE;
   ring_seen = cur_put;
-  if (__atomic_load_n(&guard_valid, __ATOMIC_ACQUIRE) &&
-      __atomic_load_n(&guard_put, __ATOMIC_ACQUIRE) == cur_put) {
-    end = cur_put;
-  }
+  if (__atomic_load_n(&guard_put, __ATOMIC_ACQUIRE) == cur_put) end = cur_put;
   __sync_synchronize();
   if (behind < ring_behind) {
-    ring_at = ring_seen;
+    lose_track(cur_put);
     ring_behind = 0;
-    cover_bytes = 0;
-    cover_mark_ts = 0;
-    scan_valid = 0;
-    ring_lost = 1;
     return;
   }
   if (ring_mem->got != got_prev || !ring_mem->used) {
@@ -562,23 +541,18 @@ void ring_pump(u32 now)
       u32 n = *(volatile u32 *)(ring_mem->data + ring_at);
       u32 from = ring_at + 4;
       if (!n || n > RING_SIZE - 8 || 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE) {
-        ring_at = ring_seen;
-        cover_bytes = 0;
-        cover_mark_ts = 0;
-        ring_lost = 1;
+        lose_track(cur_put);
         break;
       }
-      ring_copy_out(frame_scratch, from, 0, n);
+      u8 *data = decoder_buffer(prefix_len, n);
+      if (data) ring_copy_out(data, from, 0, n);
       u32 padded = (n + 3u) & ~3u, part = RING_SIZE - from;
       u32 next = n > part ? padded - part : from + padded;
-      if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {
-        ring_at = ring_mem->put;
-        cover_bytes = 0;
-        cover_mark_ts = 0;
-        ring_lost = 1;
+      if (bytes_after(ring_at) < behind) {
+        lose_track(ring_mem->put);
         break;
       }
-      behind = (ring_mem->put - next + RING_SIZE) % RING_SIZE;
+      behind = bytes_after(next);
       ring_at = next;
       scan_valid = 0;
       u32 rec_bytes = 4u + padded;
@@ -587,12 +561,12 @@ void ring_pump(u32 now)
         frame_ts = cover_mark_ts;
         cover_bytes = rec_bytes >= cover_bytes ? 0 : cover_bytes - rec_bytes;
       }
-      if (is_video_record(frame_scratch, n)) dispatch_frame(n, frame_ts);
+      if (data && is_video_record(data, n)) dispatch_frame(data, n, frame_ts);
     }
     if (ring_lost || decoder_room() > 1) break;
     if (!ring_skip_to_key(end, &behind, now)) break;
   }
-  ring_behind = (ring_mem->put - ring_at + RING_SIZE) % RING_SIZE;
+  ring_behind = bytes_after(ring_at);
   if (ring_mem->used > RING_SIZE / 2 && now - got_moved_at > 1000 &&
       ring_behind < RING_SIZE / 4 && dipo_wait_mutex(ring_mutex, 20)) {
     ring_mem->got = ring_mem->put;

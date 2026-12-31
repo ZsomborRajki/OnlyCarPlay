@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from frame_trace import FrameTrace
-from work_profile import WorkProfile
+from work_profile import Functions, WorkProfile
 
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
@@ -25,6 +25,7 @@ STORIES = [
     "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing", "resumed_reversing_again",
     "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
     "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
+    "surface_killed", "surface_closed", "surface_stale", "surface_fails", "surface_black",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
     "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_never", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
@@ -48,17 +49,18 @@ STORIES = [
     "usb_gap_owner_race", "usb_gap_menu_race", "usb_gap_no_key", "usb_gap_touch",
     "adapter_home", "adapter_camera", "adapter_camera_home", "adapter_return", "adapter_started", "adapter_icon", "adapter_leave_quit", "adapter_leave_rival", "adapter_leave_unplug", "adapter_leave_camera", "adapter_leave_ring", "adapter_late", "adapter_call", "allocations", "allocations8", "allocation_recovery",
     "autolaunch_late_grant", "autolaunch_no_swap", "autolaunch_late_swap", "autolaunch_lost_context",
-    "autolaunch_stale_swap", "autolaunch_stale_render", "autolaunch_no_sync", "autolaunch_geometry_churn",
+    "autolaunch_stale_swap", "autolaunch_geometry_churn",
     "autolaunch_retry", "autolaunch_reopen_after_did", "manual_full_retry",
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
-    "gone", "gone_full", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "gone", "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
     "touchhistory",
     "library",
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
-    "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
+    "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half",
+    "setup_read", "setup_write", "setup_room", "setup_hook", "setup_left", "setup_ended", "setup_never", "setup_relaunch", "pinch_exit", "pinch_replaced",
     "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "pinch_update_1_5_0", "pinch_update_1_5_0_ended", "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
@@ -117,18 +119,18 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
-    "clusterbounds", "clustershortmap", "clusterbadquery",
+    "memory", "clusterbounds", "clustershortmap", "clusterbadquery",
     "cluster", "cluster8", "clusterrepair", "factory_repair", "factory_repair_late", "factory_repair_dtd",
     "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
-    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
+    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs", "backlog_slow_copy",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
     "slowrelease", "restore_tile", "restore_camera", "lateuiimport", "fastersteady", "es2", "renderloop", "renderloop_absent",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
@@ -191,7 +193,7 @@ if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTER
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB, UC_PROT_ALL, UC_PROT_NONE
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE, UC_MODE_THUMB, UC_PROT_ALL, UC_PROT_NONE
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1].removesuffix("_mapped"), "-v" in sys.argv
@@ -394,7 +396,7 @@ def call(fn, *args):
 
 
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
-owned_mutexes = {}
+owned_mutexes, views = {}, []
 owner_handoffs = []
 process_scans = []
 work = dict.fromkeys(("wakes", "calls", "gl", "copied", "looks", "redraws", "code"), 0)
@@ -421,7 +423,7 @@ cluster_kind_reads = []
 running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
     re.I,
 )
 
@@ -558,9 +560,10 @@ class Decoder:
     use = ""
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
-               "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
+               "handlefail": "release", "deinitfail": "deinit", "allocation_recovery": "ring event"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
     submit = preempt = None
+    copy_ms = 0
     event_count = 0
     transition_delay = 0
     refill = None
@@ -669,6 +672,8 @@ def on_call(_uc, at, _size, _):
         work["copied"] += count
         if work_profile:
             work_profile.copies[current, "system", uc.reg_read(UC_ARM_REG_LR), count] += 1
+        if Decoder.copy_ms and any(u32(b + 8) == dst for b in Decoder.buffers[0]):
+            return pause("slow copy", now + Decoder.copy_ms, then=lambda: uc.mem_write(dst, bytes(uc.mem_read(src, count))) or dst)
         uc.mem_write(dst, bytes(uc.mem_read(src, count)))
         if Direct.direct_draws > 0 and count == 748:
             Direct.memcpy_after_direct += 1
@@ -676,7 +681,7 @@ def on_call(_uc, at, _size, _):
     elif n == "Sleep":
         return pause("Sleep", now + max(1, arg(0)))
     elif n == "CreateEventW":
-        fail = False
+        fail = bool(arg(3)) and wstr(arg(3)) == "DIPOQUEUEEVENT" and Decoder.fail_once("ring event")
         if not arg(3) and "DIPOQUEUEMEM" in files.values():
             Decoder.event_count += 1
             if Decoder.event_count in (1, 4):
@@ -744,11 +749,12 @@ def on_call(_uc, at, _size, _):
         last_error = 183 if files[r] in Car.shared else 0
     elif n == "MapViewOfFile":
         r = Car.shared[files[arg(0)]]
+        views.append(r)
         if STORY == "usb_early_race" and files[arg(0)] == "DIPOQUEUEMEM":
             Car.opening_ring = True
             return pause("ring preparation", now + 100, then=lambda: r)
     elif n == "UnmapViewOfFile":
-        assert arg(0) in Car.shared.values()
+        views.remove(arg(0))
         r = 1
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
@@ -1000,7 +1006,7 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory" and Library.LIB <= arg(1):
         work["looks"] += 1
         assert files[arg(0)] == "DiPO.exe"
-        if Car.lives and Library.there and arg(1) + arg(3) <= Library.END:
+        if Car.lives and Library.there and arg(1) + arg(3) <= Library.END and not (Library.hides and Library.hides(arg(1))):
             uc.mem_write(arg(2), bytes(uc.mem_read(arg(1), arg(3))))
             if arg(3) > 64 and arg(1) >= Library.ROOM + 0x10000:
                 Map.reads += 1
@@ -1254,16 +1260,14 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?setProperty"):
         props[cstr(arg(1))] = i32(arg(2))
         r = 1
+    elif n.startswith("?setSamples@"):
+        props["samples"] = arg(1)
     elif n.startswith("?rootObject"):
         r = 0 if STORY == "noqml" else 0x7000F000
     elif n.startswith("?connect@"):
         signal = cstr(arg(2))[1:]
         ok = not (STORY == "nocommand" and signal == "command(int,int)")
-        if STORY == "autolaunch_no_sync" and signal == "beforeSynchronizing()":
-            ok = False
         if ok:
-            if signal == "frameSwapped()" and arg(5) == 1:
-                signal = "directSwap"
             links[signal] = (arg(3), cstr(arg(4))[1:], arg(5))
         w32(arg(0), int(ok))
         r = arg(0)
@@ -1971,8 +1975,8 @@ class Library:
         "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller",
     }
     there = listens = False
-    refuses = None
-    room_at, room, rooms, maps = ROOM, 1, 0, 0
+    refuses = hides = None
+    room_at, room, rooms, maps = ROOM, 1 << 31, 0, 0
     at, names, word = {}, {}, {}
     things, count = {}, 0
     went_on = []
@@ -2340,7 +2344,7 @@ class Library:
             cls.maps += 1
         else:
             cls.rooms += 1
-        if not cls.room:
+        if arg(2) > cls.room:
             return 0
         r = cls.room_at
         cls.room_at += arg(2) + 0xFFFF & ~0xFFFF
@@ -2380,7 +2384,7 @@ class Map:
         if hook >= Library.ROOM:
             cls.block = u32(hook + 8)
         words = ("magic input lib pinch on key_wanted placed left top width height by_x by_y "
-                 "infos came ended put start").split()
+                 "infos came ended put start settings_bytes room ring").split()
         return cls.block + 4 * words.index(name)
 
     @staticmethod
@@ -2485,14 +2489,6 @@ def host_quit():
 
 
 def emit(signal, *values):
-    if signal == "afterRendering()" and "beforeSynchronizing()" in links:
-        deliver("beforeSynchronizing()")
-    if signal == "frameSwapped()" and "directSwap" in links:
-        deliver("directSwap")
-    deliver(signal, *values)
-
-
-def deliver(signal, *values):
     receiver, slot = links[signal][:2]
     meta = call(u32(u32(receiver)), receiver)
     strings, data = u32(meta + 4), u32(meta + 8)
@@ -2657,6 +2653,7 @@ def relaunch(killed=False, **how):
     exiting = 0
     for h in [h for h, f in files.items() if f != "thread"]:
         del files[h]
+    views.clear()
     if Decoder.use:
         soon_done.clear()
         pending.clear()
@@ -3036,6 +3033,54 @@ def resumed_read_only():
 
 
 resumed_full_disk = resumed_read_only
+
+
+def surface_killed():
+    if STORY == "surface_stale":
+        put(HOME + "data\\plain-try")
+    else:
+        Direct.withhold_swaps = 10 ** 9
+    start()
+    if STORY != "surface_stale":
+        Direct.withhold_swaps = 0
+        relaunch(killed=STORY == "surface_killed")
+    check("a start that ended before its first picture does not make the next one heavier", shows and "samples" not in props, props)
+    marks = lambda: {f.name: f.stat().st_mtime_ns for f in Path(real(HOME + "data")).iterdir() if f.is_file()}
+    known = marks()
+    for _ in range(3):
+        Direct.withhold_swaps = 10 ** 9
+        relaunch(killed=True)
+        check("nor do more of them once a picture has come", shows and "samples" not in props, props)
+    Direct.withhold_swaps = 0
+    relaunch(killed=True)
+    check("and the disk is written once, not at each start", marks() == known, (known, marks()))
+
+
+surface_closed = surface_stale = surface_killed
+
+
+def surface_fails():
+    Direct.withhold_swaps = 10 ** 9
+    for n in range(2):
+        if n:
+            relaunch(killed=STORY == "surface_fails", initial_state=3, by_unit=True)
+        else:
+            resumed(initial_state=3)
+        check("start %d asks for full screen without a picture" % (n + 1), until(lambda: requests, 3000) and shows and "samples" not in props, (requests, props))
+        place(2)
+        advance(8000)
+        place(4)
+        advance(8000)
+    Direct.withhold_swaps = 0
+    for _ in range(3):
+        relaunch(killed=STORY == "surface_fails", initial_state=3, by_unit=True)
+        check("after two such starts the surface with 8 samples stays, and the app still opens by itself",
+              props.get("samples") == 8 and until(lambda: requests, 3000), (requests, props))
+        place(4)
+        advance(121000)
+
+
+surface_black = surface_fails
 
 
 def usb_preconnected_wired():
@@ -3795,24 +3840,13 @@ def autolaunch():
 
 def autolaunch_no_swap():
     start(before=Car.connect, wait_ms=250)
-    Direct.withhold_swaps = int(STORY != "autolaunch_no_sync")
-    if STORY == "autolaunch_stale_render":
-        check("Qt captures tile state during scene synchronization", links["beforeSynchronizing()"][2] == 1)
-        emit("beforeSynchronizing()")
+    Direct.withhold_swaps = 1
     if STORY == "autolaunch_stale_swap":
         emit("afterRendering()")
-        emit("directSwap")
+        emit("frameSwapped()")
     place(3)
     did = did_reports[-1]
-    if STORY == "autolaunch_stale_render":
-        deliver("afterRendering()")
-        emit("frameSwapped()")
-    if STORY == "autolaunch_stale_swap":
-        advance(50)
-        deliver("frameSwapped()")
-        advance(450)
-    else:
-        advance(500)
+    advance(500)
     check("a previous tile swap cannot shorten a new transition", not requests, requests)
     if STORY == "autolaunch_late_swap":
         emit("frameSwapped()")
@@ -3829,7 +3863,6 @@ def autolaunch_no_swap():
           len(requests) == 1 and 700 <= requests[0] - did <= 750 and not apart() and not Car.says, requests)
 
 
-autolaunch_stale_render = autolaunch_no_sync = autolaunch_no_swap
 autolaunch_stale_swap = autolaunch_late_swap = autolaunch_lost_context = autolaunch_no_swap
 
 
@@ -5398,6 +5431,23 @@ def gone():
 gone_full = gone
 
 
+def gone_often():
+    def opened():
+        return Counter([f for f in files.values() if "UI_FUNCDB" in str(f) or "EVHANDLER" in str(f)] +
+                       ["view of the queue"] * views.count(Car.QUEUE))
+    connected()
+    live()
+    playing = opened()
+    check("the menu's queue is open once", len(playing) == 5 and set(playing.values()) == {1}, playing)
+    for time in ("first", "second", "third"):
+        Car.ends()
+        advance(3000)
+        check("the %s DiPO.exe ends: its queue is let go" % time, not opened(), opened())
+        Car.starts()
+        comes_back("the %s end of DiPO.exe" % time, 9000, plug=True)
+        check("and the queue of the new one is open once", opened() == playing, opened())
+
+
 def gone_refused():
     connected()
     live()
@@ -5576,7 +5626,8 @@ def remove():
     check("and both display sizes are the unit's own", sizes_right())
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
-    check("no recovery markers remain", os.listdir(real(HOME + "data")) == ["out"], os.listdir(real(HOME + "data")))
+    check("no recovery markers remain", sorted(os.listdir(real(HOME + "data"))) == ["out", "surface"], os.listdir(real(HOME + "data")))
+    check("and the surface is known to work", open(real(HOME + "data\\surface"), "rb").read() == b"3")
 
 
 def restorefail():
@@ -8152,6 +8203,52 @@ def map_key_mark():
     check("the unit went down as a whole picture was asked for: it never is again", not Map.asks() and Cluster.restored())
 
 
+def map_room():
+    failed = []
+
+    def once(name, then=lambda: None):
+        return lambda a: a == Map.word(name) and not failed and (failed.append(a), then())
+
+    if STORY == "map_room":
+        Library.room = 0x100000
+    elif STORY == "map_room_last":
+        Library.refuses = once("room")
+    else:
+        Library.refuses = once("ring", lambda: STORY == "map_room_ended" and (Car.ends(), Car.starts()))
+    start()
+    if STORY == "map_room":
+        place(4)
+        advance(600)
+        Car.connect()
+        live()
+        check("without room the iPhone hears of no second screen", Library.maps > 1 and not Map.offered(), Library.maps)
+        count = Library.maps
+        advance(120000)
+        check("it is asked for ever less often", 2 < Library.maps - count < 7, Library.maps - count)
+        check("pinch works and CarPlay plays", len(gesture(*APART)) == 50 and not stale() and tap() and props["live"] == 2, props)
+        check("nothing is held against the map", Map.mark("off") is Map.mark("try") is None)
+        Library.room = 1 << 31
+        Library.maps = 0
+        Car.unplug()
+        advance(1500)
+    else:
+        check("one write fails", until(lambda: failed, 2000))
+        place(4)
+        check("the size is set", until(lambda: now_is("car", "size") == (1, 2), 5000), props)
+        advance(3000)
+    check("the room is taken once", Library.maps == 1 + (STORY == "map_room_ended") and u32(Map.word("room")) and
+          u32(Map.word("ring")) == u32(Map.word("room")) + 0x80000, Library.maps)
+    Car.connect()
+    check("and the iPhone brings its map without delay", Map.offered() and map_shown(1500), props)
+    advance(300)
+    Map.check_image()
+    Library.alive = False
+    check("an end of the map is seen as fast as ever", until(Cluster.restored, 1000))
+
+
+map_room_ring = map_room_last = map_room_ended = map_room
+
+
 def map_absent():
     Library.offers = False
     connected()
@@ -8415,6 +8512,29 @@ def cluster8():
     live()
     advance(600)
     check("the cluster's size is not asked for again", len(cluster_kind_reads) == reads and not Cluster.opened_dtd, reads)
+
+
+def memory():
+    def works(name, to, value, n, wanted):
+        touched.clear()
+        uc.mem_write(room, before)
+        return (call(at[name], room + to, value, n) == room + to
+                and uc.mem_read(room, size) == before[:to] + wanted + before[to + n:]
+                and all(room + to <= a and a + k <= room + to + n if access == UC_MEM_WRITE else
+                        value <= a and a + k <= value + n for access, a, k in touched))
+
+    start()
+    program, touched, size, lengths = Functions(), [], 1024, (*range(67), 127, 128, 129, 320)
+    at = {program(a).split()[0]: a | 1 for a in program.loops}
+    room, before = alloc(size), bytes(i * 167 + i // 256 & 0xFF for i in range(size))
+    uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda _uc, access, a, n, _value, _: touched.append((access, a, n)),
+                begin=room, end=room + size - 1)
+    check("memory is filled for every length and alignment",
+          all(works("memset", 32 + d, 0x1A5, n, b"\xA5" * n) for n in lengths for d in range(16)))
+    check("copied for every length and alignment",
+          all(works("memcpy", 32 + d, room + 512 + s, n, before[512 + s:512 + s + n]) for n in lengths for d in range(8) for s in range(8)))
+    check("and moved over itself in both directions",
+          all(works("memmove", 64 + d, room + 64, n, before[64:64 + n]) for n in lengths for d in range(-20, 21)))
 
 
 def clusterbounds():
@@ -8725,7 +8845,7 @@ def backlog_boundary():
             Decoder.preempt = worker
             advance(50)
             assert Decoder.preempt is None and worker.wake == NEVER
-            profile.fail_local = "queue"
+            profile.fail_local = 131072
             send(idr + b"z" * 70000)
             advance(50)
             assert not profile.fail_local
@@ -9064,6 +9184,16 @@ def backlog_splitcfg_multi_idr():
           fed_b and not fed_a and props["pictureHeight"] == 480 and
           drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
           (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_slow_copy():
+    connected()
+    live()
+    Decoder.copy_ms = 80
+    advance(3000)
+    check("a picture stays whole while it is copied for the decoder and newer ones arrive",
+          len(Decoder.given) > 30 and all(d in Car.sent for d in Decoder.given) and Car.lost == 0,
+          (len(Decoder.given), sum(d not in Car.sent for d in Decoder.given), Car.lost))
 
 
 def backlog_recovery_trim():
@@ -9541,7 +9671,9 @@ def pinch_stock():
 
 
 def pinch_other():
+    reads = []
     Library.begin(known=STORY != "pinch_other")
+    Library.hides = lambda a: a == Library.LIB + 0x10D4 and reads.append(now)
     if STORY == "pinch_no_room":
         Library.room = 0
     elif STORY == "pinch_no_write":
@@ -9554,7 +9686,8 @@ def pinch_other():
     check("the library answers for itself", copy == Library.LIB + Library.at["copy"], hex(copy))
     if STORY != "pinch_half":
         check("nothing of it is changed", u32(Library.SERVER + 0x24) == Library.LIB + Library.at["session"])
-    check("it was tried once", Library.rooms == (STORY != "pinch_other"), Library.rooms)
+    check("no block is taken twice", 1 < Library.rooms < 8 if STORY == "pinch_no_room" else Library.rooms == (STORY != "pinch_other"),
+          Library.rooms)
     Car.unplug()
     advance(1500)
     said = library_phone()
@@ -9562,9 +9695,85 @@ def pinch_other():
     check("and has its one finger as ever", tap() and [len(r) for r in Library.reports] == [5, 5], Library.reports)
     got = gesture([(300 - 3 * i, 500) for i in range(30)], [(400, 520)] * 26)
     check("also while there are two", len(got) == 30 and {len(r) for r in Library.reports} == {5} and not got[-1][0][0], got[-2:])
+    check("another library is read once", STORY != "pinch_other" or len(reads) == 1, reads)
 
 
 pinch_no_room = pinch_no_write = pinch_half = pinch_other
+
+
+def setup():
+    Library.begin()
+    Map.on, failed = True, []
+    before = lambda: None
+
+    def once(at, then=lambda: None):
+        return lambda a: a == at and not failed and (failed.append(a), then())
+
+    if STORY == "setup_read":
+        Library.hides = once(Library.LIB + 0x16F4)
+    elif STORY == "setup_write":
+        Library.refuses = once(Library.ROOM)
+    elif STORY == "setup_room":
+        Library.room = 0
+    elif STORY == "setup_hook":
+        before, Library.refuses = lambda: leftover("1.4.0", False), once(Library.SERVER + 0x24)
+    elif STORY == "setup_ended":
+        Library.refuses = once(Library.ROOM, lambda: (Car.ends(), Car.starts()))
+    start(before=before)
+    if STORY == "setup_room":
+        check("no room is given at first", Library.rooms and not Library.hooked())
+        Library.room = 1 << 31
+        Library.rooms = 0
+    elif STORY == "setup_left":
+        check("the hooks are set", until(Library.hooked, 1000))
+        w32(Library.SERVER + 0x1C, Library.LIB + Library.at["copy"])
+        relaunch(killed=True)
+    else:
+        check("one call fails", until(lambda: failed, 1000))
+    place(4)
+    check("it is made good without a hand", until(Library.hooked, 5000) and until(lambda: now_is("car", "size") == (1, 2), 1000),
+          (hex(u32(Library.SERVER + 0x1C)), hex(u32(Library.SERVER + 0x24)), props))
+    check("with one block", Library.rooms == 1 + (STORY == "setup_ended"), Library.rooms)
+    advance(600)
+    Car.connect()
+    live()
+    advance(300)
+    Library.forget()
+    check("the iPhone hears of two fingers", hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
+    check("and they arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+    check("and its map is on the driver display", map_shown(6000))
+
+
+setup_read = setup_write = setup_room = setup_hook = setup_left = setup_ended = setup
+
+
+def setup_never():
+    tries = []
+    Library.begin()
+    Library.hides = lambda a: a == Library.LIB + 0x74DF0 and not tries.append(now)
+    connected()
+    live()
+    advance(60000)
+    gaps = [b - a for a, b in zip(tries, tries[1:])]
+    check("a read that always fails is tried ever less often", 8 < len(tries) < 13 and min(gaps) > 190 and gaps[-1] > 12000, gaps)
+    check("nothing is written, and CarPlay plays", not Library.rooms and not Library.hooked() and tap(), (Library.rooms, props))
+    Library.hides = None
+    check("it is made good once it can be read", until(Library.hooked, 14000))
+
+
+def setup_relaunch():
+    library_on()
+    library_phone()
+    check("two fingers arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+    failed = []
+    Library.hides = lambda a: a == Library.LIB + 0x16F4 and not failed and not failed.append(a)
+    place(3)
+    advance(1500)
+    relaunch(killed=True)
+    place(4)
+    live()
+    advance(1000)
+    check("one read fails in the new start, and two fingers arrive again", failed and len(gesture(*APART)) == 50 and not stale(), stale()[:3])
 
 
 def pinch_exit():
@@ -12221,15 +12430,14 @@ def allocations():
         live()
         advance(1000)
         if session > 1:
-            check("no repeated ring or queue allocations",
-                  not profile.created["ring"] and not profile.created["queue"], profile.created)
-        expected = 0x70800 + 8192 + 24 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
+            check("no repeated queue allocations", not profile.created["queue"], profile.created)
+        expected = 25 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
         expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
               profile.peak == sum(profile.live.values()) == expected, profile.peak)
         warm = profile.report(session, "startup")
         check("full decoder pools, warmed queue and no surfaces without a map",
-              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 24 and warm["ring"] == 1
+              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 25
               and not warm["plane"] and Cluster.restored()
               and 0 < warm["image"] <= 8, warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
@@ -12253,8 +12461,8 @@ def allocations():
             place(3)
         advance(1500)
         stopped = profile.report(session, "stopped")
-        check("only warmed slots, ring and shell objects remain",
-              stopped == {"ring": 1, "queue": 24, "other": 4} and Decoder.freed == session
+        check("only warmed slots and shell objects remain",
+              stopped == {"queue": 25, "other": 4} and Decoder.freed == session
               and not any(Decoder.buffers.values()) and not Direct.textures and Cluster.restored(), stopped)
         cpu = profile.live.copy()
         if retained is None:
@@ -12263,7 +12471,7 @@ def allocations():
             check("no growth of retained CPU buffers across reconnects", cpu == retained)
     lose_context()
     check("no GL storage remains after final context loss",
-          profile.report(3, "invalidated") == {"queue": 24, "ring": 1, "other": 4})
+          profile.report(3, "invalidated") == {"queue": 25, "other": 4})
 
 
 def allocations8():
@@ -12273,28 +12481,29 @@ def allocations8():
 
 
 def allocation_recovery():
-    profile.fail_local = "ring"
     connected()
     advance(1800)
     check("failed ring setup leaves only the four app objects and never starts the decoder",
-          not profile.fail_local and props["live"] == -1 and not Decoder.use
+          not Decoder.failing and props["live"] == -1 and not Decoder.use
           and profile.counts() == {"other": 4}, (props, profile.live))
 
+    profile.fail_local = 65536
     live()
     advance(500)
+    check("a refused first buffer does not stop the start", not profile.fail_local and props["live"] == 2, props)
     before = drawn["n"]
-    profile.fail_local = "queue"
+    profile.fail_local = 131072
     large = b"\x21" + b"\x33" * 70000
     Car.write(struct.pack("<Q", 0), struct.pack(">I", len(large)) + large)
     advance(1000)
     check("failed queue growth drops the large packet and recovers full capacity",
           not profile.fail_local and all(large not in packet for packet in Decoder.given)
-          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 24
+          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 25
           and not Decoder.freed, (props, profile.live))
     place(3)
     advance(1500)
     check("clean stop after allocation failures", Decoder.freed == 1 and Cluster.restored()
-          and profile.counts() == {"ring": 1, "queue": 24, "other": 4}, profile.live)
+          and profile.counts() == {"queue": 25, "other": 4}, profile.live)
 
     place(4)
     live()
@@ -12308,7 +12517,7 @@ def allocation_recovery():
     place(3)
     advance(1500)
     check("the larger slot is retained after cleanup",
-          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 24
+          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 25
           and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
 
 
