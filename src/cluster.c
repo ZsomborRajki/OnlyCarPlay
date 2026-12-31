@@ -23,13 +23,6 @@ enum {
 };
 
 enum {
-  OPEN_UNSUPPORTED = -1,
-  OPEN_TRANSIENT = 0,
-  OPEN_OK = 1,
-  OPEN_HIDDEN = 2
-};
-
-enum {
   DEV_PERMANENT_FAIL = -2,
   DEV_RETRY_WAIT = -1,
   DEV_IDLE = 0,
@@ -239,14 +232,14 @@ static int repair_leftover(void)
   DWORD n = 0;
   u32 factory[2];
   path_own(own_w);
-  if (!ihu_file_exists(own_w)) return OPEN_OK;
+  if (!ihu_file_exists(own_w)) return DEV_IDLE;
   wsprintfW(fix_w, L"%splane.fix", g_data_dir);
   u8 *prev = ihu_file_exists(fix_w) ? ihu_read_file(fix_w, &n) : 0;
   u8 tries = prev && n ? prev[0] : 0;
   if (prev) ihu_free(prev);
-  if (tries >= 2) return OPEN_UNSUPPORTED;
+  if (tries >= 2) return DEV_PERMANENT_FAIL;
   tries++;
-  if (!sys_write_file(fix_w, &tries, 1)) return OPEN_TRANSIENT;
+  if (!sys_write_file(fix_w, &tries, 1)) return DEV_RETRY_WAIT;
   n = 0;
   u32 *saved = ihu_read_file(own_w, &n);
   int done = saved && n != 8;
@@ -256,7 +249,7 @@ static int repair_leftover(void)
   if (saved) ihu_free(saved);
   if (done) done = DeleteFileW(own_w);
   DeleteFileW(fix_w);
-  return done ? OPEN_OK : OPEN_TRANSIENT;
+  return done ? DEV_IDLE : DEV_RETRY_WAIT;
 }
 
 static void release_surface(void)
@@ -349,34 +342,34 @@ static int open_cluster(void)
 {
   u32 a = 0, b = 0;
   wchar_t w[320];
-  if (!load_graphics()) return OPEN_UNSUPPORTED;
+  if (!load_graphics()) return DEV_PERMANENT_FAIL;
   u32 order;
   if (!dtd_handle) set_try_marker(1);
-  if (stopping || !open_dtd() || !reg_read(REG_ORDER, &order)) return OPEN_TRANSIENT;
-  if ((order & ORDER_MASK) != ORDER_OURS) return OPEN_HIDDEN;
+  if (stopping || !open_dtd() || !reg_read(REG_ORDER, &order)) return DEV_RETRY_WAIT;
+  if ((order & ORDER_MASK) != ORDER_OURS) return DEV_IDLE;
   set_try_marker(1);
   if (!read_car_surface(&car_phys[0], &car_phys[1]) ||
       !reg_read(REG_FIRST, &a) || !reg_read(REG_SECOND, &b) || a != car_phys[0] || b != car_phys[1])
-    return OPEN_TRANSIENT;
+    return DEV_RETRY_WAIT;
   for (int i = 0; i < 2; i++) {
     gfx_surface s;
     u32 va = 0;
     memset(&s, 0, sizeof s);
     pixmap[i] = gfx.pix_create(DISP_W, DISP_H, &s);
-    if (!pixmap[i]) return OPEN_TRANSIENT;
+    if (!pixmap[i]) return DEV_RETRY_WAIT;
     buf_phys[i] = gfx.surf_back(pixmap[i]);
     init_obj(&ugm_obj[i]);
     gfx.ugm_ctor(ugm_obj[i].body);
     ugm_ctor_done[i] = 1;
     ugm_opened[i] = gfx.ugm_open(ugm_obj[i].body, buf_phys[i], DISP_BYTES, &va) == 1;
     if (!obj_intact(&ugm_obj[i]) || !ugm_opened[i] || !is_writable((u8 *)(size_t)va))
-      return !obj_intact(&ugm_obj[i]) || ugm_opened[i] ? OPEN_UNSUPPORTED : OPEN_TRANSIENT;
+      return !obj_intact(&ugm_obj[i]) || ugm_opened[i] ? DEV_PERMANENT_FAIL : DEV_RETRY_WAIT;
     buf_virt[i] = (u8 *)(size_t)va;
   }
   if (!disjoint_bufs(buf_phys[0], buf_phys[1]) ||
       !disjoint_bufs(buf_phys[0], a) || !disjoint_bufs(buf_phys[0], b) ||
       !disjoint_bufs(buf_phys[1], a) || !disjoint_bufs(buf_phys[1], b))
-    return OPEN_UNSUPPORTED;
+    return DEV_PERMANENT_FAIL;
   for (int i = 0; i < 2; i++) {
     blank_rows(buf_virt[i], 0, MAP_TOP);
     blank_rows(buf_virt[i], MAP_TOP + MAP_H, DISP_H);
@@ -384,12 +377,12 @@ static int open_cluster(void)
   path_own(w);
   if (!sys_write_file(w, buf_phys, sizeof buf_phys)) {
     DeleteFileW(w);
-    return OPEN_TRANSIENT;
+    return DEV_RETRY_WAIT;
   }
   own_marked = 1;
   frame_count = 0;
   buf_idx = 0;
-  return OPEN_OK;
+  return DEV_ACTIVE;
 }
 
 static void draw_map(const soft_picture *p)
@@ -476,17 +469,14 @@ static int start_surface(u32 token, u32 now)
   static u32 tried;
   if (now - tried < (dev_state == DEV_RETRY_WAIT ? 10000u : 1000u)) return 0;
   tried = now;
-  dev_state = DEV_IDLE;
   __atomic_store_n(&surfaces_in_use, 1, __ATOMIC_SEQ_CST);
-  int result = current(token) ? open_cluster() : OPEN_HIDDEN;
-  if (result == OPEN_OK) {
-    dev_state = DEV_ACTIVE;
-    return 1;
+  int state = current(token) ? open_cluster() : DEV_IDLE;
+  if (state != DEV_ACTIVE) {
+    release_surface();
+    set_try_marker(0);
   }
-  release_surface();
-  set_try_marker(0);
-  if (result != OPEN_HIDDEN) dev_state = result == OPEN_UNSUPPORTED ? DEV_PERMANENT_FAIL : DEV_RETRY_WAIT;
-  return 0;
+  dev_state = state;
+  return state == DEV_ACTIVE;
 }
 
 static void play(void)
@@ -546,9 +536,9 @@ static DWORD cluster_thread(void *unused)
     int result = repair_leftover();
     if (dtd_handle) CloseHandle(dtd_handle);
     dtd_handle = 0;
-    repair_pending = result != OPEN_OK;
+    repair_pending = result != DEV_IDLE;
     if (!repair_pending) break;
-    if (result == OPEN_UNSUPPORTED || ++retries > MAX_OPEN_RETRIES) break;
+    if (result == DEV_PERMANENT_FAIL || ++retries > MAX_OPEN_RETRIES) break;
     wait_repair_retry();
   }
   if (found && playback && !repair_pending) {
