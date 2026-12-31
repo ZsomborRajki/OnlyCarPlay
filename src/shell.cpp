@@ -444,13 +444,14 @@ private:
   void applyGeometry(const SystemUI_LayoutInfo &l)
   {
     unsigned prev = last.layoutState;
+    bool moved = wish && carplay_moved_by_message();
     last = l;
     carplay_set_layout(fullView(), l.layoutState);
     if (l.layoutState != prev) {
       asks = 0;
       if (l.layoutState < 4) page_asks = 0;
       if (l.layoutState == 3) resetTileSettle();
-      if (prev) wish = l.layoutState == 4 || (l.layoutState == 3 && prev == 2);
+      if (prev) wish = l.layoutState == 4 || (l.layoutState == 3 && (prev == 2 || moved));
       if (prev >= 2 && prev <= 4 && !carplay_busy) unattended = false;
     }
     int free_y = (l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100) ? l.secondaryY : l.y;
