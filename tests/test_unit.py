@@ -118,7 +118,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -1972,7 +1972,7 @@ class Library:
     }
     there = listens = False
     refuses = hides = None
-    room_at, room, rooms, maps = ROOM, 1, 0, 0
+    room_at, room, rooms, maps = ROOM, 1 << 31, 0, 0
     at, names, word = {}, {}, {}
     things, count = {}, 0
     went_on = []
@@ -2340,7 +2340,7 @@ class Library:
             cls.maps += 1
         else:
             cls.rooms += 1
-        if not cls.room:
+        if arg(2) > cls.room:
             return 0
         r = cls.room_at
         cls.room_at += arg(2) + 0xFFFF & ~0xFFFF
@@ -2380,7 +2380,7 @@ class Map:
         if hook >= Library.ROOM:
             cls.block = u32(hook + 8)
         words = ("magic input lib pinch on key_wanted placed left top width height by_x by_y "
-                 "infos came ended put start").split()
+                 "infos came ended put start settings_bytes room ring").split()
         return cls.block + 4 * words.index(name)
 
     @staticmethod
@@ -8133,6 +8133,52 @@ def map_key_mark():
     check("the unit went down as a whole picture was asked for: it never is again", not Map.asks() and Cluster.restored())
 
 
+def map_room():
+    failed = []
+
+    def once(name, then=lambda: None):
+        return lambda a: a == Map.word(name) and not failed and (failed.append(a), then())
+
+    if STORY == "map_room":
+        Library.room = 0x100000
+    elif STORY == "map_room_last":
+        Library.refuses = once("room")
+    else:
+        Library.refuses = once("ring", lambda: STORY == "map_room_ended" and (Car.ends(), Car.starts()))
+    start()
+    if STORY == "map_room":
+        place(4)
+        advance(600)
+        Car.connect()
+        live()
+        check("without room the iPhone hears of no second screen", Library.maps > 1 and not Map.offered(), Library.maps)
+        count = Library.maps
+        advance(120000)
+        check("it is asked for ever less often", 2 < Library.maps - count < 7, Library.maps - count)
+        check("pinch works and CarPlay plays", len(gesture(*APART)) == 50 and not stale() and tap() and props["live"] == 2, props)
+        check("nothing is held against the map", Map.mark("off") is Map.mark("try") is None)
+        Library.room = 1 << 31
+        Library.maps = 0
+        Car.unplug()
+        advance(1500)
+    else:
+        check("one write fails", until(lambda: failed, 2000))
+        place(4)
+        check("the size is set", until(lambda: now_is("car", "size") == (1, 2), 5000), props)
+        advance(3000)
+    check("the room is taken once", Library.maps == 1 + (STORY == "map_room_ended") and u32(Map.word("room")) and
+          u32(Map.word("ring")) == u32(Map.word("room")) + 0x80000, Library.maps)
+    Car.connect()
+    check("and the iPhone brings its map without delay", Map.offered() and map_shown(1500), props)
+    advance(300)
+    Map.check_image()
+    Library.alive = False
+    check("an end of the map is seen as fast as ever", until(Cluster.restored, 1000))
+
+
+map_room_ring = map_room_last = map_room_ended = map_room
+
+
 def map_absent():
     Library.offers = False
     connected()
@@ -9573,7 +9619,7 @@ def setup():
     start(before=before)
     if STORY == "setup_room":
         check("no room is given at first", Library.rooms and not Library.hooked())
-        Library.room = 1
+        Library.room = 1 << 31
         Library.rooms = 0
     elif STORY == "setup_left":
         check("the hooks are set", until(Library.hooked, 1000))
