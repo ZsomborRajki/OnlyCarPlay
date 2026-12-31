@@ -60,8 +60,6 @@ static struct {
   void (*ugm_dtor)(void *);
   int (*ugm_open)(void *, u32, u32, u32 *);
   int (*ugm_close)(void *);
-  DWORD (*vquery)(const void *, mem_info *, DWORD);
-  BOOL (*ioctl)(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, void *);
 } gfx;
 
 static HANDLE dtd_handle, worker_event;
@@ -93,7 +91,7 @@ static void set_try_marker(int on)
 static int reg_read(u32 reg, u32 *val)
 {
   DWORD got = 0;
-  return gfx.ioctl(dtd_handle, IOCTL_READ, &reg, 4, val, 4, &got, 0) && got == 4;
+  return DeviceIoControl(dtd_handle, IOCTL_READ, &reg, 4, val, 4, &got, 0) && got == 4;
 }
 
 static int reg_write_pair(u32 first, u32 second)
@@ -101,7 +99,7 @@ static int reg_write_pair(u32 first, u32 second)
   u32 req[7] = { 2, REG_FIRST, first, 0xFFFFFFFFu, REG_SECOND, second, 0xFFFFFFFFu };
   u32 dummy[4];
   DWORD got = 0;
-  return gfx.ioctl(dtd_handle, IOCTL_WRITE, req, sizeof req, dummy, sizeof dummy, &got, 0);
+  return DeviceIoControl(dtd_handle, IOCTL_WRITE, req, sizeof req, dummy, sizeof dummy, &got, 0);
 }
 
 static int open_dtd(void)
@@ -111,7 +109,7 @@ static int open_dtd(void)
   if (dtd_handle) return 1;
   HANDLE h = CreateFileW(L"DTD1:", GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if (h == INVALID_HANDLE_VALUE) return 0;
-  if (!gfx.ioctl(h, IOCTL_VER, (void *)ver, sizeof ver, 0, 0, &got, 0)) {
+  if (!DeviceIoControl(h, IOCTL_VER, (void *)ver, sizeof ver, 0, 0, &got, 0)) {
     CloseHandle(h);
     return 0;
   }
@@ -122,11 +120,10 @@ static int open_dtd(void)
 static int load_graphics(void)
 {
   static int resolved;
-  static HANDLE g, core;
+  static HANDLE g;
   if (resolved) return 1;
   if (!g) g = sys_load_dll("GraphicsLib.dll");
-  if (!core) core = sys_load_dll("coredll.dll");
-  if (!g || !core) return 0;
+  if (!g) return 0;
   gfx.surf_ctor = sys_sym(g, "??0NPrimarySurface@@QAA@XZ");
   gfx.surf_dtor = sys_sym(g, "??1NPrimarySurface@@UAA@XZ");
   gfx.surf_open = sys_sym(g, "?Open@NPrimarySurface@@QAAHHH@Z");
@@ -140,13 +137,10 @@ static int load_graphics(void)
   gfx.ugm_dtor = sys_sym(g, "??1NUGMAccess@@UAA@XZ");
   gfx.ugm_open = sys_sym(g, "?Open@NUGMAccess@@QAAHKKPAK@Z");
   gfx.ugm_close = sys_sym(g, "?Close@NUGMAccess@@QAAHXZ");
-  gfx.vquery = sys_sym(core, "VirtualQuery");
-  gfx.ioctl = sys_sym(core, "DeviceIoControl");
   if (!gfx.surf_ctor || !gfx.surf_dtor || !gfx.surf_open ||
       !gfx.surf_w || !gfx.surf_h || !gfx.surf_front || !gfx.surf_back ||
       !gfx.pix_create || !gfx.pix_delete ||
-      !gfx.ugm_ctor || !gfx.ugm_dtor || !gfx.ugm_open || !gfx.ugm_close ||
-      !gfx.vquery || !gfx.ioctl) return 0;
+      !gfx.ugm_ctor || !gfx.ugm_dtor || !gfx.ugm_open || !gfx.ugm_close) return 0;
   resolved = 1;
   return 1;
 }
@@ -212,7 +206,7 @@ static int is_writable(const u8 *p)
   mem_info m;
   memset(&m, 0, sizeof m);
   u32 addr = (u32)(size_t)p;
-  if (!addr || (addr & 3u) || addr > 0xFFFFFFFFu - DISP_BYTES || !gfx.vquery(p, &m, sizeof m)) return 0;
+  if (!addr || (addr & 3u) || addr > 0xFFFFFFFFu - DISP_BYTES || !VirtualQuery(p, &m, sizeof m)) return 0;
   u32 off = addr - (u32)(size_t)m.base;
   return m.state == 0x1000 && !(m.protect & 0x101u) && (m.protect & 0x44u) &&
          addr >= (u32)(size_t)m.base && off < m.size && m.size - off >= DISP_BYTES;
