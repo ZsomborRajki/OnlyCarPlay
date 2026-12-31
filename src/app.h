@@ -17,6 +17,7 @@ extern const wchar_t *g_data_dir;
 extern void *(*sys_copy)(void *, const void *, size_t);
 
 void sys_init(void);
+int sys_faulted(void);
 void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
@@ -148,6 +149,8 @@ void cluster_wake(void);
 void cluster_emergency_restore(void);
 int cluster_released(void);
 int cluster_shutdown(u32 start);
+
+void dipo_emergency_restore(void);
 
 #ifdef __cplusplus
 }

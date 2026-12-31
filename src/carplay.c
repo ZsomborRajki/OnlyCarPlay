@@ -100,7 +100,7 @@ int carplay_is_connecting(void)
          (carplay_live == CARPLAY_LIVE_IDLE || carplay_live == CARPLAY_LIVE_ASKING);
 }
 int carplay_is_showing(void) { return carplay_live == CARPLAY_LIVE_ACTIVE && wanted && !draining && !carplay_busy && !touch_pending; }
-int carplay_touch_ready(void) { return !layout_pending && carplay_link == CARPLAY_LINK_PHONE && carplay_is_showing() && gl_view_state > 0; }
+int carplay_touch_ready(void) { return !sys_faulted() && !layout_pending && carplay_link == CARPLAY_LINK_PHONE && carplay_is_showing() && gl_view_state > 0; }
 int carplay_requested(void) { return wanted; }
 int carplay_fault(void) { return gl_view_failed() ? CARPLAY_FAULT_PICTURE : stuck; }
 static int factory_layout(void) { return app_layout == 7; }

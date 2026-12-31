@@ -216,7 +216,6 @@ static int is_writable(const u8 *p)
 
 void cluster_emergency_restore(void)
 {
-  stopping = 1;
   __sync_synchronize();
   for (int i = 0; i < 50 && writing_regs; i++) Sleep(2);
   if (owning && dtd_handle) restore_plane(buf_phys, car_phys);
@@ -409,7 +408,7 @@ static int fail_cluster(void)
 
 static int current(u32 token)
 {
-  return !stopping && token == __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE);
+  return !stopping && !sys_faulted() && token == __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE);
 }
 
 static int submit_frame(const soft_picture *p, u32 token)
