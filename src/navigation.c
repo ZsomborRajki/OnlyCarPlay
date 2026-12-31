@@ -20,12 +20,12 @@ volatile u32 map_stream;
 static volatile int display;
 static volatile int key_missing;
 
-static u32 there;
+static u32 there, made;
 static inside_counters was;
 static int off, told, phone_was;
 static u32 stale, stale_put;
 static u32 told_at, told_came, held;
-static int failures, drops, crashes;
+static int failures, drops, crashes, misses;
 static u32 trying;
 static int asks, asks_all, asked_enough, no_asking, centre_was, centre_steady;
 static u32 asked_at, began_at, keys_then;
@@ -98,8 +98,8 @@ static void failed(int for_good)
 
 static int make_room(void)
 {
-  u32 at = into_room(INSIDE_ROOM + INSIDE_RING);
-  return at && dipo_write_u32(INSIDE(there, ring), at + INSIDE_ROOM) && dipo_write_u32(INSIDE(there, room), at);
+  if (!made) made = into_room(INSIDE_ROOM + INSIDE_RING);
+  return made && dipo_write_u32(INSIDE(there, ring), made + INSIDE_ROOM) && dipo_write_u32(INSIDE(there, room), made);
 }
 
 static int prepare(u32 now)
@@ -114,9 +114,11 @@ static int prepare(u32 now)
   }
   if (!room && !make_room()) {
     give_up(0);
-    there = 0;
+    if (misses < 5) misses++;
+    off = there = 0;
     return 0;
   }
+  misses = 0;
   stale = was.came != was.ended ? was.came : 0;
   return 1;
 }
@@ -160,7 +162,7 @@ void map_poll(u32 now)
       dipo_write_u32(INSIDE(into_at, on), 0)) silenced = into_at;
   if (off || !display || (carplay_link <= 0 && !there)) return;
   u32 pause = (told_at && !phone) || dipo_st.session == 2 ? 100 : map_stream ? 250 : phone ? 1000 : 500;
-  if (phone == phone_was && now - looked < pause) return;
+  if (phone == phone_was && now - looked < pause << misses) return;
   looked = now;
   if (display < 0) {
     if (trying) mark(TRY, 0);
@@ -216,7 +218,7 @@ void map_gone(void)
 {
   int unseen = told && !held;
   publish(0);
-  there = told = phone_was = 0;
+  there = made = told = phone_was = misses = 0;
   if (off < 0) off = 0;
   if (told_at || unseen) failed(told_at != 0);
   told_at = held = stale = 0;
