@@ -151,6 +151,7 @@ int cluster_released(void);
 int cluster_shutdown(u32 start);
 
 int song_init(void);
+enum { SONG_ASKED = 2 };
 int song_poll(int shown, u32 now);
 void song_emergency_restore(void);
 

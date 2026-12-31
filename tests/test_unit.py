@@ -130,6 +130,7 @@ STORIES = [
     "song", "song_street", "song_other_calls", "song_between", "song_unread", "song_directions", "song_map_gone", "song_unplug", "song_fault", "song_crash", "song_crash_asked",
     "song_killed", "song_killed_asked", "song_killed_restart", "song_killed_directions", "song_held",
     "song_other_table", "song_other_draw", "song_other_code", "song_busy", "song_locked", "song_no_answer", "song_late_answer", "song_new_dipo", "song_titles",
+    "song_followed", "song_back", "song_just_before", "song_held_asked", "song_first", "song_first_street", "song_odd", "song_state_2", "song_state_3", "song_slow", "song_taken", "song_late_gone", "song_exit_asked", "song_killed_way", "song_five",
     "slowdecoder", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
@@ -2479,7 +2480,7 @@ class Dim:
     CODE = {(0x17764, 0x178A4): 0xDE8C749F, (0x34EE4, 0x350C4): 0x063A2CF1}
     mem, reads = {}, []
     locked, refused, touched = False, [], 0
-    answers, unanswered, slow, reading, comes_between = True, 0, 2, 3, None
+    answers, unanswered, slow, reading, comes_between, ends = True, 0, 2, 3, None, 4
     asked = calling = False
     shows, drawn, signs = {}, [], set()
     last, before, waited = None, 0, []
@@ -2555,10 +2556,10 @@ class Dim:
                 cls.drawn.append((now, [t for t, *_ in seen], cls.calling))
         else:
             assert cls.calling, "a function that is not ours: %x" % words[0]
-            answer = words[1:]
+            answer = words[1:2] if words[0] & 0xFFFF == 13 else words[1:]
         w32(q + 8, 4 * len(answer), 0)
         w32(q + 20, *answer)
-        w32(q + 16, 4)
+        w32(q + 16, 4 if cls.calling else cls.ends)
 
     @classmethod
     def hmi(cls, words, since=None):
@@ -9186,6 +9187,275 @@ def song_late_answer():
     Dim.street("Main Street")
     check("whose streets arrive", until(lambda: any("Main Street" in texts for _, texts, _ in Dim.drawn), 200), Dim.drawn)
     check("and the song after them", song_line("Second", "Artist"), Dim.line())
+
+
+WAY = {1: ["300 m", "Side Street", "arrow"]}
+
+
+def calls(*made, gap=2):
+    for call_ in made:
+        until(lambda: not Dim.calling, 200)
+        advance(gap)
+        call_()
+
+
+def way():
+    Dim.directions("300 m", "Side Street")
+
+
+def deletes():
+    Dim.hmi([0xE000F, 1, 2, 3])
+
+
+def makes(n=700):
+    Dim.hmi([0xE000D, *(0x9E3779B1 * i & 0xFFFFFFFF if i % 37 else 0 for i in range(1, n))])
+
+
+def song_followed():
+    song_shown()
+    for gap in (0, 2, 9, 30, 50, 90):
+        calls(lambda: Dim.street("Main Street"), deletes, gap=gap)
+        check("a street with another call %d ms behind it: the song comes back" % gap, song_line("Title", "Artist"), Dim.line())
+        calls(deletes)
+        advance(300)
+        calls(way, deletes, gap=gap)
+        advance(1500)
+        check("directions with another call behind them", Dim.line() == WAY, Dim.line())
+        Song.next("Second", "Artist")
+        advance(3000)
+        check("a new song leaves them there", Dim.line() == WAY, Dim.line())
+        Song.next("Title", "Artist")
+        Song.plays(2)
+        advance(3000)
+        check("a pause, too", Dim.line() == WAY, Dim.line())
+        Song.plays(1)
+    Library.sends = False
+    advance(1500)
+    for n in range(6):
+        Dim.street("Side Street")
+        check("while the map stands still, too: the song", song_line("Title", "Artist"), Dim.line())
+        calls(deletes)
+        advance(400 + 17 * n)
+        calls(way, deletes)
+        Song.next("Still", "Artist")
+        advance(2500)
+        check("directions between two calls that are the same", Dim.line() == WAY, Dim.line())
+        Song.next("Title", "Artist")
+        advance(2500)
+    Library.sends = True
+    calls(lambda: Dim.street("Side Street"), deletes)
+    advance(3000)
+    check("they are over: the song", Dim.line() == {0: ["Title", "Artist", "", ""]}, Dim.line())
+    calls(makes, deletes)
+    Song.next("Third", "Artist")
+    check("a picture that the menu had made does not look like directions", song_line("Third", "Artist"), Dim.line())
+    calls(lambda: Dim.street("Last Street"), makes)
+    Song.plays(2)
+    check("a pause: the car's street", until(lambda: Dim.line()[0][0] == "Position", 3500), Dim.line())
+
+
+def song_back():
+    song_shown()
+    way()
+    advance(3000)
+    Library.alive = False
+    advance(6000)
+    check("directions stay without the map", Dim.line() == WAY and Cluster.restored(), Dim.line())
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    advance(20000)
+    check("they stay, though they have not changed", Dim.line() == WAY, Dim.line())
+    if map_behind():
+        advance(30000)
+        check("also after the map gave way to the middle screen", Cluster.active() and Dim.line() == WAY, Dim.line())
+    Library.alive = False
+    advance(2000)
+    Dim.street("Main Street")
+    advance(3000)
+    Library.open_map(Library.told["displays"][1:])
+    check("they ended while the map was away: the song comes with it", map_shown(6000) and song_line("Title", "Artist"), Dim.line())
+    Library.alive = False
+    advance(4000)
+    Library.open_map(Library.told["displays"][1:])
+    check("nothing has changed meanwhile: the song need not wait", map_shown(6000) and song_line("Title", "Artist"), Dim.line())
+    Song.plays(2)
+    advance(3000)
+    Library.alive = False
+    advance(4000)
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    Song.plays(1)
+    check("nor if it was paused before", song_line("Title", "Artist"), Dim.line())
+    way()
+    advance(2000)
+    Library.alive = False
+    advance(4000)
+    makes()
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    advance(20000)
+    check("directions of before stay, whatever other call came meanwhile", Dim.line() == WAY, Dim.line())
+
+
+def was_written(words):
+    Dim.shows, Dim.before = {words[0]: Dim.look(words)}, words[0]
+    w32(Dim.QUEUE + 20, *words)
+    w32(Dim.QUEUE + 20, 1, 2, 3)
+    w32(Dim.QUEUE + 8, 12, 12)
+
+
+def stood(message):
+    begins = Dim.begin
+    Dim.begin = lambda: (begins(), was_written(message()))
+    connected()
+    live()
+    check("map starts", map_shown())
+    Song.next("Title", "Artist")
+
+
+def song_just_before():
+    song_shown()
+    calls(lambda: Dim.street("Main Street"))
+    check("the song", song_line("Title", "Artist"))
+    calls(deletes)
+    advance(500)
+    Dim.comes_between = lambda: was_written(Dim.message(["300 m", "Side Street", "arrow"], 1, kinds=(1, 1, 0)))
+    Song.next("Second", "Artist")
+    advance(4000)
+    check("directions and another call that come and go just before the song's: they stay", not Dim.comes_between and Dim.line() == WAY, Dim.line())
+
+
+def song_first():
+    stood(lambda: Dim.message(["300 m", "Side Street", "arrow"], 1, kinds=(1, 1, 0)))
+    advance(20000)
+    check("directions with another call behind them stood there before the map: they stay", Dim.line() == WAY, Dim.line())
+    Dim.street("Main Street")
+    check("they are over: the song", song_line("Title", "Artist"), Dim.line())
+
+
+def song_first_street():
+    stood(lambda: Dim.message(["Position", "F\u0151 utca", "sign", ""]))
+    check("the street that stood there is known: no need to watch for ten seconds", song_line("Title", "Artist", ms=5000), Dim.line())
+    Song.plays(2)
+    check("and comes back", until(lambda: Dim.line()[0][:2] == ["Position", "F\u0151 utca"], 3500), Dim.line())
+
+
+def song_odd():
+    song_shown()
+    Dim.directions("x" * 256, "Side Street")
+    advance(2000)
+    Song.next("Second", "Artist")
+    advance(4000)
+    check("directions with a text of 256 letters stay", 1 in Dim.line() and 0 not in Dim.line(), Dim.line())
+
+
+def song_state():
+    song_shown()
+    Dim.ends = int(STORY[-1])
+    Song.next("Second", "Artist")
+    check("a call ends in another way", until(lambda: u32(Dim.QUEUE + 16) == Dim.ends, 3000))
+    check("the call memory is free again within moments", until(lambda: not u32(Dim.QUEUE + 16), 1200))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("also after the exit", not u32(Dim.QUEUE + 16), u32(Dim.QUEUE + 16))
+
+
+song_state_2 = song_state_3 = song_state
+
+
+def song_slow():
+    song_shown()
+    for slow in (40, 80, 150):
+        Dim.slow = slow
+        Song.next("Song %d" % slow, "Artist")
+        check("a call is put", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000))
+        while u32(Dim.QUEUE + 16) == 1:
+            advance(1)
+        lay = 0
+        while u32(Dim.QUEUE + 16) and lay < 99:
+            advance(1)
+            lay += 1
+        check("its answer after %d ms does not lie in the menu's way" % slow, lay <= 5, lay)
+
+
+def song_taken():
+    song_shown()
+    after = Dim.serve
+    def taken():
+        after()
+        w32(Dim.QUEUE + 16, 0)
+        w32(Dim.QUEUE + 12, u32(Dim.QUEUE + 8))
+    Dim.serve = taken
+    Song.next("Second", "Artist")
+    advance(4000)
+    Dim.serve = after
+    check("somebody else takes our answer: the song stands", Dim.line() == {0: ["Second", "Artist", "", ""]}, Dim.line())
+    Song.plays(2)
+    check("and is not taken for the car's line", until(lambda: Dim.line() == CARS_LINE, 3500), Dim.line())
+
+
+def song_late_gone():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Dim.slow = 1200
+    Song.next("Title", "Artist")
+    check("the first call is not answered in time", until(lambda: u32(Dim.QUEUE + 16) == 1, 14000))
+    Library.alive = False
+    check("and is taken back", until(lambda: not u32(Dim.QUEUE + 16), 1500))
+    Dim.slow = 2
+    Dim.shows = {0: Dim.look(Dim.message(["Title", "Artist"], kinds=(1, 1, 0, 0)))}
+    w32(Dim.QUEUE + 8, 4 * 120, 0, 4)
+    check("the answer comes after the map has gone: it is taken away", until(lambda: not u32(Dim.QUEUE + 16), 2500), u32(Dim.QUEUE + 16))
+    check("and the car's line is back", until(lambda: Dim.line() == CARS_LINE, 14000), Dim.line())
+    check("without a note", until(lambda: not os.path.exists(real(HOME + "data\\song.own")), 500))
+
+
+def song_exit_asked():
+    song_shown()
+    Dim.answers = False
+    Song.next("Second", "Artist")
+    check("a call has no answer", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000) and until(lambda: not u32(Dim.QUEUE + 16), 1500))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("the app has closed, and no call of it lies there", not u32(Dim.QUEUE + 16), u32(Dim.QUEUE + 16))
+
+
+def song_held_asked():
+    put(HOME + "data\\plane.try", b"1")
+    put(HOME + "data\\song.own", struct.pack("<I", Dim.ID))
+    connected()
+    live()
+    Dim.locked, Dim.answers = True, False
+    check("an old song shall go, and the lock is not free", until(lambda: Dim.refused, 14000))
+    advance(900)
+    Dim.locked = False
+    check("then it is, but there is no answer", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000))
+    advance(8000)
+    check("the last call is taken back, too", not u32(Dim.QUEUE + 16), u32(Dim.QUEUE + 16))
+
+
+def song_killed_way():
+    song_shown()
+    place(3)
+    way()
+    advance(1500)
+    check("directions stand: no note of a song", not os.path.exists(real(HOME + "data\\song.own")))
+    makes()
+    advance(500)
+    Song.ours(False)
+    relaunch(killed=True)
+    advance(15000)
+    check("a run that was killed meanwhile: the next one leaves them there", Dim.line() == WAY, Dim.line())
+
+
+def song_five():
+    song_shown()
+    for n in range(5):
+        Song.next("Skipped %d" % n, "Artist")
+    check("five changes at once, so that the place is the same: the last one", song_line("Skipped 4", "Artist"), Dim.line())
 
 
 def song_new_dipo():

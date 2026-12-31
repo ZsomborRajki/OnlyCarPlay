@@ -557,7 +557,8 @@ static DWORD cluster_thread(void *unused)
     CloseHandle(dtd_handle);
     dtd_handle = 0;
   }
-  for (u32 t = GetTickCount(); song_poll(0, GetTickCount()) && (!stopping || GetTickCount() - t < 1500);) Sleep(50);
+  u32 t = GetTickCount();
+  for (int more; (more = song_poll(0, GetTickCount())) && (!stopping || GetTickCount() - t < (more == SONG_ASKED ? 2600 : 1500));) Sleep(50);
   worker_done = 1;
   return 0;
 }

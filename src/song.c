@@ -23,6 +23,7 @@ enum {
   QUIET_MS = 10000,
   LOCK_MS = 20,
   ANSWER_MS = 1000,
+  WAIT_MS = 200,
   AGAIN_MS = 1000,
   GIVE_UP_MS = 12000,
   MOST_FAILURES = 3
@@ -46,7 +47,7 @@ static const u32 NO_STREET[NO_STREET_TAIL + TAIL] = {
 
 static ipc_link dim;
 static u32 dim_pid, marked;
-static u32 street[WORDS], street_words;
+static u32 street[WORDS], street_words, held[WORDS], held_words, there[WORDS];
 static wchar_t plays[2][LETTERS + 1], written[2][LETTERS + 1];
 static int known, leads, up, left, off, failures, changed;
 static u32 watched, polled, looked, gone, failed_at;
@@ -117,8 +118,9 @@ static void look(void)
   u32 is[12], place = 0, manager = dipo_u32(DIPO_CALLS);
   if (manager && dipo_read(manager, is, sizeof is) && is[2] == 1 && is[3] < PLACES && is[8] && is[8] != PAUSED && (is[11] & 0xFF00))
     place = is[0] + 0x2C + 0x30 * is[3];
-  if (place != seen) {
-    seen = place;
+  u32 text = place ? place ^ dipo_u32(place + 12) : 0;
+  if (text != seen) {
+    seen = text;
     changed = 1;
     return;
   }
@@ -130,36 +132,58 @@ static void look(void)
 
 static void take(void)
 {
-  const volatile u32 *a = dim.q->data;
-  u32 n = was[0] / 4, at = TEXTS, lines = a[2];
-  if (n < TEXTS + LINES + TAIL || n > IPC_ROOM / 4 || lines - 1 > LINES - 2) return;
-  for (u32 i = 0; i < 6 * LINES; i++) {
-    if (a[IDS + i] > (i % LINES < lines ? 0xFFu : 0u)) return;
+  u32 n = was[0] / 4, over = n < KINDS, at = TEXTS, lines;
+  if (held_words && (over ? !memcmp(there + KINDS, held + KINDS, 4 * (held_words - KINDS)) : up && n == held_words && !memcmp(there, held, 4 * n))) {
+    known = street_words != 0;
+    return;
   }
+  lines = there[2];
+  if (over) {
+    for (lines = 0; lines < LINES && there[ALIGNS + lines];) lines++;
+    if (lines == 4 && !held_words && marked) return;
+    memcpy(there, NO_STREET, 4 * KINDS);
+  }
+  if ((!over && n < TEXTS + LINES + TAIL) || lines - 1 > LINES - 2) return;
+  for (u32 i = over ? LINES : 0; i < 6 * LINES; i++) {
+    if (there[IDS + i] > (i % LINES < lines ? 0xFFFu : 0u)) return;
+  }
+  known = up = left = 0;
+  leads = 1;
   for (int i = 0; i < LINES; i++) {
-    u32 letters = at < n ? a[at] : ~0u;
-    if (letters > 0xFF) return;
-    at += 1 + (letters + 1) / 2;
+    if (at >= WORDS || there[at] > 0xFF) return;
+    at += 1 + (there[at] + 1) / 2;
   }
-  if (at + TAIL != n) return;
-  up = left = 0;
-  known = !a[0] && lines == 4 && a[KINDS] == 1 && a[KINDS + 1] == 1 && n <= WORDS;
-  leads = !known;
-  street_words = n;
-  for (u32 i = 0; known && i < n; i++) street[i] = a[i];
+  at += TAIL;
+  if (at > WORDS || (!over && at != n)) return;
+  memcpy(held, there, 4 * at);
+  held_words = at;
+  if (there[0] || lines != 4 || there[KINDS] != 1 || there[KINDS + 1] != 1) return;
+  memcpy(street, there, 4 * at);
+  street_words = at;
+  known = 1;
+  leads = 0;
+}
+
+static void snap(u32 *is)
+{
+  is[0] = dim.q->put;
+  is[1] = dim.q->got;
+  is[2] = dim.q->state;
+  is[3] = 0;
+  for (int i = 0; i < WORDS; i++) is[3] = (is[3] ^ (there[i] = dim.q->data[i])) * 0x01000193u;
 }
 
 static int at_rest(u32 now)
 {
-  u32 is[4] = { dim.q->put, dim.q->got, dim.q->state };
-  for (u32 i = 0; i < WORDS && i < is[0] / 4; i++) is[3] = (is[3] ^ dim.q->data[i]) * 0x01000193u;
+  u32 is[4];
+  snap(is);
   if (memcmp(is, was, sizeof is)) {
     memcpy(was, is, sizeof is);
     was_since = now;
     unread = 1;
   }
   int since = now - was_since;
-  if (left && is[2] == IPC_DONE && since >= UNREAD_MS) asked = asked_song = now | 1;
+  if (left && is[2] > IPC_CALLED && since >= UNREAD_MS) asked = asked_song = now | 1;
   if (is[2] != IPC_FREE || since < (is[0] == is[1] ? READ_MS : UNREAD_MS)) return 0;
   if (unread) take();
   unread = 0;
@@ -169,9 +193,10 @@ static int at_rest(u32 now)
 static int settle(u32 now)
 {
   u32 state = dim.q->state;
-  if (state == IPC_CALLED ? (int)(now - asked) < ANSWER_MS : state != IPC_DONE && state != IPC_FREE) return 0;
+  if (state != IPC_DONE && state != IPC_FREE && (int)(now - asked) < ANSWER_MS) return 0;
   if (!dipo_wait_mutex(dim.mutex, LOCK_MS)) return 0;
   int same = dim.q->state == state;
+  for (u32 i = 0; same && state == IPC_DONE && i < held_words; i++) held[i] = dim.q->data[i];
   if (same && state != IPC_FREE) {
     dim.q->put = dim.q->got = 0;
     __sync_synchronize();
@@ -181,7 +206,7 @@ static int settle(u32 now)
   if (!same) return 0;
   SetEvent(dim.event);
   asked = 0;
-  left = state == IPC_CALLED;
+  left = state != IPC_DONE && state != IPC_FREE;
   if (left) {
     failed_at = now | 1;
     written[0][0] = 0;
@@ -212,7 +237,7 @@ static u32 song_words(u32 *to, const u32 *head)
 
 static int call(u32 now, int song)
 {
-  u32 words[TEXTS + 2 * (LETTERS / 2) + LINES + TAIL];
+  u32 is[4], words[TEXTS + 2 * (LETTERS / 2) + LINES + TAIL];
   const u32 *line = known ? street : NO_STREET;
   u32 n = known ? street_words : sizeof NO_STREET / 4;
   if (song) {
@@ -220,12 +245,15 @@ static int call(u32 now, int song)
     line = words;
   }
   if (!dipo_wait_mutex(dim.mutex, LOCK_MS)) return 0;
-  int ours = dim.q->state == IPC_FREE && dim.q->put == was[0] && dim.q->got == was[1];
+  snap(is);
+  int ours = !memcmp(is, was, sizeof is);
   if (ours) {
     volatile u32 *to = dim.q->data;
     asked = now | 1;
     asked_song = song;
     memcpy(written, plays, sizeof plays);
+    memcpy(held, line, 4 * n);
+    held_words = n;
     dim.q->got = 0;
     to[0] = WRITES_LINES;
     to[1] = to[5] = 1;
@@ -244,42 +272,46 @@ static int step(int shown, u32 now)
 {
   if (!dim.q && ((!shown && !up) || !open_dim(now))) return 0;
   if (!up && now - polled > GAP_MS) {
-    known = leads = plays[0][0] = 0;
-    changed = 1;
+    known = plays[0][0] = 0;
+    changed = unread = 1;
     watched = now;
   }
   polled = now;
   if (shown) gone = now;
-  else if (now - gone >= GIVE_UP_MS) return 0;
   if (asked && !settle(now)) return 1;
+  if (now - gone >= GIVE_UP_MS) return 0;
   int rests = at_rest(now);
   if (shown && now - looked >= LOOK_MS) {
     looked = now;
     look();
   }
   int song = shown && plays[0][0];
-  if (!song && !up) {
-    mark(0);
-    return 0;
-  }
+  if (!up && !left && (!song || leads)) mark(0);
+  if (!song && !up && !left) return 0;
   if (song && up && !memcmp(plays, written, sizeof plays)) return 0;
-  if (!rests || leads || failures == MOST_FAILURES || (!known && now - watched < QUIET_MS) ||
+  if (!rests || leads || (!song && !up) || failures == MOST_FAILURES || (!known && now - watched < QUIET_MS) ||
       (failed_at && (int)(now - failed_at) < AGAIN_MS)) return 1;
   if (song) mark(dim_pid);
   failed_at = 0;
   if ((song && marked != dim_pid) || !call(now, song)) failed_at = now | 1;
-  for (u32 t = GetTickCount(); asked && !settle(GetTickCount()) && GetTickCount() - t < 20;) Sleep(1);
   return 1;
 }
 
 int song_poll(int shown, u32 now)
 {
   static int inside;
+  int more, before = asked != 0;
+  u32 t = now;
   if (off) return 0;
-  if (__atomic_exchange_n(&inside, 1, __ATOMIC_ACQUIRE)) return 1;
-  int more = step(shown, now);
-  __atomic_store_n(&inside, 0, __ATOMIC_RELEASE);
-  return more;
+  for (;;) {
+    if (__atomic_exchange_n(&inside, 1, __ATOMIC_ACQUIRE)) return 1;
+    more = step(shown, t);
+    __atomic_store_n(&inside, 0, __ATOMIC_RELEASE);
+    if (!asked) return more;
+    if (before || t - now >= WAIT_MS) return SONG_ASKED;
+    Sleep(1);
+    t = GetTickCount();
+  }
 }
 
 void song_emergency_restore(void)

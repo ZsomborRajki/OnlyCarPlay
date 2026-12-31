@@ -14,8 +14,10 @@ Credits and prior work:
 - Wireless adapter display ownership approach by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/5).
 - That a message of the car moves the app out of full view was found by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/7).
 - Giving the car its sizes back after a crash, too (https://github.com/nis057489/Sensus-CarPlay-Core/pull/8).
-- That function 4 of DIMManager.exe writes the line under the map, how its call memory is laid out, and where DiPO.exe keeps
-  title and artist were found by klusekP (https://github.com/klusekP/SensusCarPlay-Source, GPL-3.0). src/song.c has none of its code.
+- The song under the map: that function 4 of DIMManager.exe writes that line, how its message is laid out, the two parts of
+  its code to check and their sums, the limits of 60 letters and 10 seconds, that an answer must not lie in the call memory,
+  and where DiPO.exe keeps title and artist were found by klusekP (https://github.com/klusekP/SensusCarPlay-Source, GPL-3.0).
+  src/song.c uses these facts; its code was written for iPlayView.
 
 The code that runs in DiPO.exe (src/inside.c, src/inside.h), and what puts it there and works with it
 (src/into.c, src/pinch.c, src/navigation.c), are from core/inside.c, core/into.c, core/pinch.c and core/map.c of
