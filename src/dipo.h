@@ -64,6 +64,17 @@ typedef struct {
   int owner_pending, selected;
 } dipo_state;
 
+enum { IPC_ROOM = 0x10400, IPC_FREE = 0, IPC_CALLED = 1, IPC_DONE = 4 };
+
+typedef struct {
+  u32 bytes, room, put, got, state, data[4];
+} ipc_queue;
+
+typedef struct {
+  volatile ipc_queue *q;
+  HANDLE map, mutex, event, wake;
+} ipc_link;
+
 extern dipo_state dipo_st;
 extern u32 dipo_owned_input;
 extern volatile int dipo_pending_echo;
@@ -86,6 +97,9 @@ int dipo_status_available(u32 s);
 int dipo_check_status(u32 expected, int recheck);
 int dipo_poll(int refused, int recheck);
 void dipo_poll_cover(void);
+int dipo_read_process(HANDLE process, u32 addr, void *dst, u32 n);
+HANDLE dipo_open_program(const wchar_t *exe, u32 *pid);
+int dipo_open_queue(u32 pid, ipc_link *to);
 void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);
 int dipo_wait_mutex(HANDLE h, DWORD ms);
 int dipo_ended(void);
