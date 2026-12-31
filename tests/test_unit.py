@@ -61,7 +61,7 @@ STORIES = [
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half",
     "setup_read", "setup_write", "setup_room", "setup_hook", "setup_left", "setup_ended", "setup_never", "setup_relaunch", "pinch_exit", "pinch_replaced",
-    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
+    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "pinch_update_1_5_0", "pinch_update_1_5_0_ended", "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
@@ -119,7 +119,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -1970,6 +1970,7 @@ class Library:
     SERVER, SESSION, TOUCH, CONN = LIB + 0xA9000, LIB + 0xAA000, LIB + 0xAB000, LIB + 0xAB800
     OWN = bytes(range(1, 72))
     KNOB = b"a knob"
+    STREAMS = {"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]}
     NOT_CODE = {
         "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller",
     }
@@ -1984,8 +1985,8 @@ class Library:
     told, answer = {}, {}
     packets, commands = [], []
     given = taken = 0
-    conn, shut = 0x5001, set()
-    alive = closed = sealed = False
+    conn, shut = 0x5000, {0xFFFFFFFF}
+    alive = sealed = False
     offers = sends = True
     phones = 0
     answers = "map"
@@ -2111,10 +2112,10 @@ class Library:
         elif n == "add_stream":
             thing(a[0]).setdefault("streams", []).append(cls.value(a[1]))
         elif n == "listen":
+            cls.conn += 2
             w32(a[4], 7011)
-            w32(a[6], 0x5001)
-            cls.alive = cls.closed = False
-            cls.conn += 1
+            w32(a[6], cls.conn - 1)
+            cls.alive = False
         elif n == "key_new":
             assert a[1:3] == [0x55667788, 0x11223344] and a[5] == 32
             uc.mem_write(a[6], b"K" * 32)
@@ -2253,7 +2254,7 @@ class Library:
 
     @classmethod
     def open_map(cls, screens, pictures=NEVER):
-        cls.answer = cls.setup({"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]})
+        cls.answer = cls.setup(cls.STREAMS)
         cls.packets, cls.taken, cls.given, phone = [], 0, 0, cls.phones
         if not screens:
             return
@@ -2301,15 +2302,16 @@ class Library:
 
     @classmethod
     def accept(cls):
-        pause("accept", NEVER, lambda: cls.alive or cls.closed, lambda: cls.conn if cls.alive else 0xFFFFFFFF)
+        listener = arg(0)
+        pause("accept", NEVER, lambda: cls.alive or listener in cls.shut, lambda: cls.conn if cls.alive else 0xFFFFFFFF)
 
     @classmethod
     def select(cls):
         conn = u32(arg(1) + 4)
-        assert u32(arg(1)) == 1 and 0x5002 <= conn <= cls.conn
+        assert u32(arg(1)) == 1 and (conn in cls.shut or conn <= cls.conn)
 
         def ready():
-            return conn in cls.shut or conn == cls.conn and (cls.packets or cls.closed or not cls.alive)
+            return conn in cls.shut or conn == cls.conn and (cls.packets or not cls.alive)
         pause("select", now + 200, ready, lambda: int(bool(ready())))
 
     @classmethod
@@ -2317,10 +2319,10 @@ class Library:
         conn, to, n = arg(0), arg(1), arg(2)
 
         def ready():
-            return conn != cls.conn or cls.packets or cls.closed or not cls.alive
+            return conn in cls.shut or conn != cls.conn or cls.packets or not cls.alive
 
         def take():
-            if not cls.packets or conn != cls.conn:
+            if conn in cls.shut or conn != cls.conn or not cls.packets:
                 return 0
             data, cls.packets[0] = cls.packets[0][:n], cls.packets[0][n:]
             uc.mem_write(to, data)
@@ -2331,9 +2333,8 @@ class Library:
 
     @classmethod
     def closesocket(cls):
+        assert arg(0) not in cls.shut, "socket %x is closed twice" % arg(0)
         cls.shut.add(arg(0))
-        if arg(0) == cls.conn or not cls.alive:
-            cls.closed = True
         return 0
 
     @classmethod
@@ -7973,6 +7974,25 @@ def map_restart():
 map_restart_killed = map_restart_stale = map_restart
 
 
+def map_sockets():
+    connected()
+    live()
+    check("map starts", map_shown())
+    for reader in ("waits for a picture", "has half of one", "waits for the iPhone", "has just been reached"):
+        if reader == "has half of one":
+            Library.send(1, b"")
+            Library.packets[-1] = Library.packets[-1][:60]
+            advance(10)
+        elif reader != "waits for a picture":
+            Library.setup(Library.STREAMS)
+            advance(10)
+            Library.alive = reader == "has just been reached"
+        Library.connect()
+        check("a stream that comes while the thread of the one before %s is read" % reader,
+              Library.answer.get("streams") and until(lambda: Library.taken > 5, 2000), (Library.answer, Library.taken))
+    check("and its map is shown", map_shown())
+
+
 def map_tries():
     start()
     place(4)
@@ -9818,16 +9838,23 @@ def pinch_replaced():
 
 def leftover(version, killed):
     block, data = Library.ROOM, bytearray(zlib.decompress((Path(__file__).parent / ("inside-%s.z" % version)).read_bytes()))
-    for i, name in enumerate(("CreateThread", "WaitForSingleObject", "CloseHandle", "accept", "recv", "closesocket",
-                              "ioctlsocket", "select", "GetTickCount", "Sleep", "ReadProcessMemory")):
-        struct.pack_into("<I", data, 596 + 4 * i, stub(name))
+    if version == "1.5.0":
+        thunk, does, switches, on = 596, 676, 12, (killed, killed, 0, killed)
+        calls = ("CreateThread", "WaitForSingleObject", "CloseHandle", "GetTickCount", "ReadProcessMemory",
+                 "accept", "recv", "closesocket", "ioctlsocket", "select")
+    else:
+        thunk, does, switches, on = 468, 596, 872, (killed and version == "1.4.0", 0, killed, killed)
+        calls = ("CreateThread", "WaitForSingleObject", "CloseHandle", "accept", "recv", "closesocket",
+                 "ioctlsocket", "select", "GetTickCount", "Sleep", "ReadProcessMemory")
+        struct.pack_into("<I", data, 880, 1)
+    for i, name in enumerate(calls):
+        struct.pack_into("<I", data, does + 4 * i, stub(name))
     uc.mem_write(block, bytes(data))
     Library.room_at += 0x190000
-    w32(Library.SERVER + 0x1C, block + 468)
-    w32(Library.SERVER + 0x24, block + 468 + 16)
-    w32(block + 880, 1)
+    w32(Library.SERVER + 0x1C, block + thunk)
+    w32(Library.SERVER + 0x24, block + thunk + 16)
     Library.connect()
-    w32(block + 872, int(killed and version == "1.4.0"), 0, int(killed), int(killed), 10, 56, 748, 856, (32767 << 16) // 748, (32767 << 16) // 856)
+    w32(block + switches, *on, 10, 56, 748, 856, (32767 << 16) // 748, (32767 << 16) // 856)
     if version == "1.3.0":
         mail = block + len(data) - 64
         assert u32(mail) == 0x50494E43
@@ -9859,11 +9886,12 @@ def pinch_update():
 
 
 pinch_update_1_3_0 = pinch_update_1_3_0_ended = pinch_update_1_4_0 = pinch_update_1_4_0_ended = pinch_update
+pinch_update_1_5_0 = pinch_update_1_5_0_ended = pinch_update
 
 
-def map_update_1_4_0():
+def map_update():
     def before():
-        leftover("1.4.0", True)
+        leftover(STORY[11:].replace("_", "."), True)
         Map.on = False
         Car.connect()
         Map.on = True
@@ -9874,6 +9902,8 @@ def map_update_1_4_0():
     check("its map still streams into the old block, and the car's own stays on the driver display",
           Library.given > 60 and not Cluster.flips and Library.rooms == 1, (Library.given, len(Cluster.flips), Library.rooms))
     check("CarPlay plays and takes a touch", props["live"] == 2 and pinch_tap(), props)
+    if STORY == "map_update_1_5_0":
+        check("the old block opens no other one", "streams" not in Library.setup(Library.STREAMS))
     Car.unplug()
     advance(1500)
     Car.connect()
@@ -9881,6 +9911,9 @@ def map_update_1_4_0():
     Map.check_image()
     check("from the new block, and it hears of two fingers", u32(Map.word("came")) == 1 and
           hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
+
+
+map_update_1_4_0 = map_update_1_5_0 = map_update
 
 
 def touchorder():

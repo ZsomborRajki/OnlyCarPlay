@@ -6,6 +6,8 @@
 enum {
   SERVER_COPY = 0x1C,
   SERVER_SESSION = 0x24,
+  MAGIC_1_5 = 0x50414D81,
+  ON_1_5 = 16,
   MAGIC_1_4 = 0x50414D39,
   PLACED_1_4 = 884,
   MAILBOX_1_3 = 0x50494E43
@@ -89,7 +91,9 @@ static void attach(void)
 
 static int retire(u32 block, const u32 *head, u32 server)
 {
+  static const u32 NONE[3];
   u32 mail = block + head[1] - 64, is[2];
+  if (head[0] == MAGIC_1_5 && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
   if (head[0] == MAGIC_1_4 &&
       (!dipo_write_u32(block + PLACED_1_4, 0) || !dipo_read(mail, is, sizeof is) ||
        (is[0] == MAILBOX_1_3 && !dipo_write_u32(mail + 4, 0)))) return 0;
