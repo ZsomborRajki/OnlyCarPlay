@@ -155,20 +155,12 @@ int ring_open(void)
   if (!guard_used) return 0;
   u32 put = ring_mem->put;
   if (put > RING_SIZE || (put & 3)) return 0;
+  ring_discard();
   if (!dipo_st.stream) guard_next_picture();
-  ring_at = ring_seen = put;
-  __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
-  ring_behind = 0;
-  cover_bytes = 0;
-  scan_valid = 0;
   got_prev = ring_mem->got;
   got_moved_at = GetTickCount();
   stream_begun = 0;
   first_seen_at = 0;
-  clear_prefix();
-  need_sps = 1;
-  active_has_pps = 0;
-  ring_lost = 0;
   return 1;
 }
 
