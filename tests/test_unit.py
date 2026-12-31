@@ -107,6 +107,7 @@ STORIES = [
     "camera_other_app", "camera_in_place", "camera_call", "camera_loan_exit", "camera_loan_exit_idle",
     "camera_loan_exit_word", "camera_loan_exit_unread", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
     "camera_loan_busy", "camera_loan_key", "camera_loan_start", "camera_loan_kept", "camera_loan_unplug_unread",
+    "message_playing", "message_connecting", "message_waiting", "message_home", "message_left", "message_goes_on", "message_unplug", "message_ends",
     "camera_unheard", "camera_unheard_exit", "camera_replug_home", "camera_leftover", "camera_clock",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
@@ -4822,6 +4823,207 @@ def camera_call():
     advance(6000)
     check("a call in the tile ends the return, and the factory page stays shut", not requests and not_black() and
           now_is("requested", "live", "covered") == (0, 0, 0) and not Car.get(Car.SCREEN + 0x1C), (requests, props))
+
+
+def message(moves=1200, lasts=1600):
+    began = now
+    Car.menu(5)
+    for at, step in sorted(((moves, lambda: place(3)), (lasts, lambda: Car.menu(6))), key=lambda s: s[0]):
+        advance(began + at - now)
+        step()
+
+
+def message_returns(what, plays=True):
+    check("full screen is asked for once after " + what, until(lambda: requests, 3000) and len(requests) == 1 and
+          not props["covered"] and not_black(), (requests, props))
+    place(4)
+    if plays:
+        comes_back(what, 5000, touch=False)
+    else:
+        check("and the app waits for the iPhone again", until(lambda: now_is("requested", "live", "car") == (1, 0, 1), 1000), props)
+
+
+def message_stays(what, ms=9000):
+    advance(ms)
+    check("no return after " + what, not requests and now_is("requested", "live", "launching") == (0, 0, 0) and
+          not Car.stream, (requests, props))
+
+
+def message_reopen():
+    emit("fullScreenAsked()")
+    place(4)
+    requests.clear()
+
+
+def message_playing():
+    kind = STORY.removeprefix("message_")
+    if kind == "playing":
+        connected()
+        live()
+    else:
+        start()
+        place(4)
+        requests.clear()
+    for moves, lasts in ((1300, 1850), (1060, 1870), (1340, 1640), (1340, 1040), (2790, 1395)):
+        what = "a message of %d ms that moved the app after %d ms" % (lasts, moves)
+        advance(1500)
+        if kind == "connecting":
+            Car.unplug()
+            advance(1500)
+            Car.connect()
+        message(moves, lasts)
+        message_returns(what, kind != "waiting")
+        requests.clear()
+        place(3)
+        message_stays("Home that follows the return from " + what)
+        message_reopen()
+        if fails:
+            return
+        advance(3000)
+
+
+message_connecting = message_waiting = message_playing
+
+
+def message_home():
+    global layout
+    connected()
+    live()
+    advance(1500)
+    emit("notifyWillSetWidgetState()")
+    advance(50)
+    Car.menu(5)
+    advance(150)
+    layout = LAYOUTS[3]
+    emit("notifyDidSetWidgetState()")
+    advance(1000)
+    Car.menu(6)
+    message_stays("Home just before a message")
+    message(5000, 1500)
+    message_stays("a message over the tile")
+    place(2)
+    advance(500)
+    Car.menu(5)
+    advance(1500)
+    Car.menu(6)
+    message_stays("a message over the bar")
+    place(3)
+    message_reopen()
+    live()
+    advance(1500)
+    message(3800, 1500)
+    message_stays("Home 2.3 s after a message that left the app alone")
+    Car.unplug()
+    for lasts in range(1500, 1800, 50):
+        message_reopen()
+        advance(1500)
+        message(1100, lasts)
+        check("the app returns", until(lambda: requests, 1000), props)
+        place(4)
+        requests.clear()
+        place(3)
+        message_stays("Home at the very moment of the return (%d ms)" % lasts, 3000)
+
+
+def message_left():
+    connected()
+    live()
+    advance(1500)
+    press(2, 0)
+    advance(1500)
+    message()
+    message_stays("Cancel before the message")
+    message_reopen()
+    live()
+    advance(2000)
+    Car.menu(5)
+    advance(1200)
+    place(3)
+    press(2, 0)
+    advance(300)
+    Car.menu(6)
+    message_stays("Cancel during the message")
+    for state in (2, 7):
+        message_reopen()
+        live()
+        advance(2000)
+        Car.menu(5)
+        advance(1200)
+        place(3)
+        advance(100)
+        place(state)
+        advance(100)
+        Car.menu(2)
+        advance(700)
+        if state == 7:
+            place(3)
+        message_stays("another app opened during the message (layout %d)" % state)
+        Car.menu(6)
+        place(3)
+    message_reopen()
+    live()
+    advance(2000)
+    Car.car_takes(0)
+    advance(2000)
+    message()
+    message_stays("the car icon on the phone before the message")
+
+
+def message_goes_on():
+    global layout
+    connected()
+    live()
+    advance(1500)
+    message(1200, 40000)
+    message_returns("a message of 40 s")
+    requests.clear()
+    for words in ((6, 5), (0,), (1,)):
+        advance(1500)
+        Car.menu(5)
+        advance(1200)
+        place(3)
+        advance(400)
+        for word in words:
+            Car.menu(word)
+            advance(100 if word == 6 else 1500)
+        check("nothing is asked for while the car has the screen", not requests and props["covered"], (requests, props))
+        Car.menu(6)
+        message_returns("a message that is followed by %s" % {6: "another", 0: "the camera", 1: "a call"}[words[0]])
+        requests.clear()
+    advance(1500)
+    Car.menu(5)
+    advance(800)
+    Car.menu(6)
+    advance(300)
+    emit("notifyWillSetWidgetState()")
+    advance(1500)
+    layout = LAYOUTS[3]
+    emit("notifyDidSetWidgetState()")
+    message_returns("a slow move to the home screen that began after the message")
+
+
+def message_unplug():
+    connected()
+    live()
+    advance(1500)
+    Car.menu(5)
+    advance(1200)
+    place(3)
+    if STORY == "message_unplug":
+        Car.unplug()
+    else:
+        Car.ends()
+        advance(3000)
+        check("nothing is asked for without DiPO.exe", not requests and not props["requested"], (requests, props))
+        Car.starts()
+    advance(400)
+    Car.menu(6)
+    message_returns("a message during which CarPlay ended", False)
+    Car.connect()
+    comes_back("the next connection", 9000)
+
+
+message_ends = message_unplug
 
 
 def camera_loan_exit():
