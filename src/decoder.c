@@ -608,17 +608,19 @@ static void publish_batch(omx_buf **batch, u32 count)
 {
   u32 start_gen = __atomic_load_n(&cover_gen, __ATOMIC_ACQUIRE);
   omx_buf **latest = 0;
+  u32 ts = 0;
   for (u32 i = 0; i < count; i++) {
     const omx_buf *out = batch[i];
     if (!out || !out->filled) continue;
     omx_errors = 0;
-    if (complete_picture(out) && !is_covered_frame(buf_timestamp(out), start_gen)) latest = &batch[i];
+    u32 out_ts = buf_timestamp(out);
+    if (!complete_picture(out) || is_covered_frame(out_ts, start_gen)) continue;
+    latest = &batch[i];
+    ts = out_ts;
   }
   if (!latest) return;
-  omx_buf *b = *latest;
-  u32 ts = buf_timestamp(b);
   sys_lock_enter(&dec_lock);
-  int k = capture_active_locked() && !is_covered_frame(ts, start_gen) ? find_out_buf(b) : -1;
+  int k = capture_active_locked() && !is_covered_frame(ts, start_gen) ? find_out_buf(*latest) : -1;
   if (k < 0) {
     sys_lock_leave(&dec_lock);
     return;
