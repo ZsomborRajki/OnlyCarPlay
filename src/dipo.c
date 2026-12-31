@@ -798,6 +798,7 @@ static int classify_geom(const u32 *v, int n)
 int dipo_apply_sizes(int on, int allow_now, int recheck)
 {
   u32 cur[6], told_blk[6], next_g[4], rate = FRAME_RATE;
+  if (on && sys_faulted()) return 0;
   if (!dipo_st.settings) return DIPO_SIZE_ERR;
   if (!dipo_read(dipo_st.settings, cur, sizeof cur)) return DIPO_UNAVAILABLE;
   int has = classify_geom(cur, 6), next = has;
@@ -898,6 +899,7 @@ int dipo_restore_touch_rects(void)
 int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
 {
   u32 input, inp[13], cur[4];
+  if (sys_faulted()) return 1;
   if (!allow_now || carplay_busy) return -1;
   int status = dipo_check_status(dipo_st.status, recheck);
   if (status != 1) return status ? status : -1;
@@ -921,6 +923,27 @@ int dipo_place_touch_rects(const u32 rect[4], int allow_now, int recheck)
     if (confirmed != 1) return confirmed;
   }
   return dipo_write_u32(input + 0x38, 1) && dipo_u32(input + 0x38) == 1;
+}
+
+void dipo_emergency_restore(void)
+{
+  const struct { u32 at; const u32 *ours, *cars; u32 bytes; } places[] = {
+    { dipo_st.told ? dipo_st.told + 0x18 : 0, full_geom, stock_geom, 16 },
+    { dipo_st.settings, full_geom, stock_geom, sizeof full_geom },
+    { input_rect.addr, input_rect.written, input_rect.saved, 16 },
+    { thread_rect.addr, thread_rect.written, thread_rect.saved, 16 }
+  };
+  enum { PLACES = sizeof places / sizeof *places };
+  HANDLE process = dipo_proc;
+  u32 is[6];
+  DWORD put;
+  carplay_size = 0;
+  for (int i = 0; process && i < 2 * PLACES; i++) {
+    int k = i % PLACES;
+    if (places[k].at && read_process(process, places[k].at, is, places[k].bytes) &&
+        !memcmp(is, places[k].ours, places[k].bytes))
+      fn_write_mem(process, (void *)places[k].at, places[k].cars, places[k].bytes, &put);
+  }
 }
 
 int dipo_wait_status(u32 target)

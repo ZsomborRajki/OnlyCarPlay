@@ -4,12 +4,26 @@ wchar_t g_base_dir[260];
 const wchar_t *g_data_dir;
 void *(*sys_copy)(void *, const void *, size_t) = memcpy;
 
+enum { FAULT_MS = 2000 };
+
 static int (*set_prio)(HANDLE, int);
+static volatile u32 fault_at;
+
+int sys_faulted(void)
+{
+  u32 at = fault_at;
+  return at && GetTickCount() - at < FAULT_MS;
+}
 
 static LONG on_fault(void **info)
 {
+  static int busy;
   (void)info;
+  fault_at = GetTickCount();
+  if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return 0;
   cluster_emergency_restore();
+  dipo_emergency_restore();
+  __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
   return 0;
 }
 

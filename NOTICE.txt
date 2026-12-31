@@ -12,6 +12,7 @@ Credits and prior work:
 - Sensus Qt HMI interface research by sls13n (MIT).
 - Prior IHU 3.2 CarPlay, OMX decoder, 60 fps pipeline, and driver display research by aaayd, nis057489, and Zephyre195 (GPL-2.0).
 - Wireless adapter display ownership approach by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/5).
+- Giving the car its sizes back after a crash, too (https://github.com/nis057489/Sensus-CarPlay-Core/pull/8).
 
 The code that runs in DiPO.exe (src/inside.c, src/inside.h), and what puts it there and works with it
 (src/into.c, src/pinch.c, src/navigation.c), are from core/inside.c, core/into.c, core/pinch.c and core/map.c of

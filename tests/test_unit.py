@@ -119,6 +119,8 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
+    "cluster_fault", "cluster_fault_throw", "cluster_fault_idle", "cluster_fault_moments", "cluster_fault_exit",
+    "cluster_fault_crash", "cluster_fault_crash_small", "cluster_fault_stuck",
     "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
@@ -898,7 +900,10 @@ def on_call(_uc, at, _size, _):
             events[r] = False
             born.append((arg(2), arg(3), r))
             arg(5) and w32(arg(5), 0x500)
-    elif n in ("CeSetThreadPriority", "AddVectoredExceptionHandler"):
+    elif n == "AddVectoredExceptionHandler":
+        Car.on_fault = arg(1)
+        r = 1
+    elif n == "CeSetThreadPriority":
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
@@ -6402,6 +6407,199 @@ def clusterrestoreonce():
 
 
 clusterrestorefails = clusterrestoreonce
+
+
+def fault(code=0xC0000005):
+    record = alloc(80)
+    w32(record, code)
+    info = alloc(8)
+    w32(info, record, record)
+    threads.append(Thread(Car.on_fault, (info,), "a thread with an exception"))
+    return threads[-1]
+
+
+def touch_areas():
+    return [struct.unpack_from("<4I", Car.mem, a) for a in (Car.INPUT + 0xC, Car.THREAD + 0xF0)]
+
+
+def all_the_cars():
+    return ((Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and (picture_size(), told()) == (Car.UNIT, Car.UNIT[:4]) and
+            touch_areas() == [(10, 424, 748, 480)] * 2)
+
+
+def cluster_fault():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(3000)
+    check("and taps arrive", tap())
+    areas, asked = touch_areas(), len(Car.asked_phone)
+    for _ in range(2):
+        shown = drawn["n"]
+        fault(0xE06D7363 if STORY == "cluster_fault_throw" else 0xC0000005)
+        advance(20)
+        check("an exception: the car has its display, both sizes and both touch areas", all_the_cars(),
+              (Cluster.regs, picture_size(), told(), touch_areas()))
+        flips_ = len(Cluster.flips)
+        for _ in range(2):
+            tap(300, 700)
+            check("the program's other threads take nothing back at once, and no tap goes astray",
+                  all_the_cars() and len(Cluster.flips) == flips_ and not Car.touches, (len(Cluster.flips) - flips_, told(), Car.touches))
+        check("CarPlay itself never stops", props["live"] == 2 and drawn["n"] - shown > 50, (drawn["n"] - shown, props))
+        check("somebody has dealt with it: the map comes back by itself", map_shown(4000), Cluster.regs)
+        check("and so do the sizes and the touch areas", (picture_size(), told(), touch_areas()) == (Car.OURS, Car.OURS[:4], areas),
+              (picture_size(), told(), touch_areas()))
+        check("taps arrive again, and the iPhone was asked for nothing", tap() and len(Car.asked_phone) == asked and not Map.asks())
+        Map.check_image()
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next iPhone brings its map and the full size", map_shown(6000) and until(lambda: props["live"] == 2, 6000) and
+          Car.size == Car.OURS[:2], (Car.size, props))
+    host_quit()
+    advance(5000)
+    check_clean_exit(2)
+
+
+cluster_fault_throw = cluster_fault
+
+
+def cluster_fault_idle():
+    start()
+    place(4)
+    advance(1500)
+    for state in (4, 3):
+        place(state)
+        advance(1500)
+        check("the next iPhone is to get the full size", picture_size() == Car.OURS, picture_size())
+        fault()
+        advance(1000)
+        check("an exception without an iPhone: the next one gets the car's size", picture_size() == Car.UNIT, picture_size())
+        advance(2000)
+        check("the program goes on: it gets the full size again", picture_size() == Car.OURS and props["size"] == 2, (picture_size(), props))
+    Car.connect()
+    advance(3000)
+    fault()
+    advance(1000)
+    check("an exception while an iPhone waits in the tile", (picture_size(), told()) == (Car.UNIT, Car.UNIT[:4]), (picture_size(), told()))
+    advance(2000)
+    check("the full size again after it", (picture_size(), told()) == (Car.OURS, Car.OURS[:4]), (picture_size(), told()))
+    place(4)
+    live()
+    check("and CarPlay comes with its map", map_shown(4000) and tap())
+
+
+def cluster_fault_moments():
+    connected()
+    live()
+    check("map starts", map_shown())
+
+    def plugged_early():
+        Car.unplug()
+        advance(1500)
+        fault()
+        advance(100)
+        Car.connect()
+        check("an iPhone that comes right then has the car's size", Car.size == Car.UNIT[:2], Car.size)
+        check("and is shown at it", until(lambda: props["live"] == 2 and props["pictureHeight"] == 480, 6000), props)
+        advance(3000)
+        Car.unplug()
+        advance(1500)
+        Car.connect()
+
+    def replaced():
+        fault()
+        advance(100)
+        Car.ends()
+        advance(1500)
+        Car.starts()
+        check("the new DiPO.exe is prepared", until(lambda: picture_size() == Car.OURS, 6000), (picture_size(), props))
+        Car.connect()
+
+    def then(ms, *steps):
+        def run_():
+            fault()
+            advance(ms)
+            for step in steps:
+                step()
+                advance(1000)
+        return run_
+
+    for what, moment in (
+        ("the reversing camera", then(100, lambda: Car.menu(0), lambda: Car.menu(6))),
+        ("the camera, before", then(0, lambda: Car.menu(0), lambda: None, lambda: Car.menu(6))),
+        ("a call", then(100, lambda: Car.menu(1), lambda: Car.menu(3))),
+        ("Home", then(100, lambda: place(3), lambda: place(4))),
+        ("the iPhone unplugged", then(100, Car.unplug, lambda: None, Car.connect)),
+        ("an iPhone plugged in", plugged_early),
+        ("a new DiPO.exe", replaced),
+    ):
+        moment()
+        check("an exception and %s: CarPlay comes back in full" % what,
+              until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 15000), props)
+        check("with the map, the sizes and the touches", map_shown(8000) and until(sizes_right, 3000) and tap(),
+              (Cluster.regs, picture_size(), told(), touch_areas()))
+
+
+def cluster_fault_exit():
+    connected()
+    live()
+    check("map starts", map_shown())
+    fault()
+    advance(100)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def cluster_fault_crash():
+    small = STORY == "cluster_fault_crash_small"
+    connected(first_size=not small)
+    live((10, 244, 748, 480) if small else (10, 56, 748, 856))
+    check("the map is there, but for an iPhone from before", map_shown() != small)
+    advance(2000)
+    check("our touch areas are there", (10, 424, 748, 480) not in touch_areas(), touch_areas())
+    before, Car.blocked_write = dict(locks), Car.TOLD + 0x18
+    Car.on_read = lambda a: a == Car.THREAD + 0xF0 and setattr(Car, "blocked_write", None)
+    locks.update(dict.fromkeys(locks, (gui, 1)))
+    check("a crash is dealt with at once, whatever lock another thread holds", resume(fault()) == "ended")
+    locks.update(before)
+    check("a write that did not arrive was done again", not Car.blocked_write)
+    for t in [t for t in threads if not t.foreign]:
+        threads.remove(t)
+    timers.clear()
+    links.clear()
+    check("the program is gone: the car has its display, both sizes and both touch areas", all_the_cars(),
+          (Cluster.regs, picture_size(), told(), touch_areas()))
+    Car.unplug()
+    advance(1000)
+    Car.connect()
+    check("the next iPhone gets the size that the car's own page can show, and no second screen",
+          Car.size == Car.UNIT[:2] and not Map.offered(), (Car.size, Library.told))
+
+
+cluster_fault_crash_small = cluster_fault_crash
+
+
+def cluster_fault_stuck():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    Cluster.pause_flip = True
+    check("the driver display's thread is held up in its write", until(lambda: Cluster.paused, 1000))
+    first = fault()
+    advance(20)
+    second = fault()
+    advance(5)
+    check("a second exception does not wait for the first", first in threads and second not in threads)
+    advance(200)
+    check("and the first waits only for a moment", first not in threads and all_the_cars(),
+          (Cluster.regs, picture_size(), told(), touch_areas()))
+    Cluster.pause_flip = False
+    advance(300)
+    check("the late write is taken back", all_the_cars(), Cluster.regs)
+    check("the map comes back by itself", map_shown(4000) and tap(), Cluster.regs)
 
 
 def slowdecoder():
