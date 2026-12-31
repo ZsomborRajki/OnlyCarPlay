@@ -69,7 +69,6 @@ extern "C" int ihu_main(void)
     view->window()->setFormat(fmt);
     view->window()->resize(768, 1024);
     view->quickWindow()->setColor(QColor(Qt::transparent));
-    view->quickWindow()->setClearBeforeRendering(true);
   }
 
   Shell *shell = shell_create(view, by_unit);

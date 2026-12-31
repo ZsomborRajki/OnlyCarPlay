@@ -41,7 +41,6 @@
 ?setResizeMode@QQuickView@@QAAXW4ResizeMode@1@@Z
 ?rootObject@QQuickView@@QBAPAVQQuickItem@@XZ
 ?setColor@QQuickWindow@@QAAXABVQColor@@@Z
-?setClearBeforeRendering@QQuickWindow@@QAAX_N@Z
 ?update@QQuickWindow@@QAAXXZ
 @late IVIExtension.dll
 ??0QIVIBuiltInSystemUI@@QAA@XZ
