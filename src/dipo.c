@@ -423,32 +423,26 @@ static int connect_ipc(void)
   if (slot >= 0) wake_h = CreateEventW(0, 0, 0, (const wchar_t *)(tbl + 0x1488 + 128 * slot));
   UnmapViewOfFile(tbl - 4);
   CloseHandle(list_map);
-  if (slot < 0 || !wake_h) {
-    if (wake_h) CloseHandle(wake_h);
-    return 0;
+  volatile ipc_queue *q = 0;
+  HANDLE lock_h = 0, ev_h = 0;
+  if (wake_h) {
+    wsprintfW(w, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", slot);
+    q = dipo_open_shared(w, &q_map);
   }
-  wsprintfW(w, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", slot);
-  volatile ipc_queue *q = dipo_open_shared(w, &q_map);
-  if (!q) {
-    CloseHandle(wake_h);
-    return 0;
+  if (q && q->room == IPC_ROOM) {
+    wsprintfW(w, L"UI_FUNCDB_QUEUE_SYNC_FUNCTION_%02d", slot);
+    lock_h = CreateMutexW(0, 0, w);
+    wsprintfW(w, L"UI_FUNCDB_SERVER_FUNCWAIT_%02d", slot);
+    ev_h = CreateEventW(0, 0, 0, w);
   }
-  if (q->room != IPC_ROOM) {
-    UnmapViewOfFile((const void *)q);
-    CloseHandle(q_map);
-    CloseHandle(wake_h);
-    return 0;
-  }
-  wsprintfW(w, L"UI_FUNCDB_QUEUE_SYNC_FUNCTION_%02d", slot);
-  HANDLE lock_h = CreateMutexW(0, 0, w);
-  wsprintfW(w, L"UI_FUNCDB_SERVER_FUNCWAIT_%02d", slot);
-  HANDLE ev_h = CreateEventW(0, 0, 0, w);
   if (!lock_h || !ev_h) {
     if (lock_h) CloseHandle(lock_h);
     if (ev_h) CloseHandle(ev_h);
-    UnmapViewOfFile((const void *)q);
-    CloseHandle(q_map);
-    CloseHandle(wake_h);
+    if (q) {
+      UnmapViewOfFile((const void *)q);
+      CloseHandle(q_map);
+    }
+    if (wake_h) CloseHandle(wake_h);
     return 0;
   }
   ipc_wake = wake_h;
