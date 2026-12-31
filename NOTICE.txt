@@ -29,8 +29,9 @@ them has to be, is from CarPlay Core's work for the IHU 3.0; src/reconnect.c and
 The car's CarPlay library and the iPhone in tests/test_unit.py are ported from its tests, and tests/map.h264 and
 tests/map.txt are its files.
 
-The map is decoded by CarPlay Core's software decoder around the unmodified FFmpeg 7.1.6 by the FFmpeg
-developers (LGPL-2.1-or-later), both in the third_party/carplay-core submodule of the matching iPlayView
-revision. See CarPlay-Core.txt, ffmpeg-COPYING.LGPLv2.1 and ffmpeg-CREDITS.
+The map is decoded by the H.264 decoder of FFmpeg 7.1.6 by the FFmpeg developers (LGPL-2.1-or-later). The files it
+needs are unmodified in third_party/ffmpeg/, from https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz. What stands in for the
+rest of FFmpeg (src/soft.c, src/soft.h, src/soft_back.S, src/ffmpeg/) is from h264/ and ihu/libc/ of CarPlay Core, commit
+3af7ee7. See CarPlay-Core.txt, ffmpeg-COPYING.LGPLv2.1 and ffmpeg-CREDITS.
 
 No vehicle firmware, CarPlay implementation, or Qt libraries are included.

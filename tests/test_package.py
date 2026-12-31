@@ -24,9 +24,9 @@ COPIES = {
     "qml/main.qml": "app/qml/main.qml",
     "licenses/GPL-2.0.txt": "LICENSE",
     "licenses/openihu.txt": "ihu/openihu/LICENSE",
-    "licenses/CarPlay-Core.txt": "third_party/carplay-core/NOTICE.txt",
-    "licenses/ffmpeg-COPYING.LGPLv2.1": "third_party/carplay-core/third_party/ffmpeg/COPYING.LGPLv2.1",
-    "licenses/ffmpeg-CREDITS": "third_party/carplay-core/third_party/ffmpeg/CREDITS",
+    "licenses/CarPlay-Core.txt": "third_party/CarPlay-Core.txt",
+    "licenses/ffmpeg-COPYING.LGPLv2.1": "third_party/ffmpeg/COPYING.LGPLv2.1",
+    "licenses/ffmpeg-CREDITS": "third_party/ffmpeg/CREDITS",
     "licenses/NOTICE.txt": "NOTICE.txt",
 }
 

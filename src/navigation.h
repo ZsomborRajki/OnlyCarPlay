@@ -1,6 +1,6 @@
 #pragma once
 #include "app.h"
-#include "decoder.h"
+#include "soft.h"
 #include "inside.h"
 
 enum { MAP_LATE = -2, MAP_LOST, MAP_EMPTY, MAP_PICTURE, MAP_BEHIND };
