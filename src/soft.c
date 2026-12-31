@@ -178,12 +178,10 @@ void av_image_copy(uint8_t *const to[4], const int to_row[4], const uint8_t *con
 }
 void av_memcpy_backptr(uint8_t *to, int back, int n) { for (; n-- > 0; to++) *to = to[-back]; }
 
-static const char *said = "";
-const char *soft_said(void) { return said; }
-void av_log(void *who, int level, const char *f, ...) { if (level <= AV_LOG_ERROR && !*said) said = f; }
+void av_log(void *who, int level, const char *f, ...) { }
 void av_log_once(void *who, int first, int then, int *state, const char *f, ...) { }
-void avpriv_report_missing_feature(void *who, const char *f, ...) { said = f; }
-void avpriv_request_sample(void *who, const char *f, ...) { said = f; }
+void avpriv_report_missing_feature(void *who, const char *f, ...) { }
+void avpriv_request_sample(void *who, const char *f, ...) { }
 int av_strerror(int e, char *to, size_t n) { if (n) *to = 0; return 0; }
 const char *av_default_item_name(void *c) { return "h264"; }
 const char *av_color_primaries_name(enum AVColorPrimaries v) { return v < AVCOL_PRI_NB ? "" : 0; }
@@ -234,8 +232,6 @@ static int each(AVCodecContext *c, int (*f)(AVCodecContext *, void *), void *arg
 
 void soft_close(void)
 {
-  if (context && !soft_mark(mark)) { marked = 1; ff_h264_decoder.close(context); }
-  marked = 0;
   context = 0; shown = 0;
   memset(spare, 0, sizeof spare);
   while (all) { block *b = all; all = b->next; ihu_free(b->raw); }
@@ -244,8 +240,6 @@ void soft_close(void)
 
 int soft_open(void)
 {
-  soft_close();
-  said = "";
   int ok = 0;
   if (!soft_mark(mark)) {
     marked = 1;
@@ -265,21 +259,19 @@ int soft_open(void)
 
 int soft_decode(const unsigned char *p, int n, soft_picture *out)
 {
-  if (!context) return -1;
-  if (soft_mark(mark)) { marked = 0; soft_close(); return -1; }
-  marked = 1;
-  H264Context *h = context->priv_data;
-  AVPacket packet = { .data = (uint8_t *)p, .size = n };
-  int got = 0, whole = 0, slices = 0;
-  said = "";
-  for (int i = 0; i + 3 < n; i++) if (!p[i] && !p[i + 1] && p[i + 2] == 1) { int kind = p[i + 3] & 31; slices += kind == H264_NAL_SLICE || kind == H264_NAL_IDR_SLICE; }
-  av_frame_unref(shown);
-  int r = ff_h264_decoder.cb.decode(context, shown, &got, &packet);
-  if (slices && r >= 0 && h->cur_pic_ptr && h->cur_pic_ptr->f->data[0]) {
-    const AVFrame *f = h->cur_pic_ptr->f;
-    *out = (soft_picture){ f->data[0], f->data[1], f->data[2], f->linesize[0], f->linesize[1], f->width, f->height };
-    whole = 1;
-  } else if (slices) ff_h264_decoder.flush(context);
+  int whole = 0;
+  if (!soft_mark(mark)) {
+    marked = 1;
+    H264Context *h = context->priv_data;
+    AVPacket packet = { .data = (uint8_t *)p, .size = n };
+    int got = 0;
+    av_frame_unref(shown);
+    if (ff_h264_decoder.cb.decode(context, shown, &got, &packet) >= 0 && h->cur_pic_ptr && h->cur_pic_ptr->f->data[0]) {
+      const AVFrame *f = h->cur_pic_ptr->f;
+      *out = (soft_picture){ f->data[0], f->data[1], f->data[2], f->linesize[0], f->linesize[1], f->width, f->height };
+      whole = 1;
+    }
+  }
   marked = 0;
-  return whole ? 1 : slices ? -1 : 0;
+  return whole;
 }

@@ -345,7 +345,7 @@ static int decode(u8 *data, u32 n, soft_picture *frame)
     n += config_bytes;
     memcpy(data, config, config_bytes);
   }
-  if (soft_decode(data, (int)n, frame) != 1 || frame->w != MAP_W || frame->h != MAP_H) return lost();
+  if (!soft_decode(data, (int)n, frame) || frame->w != MAP_W || frame->h != MAP_H) return lost();
   need_key = key_missing = 0;
   return decoded(GetTickCount());
 }
