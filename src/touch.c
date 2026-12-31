@@ -14,7 +14,7 @@ typedef struct {
 static touch_press presses[2];
 static u32 press_seq;
 static HANDLE ev_touch;
-static const volatile int *g_ending;
+volatile int touch_forget;
 static const volatile u32 *g_live_since;
 static int (*notify_touch)(BYTE, const u32 *, u32);
 
@@ -159,9 +159,7 @@ static int check_dispatch(u32 input, u32 thread, u32 session)
 
 static void touch_wait(u32 handled)
 {
-  DWORD ms = carplay_live != CARPLAY_LIVE_ACTIVE ? 200u : (handled != load_seq() ? PRESS_RETRY_MS : 16u);
-  if (ev_touch) WaitForSingleObject(ev_touch, ms);
-  else Sleep(ms);
+  WaitForSingleObject(ev_touch, carplay_live != CARPLAY_LIVE_ACTIVE ? INFINITE : handled != load_seq() ? PRESS_RETRY_MS : 16u);
 }
 
 static DWORD touch_worker(void *unused)
@@ -174,10 +172,11 @@ static DWORD touch_worker(void *unused)
   u32 seen = 0, handled = 0, before = 0, last_sent = 0, picture = 0;
   (void)unused;
   sys_touch_stack(4);
-  for (; !*g_ending; touch_wait(handled)) {
+  for (;; touch_wait(handled)) {
     u32 hdr[5] = { 0 }, now = GetTickCount();
     int (*notify)(BYTE, const u32 *, u32) = __atomic_load_n(&notify_touch, __ATOMIC_ACQUIRE);
-    if (carplay_link == CARPLAY_LINK_READY && dipo_st.session <= 1) {
+    if (touch_forget) {
+      touch_forget = 0;
       prefix.count = 0;
       retained = 0;
     }
@@ -287,15 +286,18 @@ static DWORD touch_worker(void *unused)
     retained = 0;
     notify(1, &hist[from].finger, (u16)hist[from].time);
   }
-  return 0;
 }
 
-int touch_start(const volatile int *ending_flag, const volatile u32 *live_since_ptr)
+int touch_start(const volatile u32 *live_since_ptr)
 {
-  g_ending = ending_flag;
   g_live_since = live_since_ptr;
   if (!ev_touch) ev_touch = CreateEventW(0, 0, 0, 0);
-  return sys_spawn_thread(touch_worker, 0, 249);
+  return ev_touch && sys_spawn_thread(touch_worker, 0, 249);
+}
+
+void touch_wake(void)
+{
+  SetEvent(ev_touch);
 }
 
 void touch_on_press(u32 point)
@@ -307,5 +309,5 @@ void touch_on_press(u32 point)
   __atomic_store_n(&press->point, point, __ATOMIC_RELAXED);
   __atomic_store_n(&press->picture, *g_live_since, __ATOMIC_RELAXED);
   __atomic_store_n(&press_seq, seq, __ATOMIC_RELEASE);
-  if (ev_touch) SetEvent(ev_touch);
+  touch_wake();
 }

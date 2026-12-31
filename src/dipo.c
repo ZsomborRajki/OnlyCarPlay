@@ -782,7 +782,10 @@ int dipo_poll(int refused, int recheck)
   }
   carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo || handoff_screen;
   __sync_synchronize();
-  if (dipo_st.session <= 1) unanswered_start = 0;
+  if (dipo_st.session <= 1) {
+    unanswered_start = 0;
+    touch_forget = 1;
+  }
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
   carplay_link = refused ? CARPLAY_LINK_CLOSED : phone ? CARPLAY_LINK_PHONE : dipo_st.client ? CARPLAY_LINK_READY : CARPLAY_LINK_NONE;

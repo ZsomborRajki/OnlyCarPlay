@@ -847,6 +847,12 @@ static int follow_usb(u32 now)
   return 0;
 }
 
+static void set_live(void)
+{
+  carplay_live = CARPLAY_LIVE_ACTIVE;
+  touch_wake();
+}
+
 static void show_picture(u32 now, u32 seq)
 {
   dipo_confirm_start();
@@ -862,8 +868,8 @@ static void show_picture(u32 now, u32 seq)
     live_since = now;
     covered_at = 0;
     decoder_set_cover_ts(0);
+    set_live();
   }
-  carplay_live = CARPLAY_LIVE_ACTIVE;
   if (now - since > 5000) tries = retry_ms = 0;
 }
 
@@ -879,8 +885,7 @@ static void play(u32 now)
     if (synced == DIPO_UNAVAILABLE) phone_missed();
     else if (synced == DIPO_COVERED) looked = now - 250;
     if (synced <= 0) return;
-    if (resume_picture && have_picture && dipo_st.stream && !ring_needs_sps() && !ring_was_lost() && !decoder_failed)
-      carplay_live = CARPLAY_LIVE_ACTIVE;
+    if (resume_picture && have_picture && dipo_st.stream && !ring_needs_sps() && !ring_was_lost() && !decoder_failed) set_live();
   }
   if (fresh && carplay_w && !ring_needs_sps()) {
     if (usb_phase == USB_ADOPTING && (!allow_prevention() || !dipo_usb_ready(1))) {
@@ -1010,7 +1015,7 @@ void carplay_enable(void)
 {
   if (shell_ready) return;
   if (!worker_started) worker_started = sys_spawn_thread(carplay_worker, 128 * 1024, 249);
-  if (!worker_started || !touch_start(&ending, &live_since)) return;
+  if (!worker_started || !touch_start(&live_since)) return;
   __atomic_store_n(&shell_ready, 1, __ATOMIC_RELEASE);
   ring_wake();
 }
