@@ -199,6 +199,15 @@ static void direct_maybe_return(int slot)
   SetEvent(ev_filled);
 }
 
+static void gpu_done_locked(u32 mask)
+{
+  u32 cleared = direct_gpu_busy & mask;
+  direct_gpu_busy &= ~mask;
+  for (int k = 0; cleared; k++, cleared >>= 1) {
+    if (cleared & 1u) direct_maybe_return(k);
+  }
+}
+
 static int find_out_buf(const omx_buf *b)
 {
   for (int i = 0; i < direct_count; i++) {
@@ -711,15 +720,8 @@ void decoder_release_gl(int ok, int gpu_slot)
     return;
   }
   rendering = 0;
-  if (gpu_slot >= 0 && gpu_slot < MAX_BUFS) {
-    direct_gpu_busy |= 1u << (unsigned)gpu_slot;
-  } else if (gpu_slot == -2 && direct_gpu_busy) {
-    u32 cleared = direct_gpu_busy;
-    direct_gpu_busy = 0;
-    for (int k = 0; cleared; k++, cleared >>= 1) {
-      if (cleared & 1u) direct_maybe_return(k);
-    }
-  }
+  if (gpu_slot >= 0) direct_gpu_busy |= 1u << (unsigned)gpu_slot;
+  else if (gpu_slot == -2) gpu_done_locked(~0u);
   sys_lock_leave(&dec_lock);
 }
 
@@ -727,13 +729,7 @@ void decoder_direct_gpu_done(u32 gen, u32 mask)
 {
   if (!threads_ready || !mask) return;
   sys_lock_enter(&dec_lock);
-  if (capture_on && gen == direct_gen) {
-    u32 cleared = direct_gpu_busy & mask;
-    direct_gpu_busy &= ~cleared;
-    for (int k = 0; cleared; k++, cleared >>= 1) {
-      if (cleared & 1u) direct_maybe_return(k);
-    }
-  }
+  if (capture_on && gen == direct_gen) gpu_done_locked(mask);
   sys_lock_leave(&dec_lock);
 }
 
