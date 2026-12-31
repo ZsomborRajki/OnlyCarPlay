@@ -57,7 +57,8 @@ enum {
   MAX_BUFS = DECODER_MAX_DIRECT,
   OUT_QUEUE = 64,
   REFILL_RETRIES = 3,
-  DIRECT_EXTRA = 4
+  DIRECT_EXTRA = 4,
+  KEY_HEADERS = 2048
 };
 
 typedef struct { u32 w, h; } stream_spec;
@@ -72,11 +73,11 @@ volatile unsigned decoder_frames;
 volatile int decoder_failed;
 
 typedef struct {
-  u8 *buf;
+  u8 *block, *buf;
   u32 len, cap, ts;
   int is_idr, has_config;
 } dec_item;
-static dec_item queue[QUEUE_SLOTS];
+static dec_item queue[QUEUE_SLOTS], incoming;
 static volatile u32 q_in, q_out;
 
 static u32 frame_ts[MAX_BUFS];
@@ -801,15 +802,17 @@ int decoder_start(int w, int h)
   return 1;
 }
 
-static u8 *reserve_slot_buf(u8 *buf, u32 *cap, u32 len)
+u8 *decoder_buffer(u32 front, u32 len)
 {
-  if (*cap < len) {
+  front += KEY_HEADERS;
+  len += front;
+  if (incoming.cap < len) {
     u32 want = (len + 65536u) & ~65535u;
-    if (buf) ihu_free(buf);
-    buf = LocalAlloc(LMEM_FIXED, want);
-    *cap = buf ? want : 0;
+    if (incoming.block) ihu_free(incoming.block);
+    incoming.block = LocalAlloc(LMEM_FIXED, want);
+    incoming.cap = incoming.block ? want : 0;
   }
-  return buf;
+  return incoming.block ? incoming.block + front : 0;
 }
 
 static u32 trimmed_headers(u32 from, u32 end, const u8 *data, u32 len, u32 prior_len, u8 *headers, u32 *insert_at)
@@ -825,13 +828,11 @@ static u32 trimmed_headers(u32 from, u32 end, const u8 *data, u32 len, u32 prior
   return h264_key_headers(&trimmed, data + prior_len, len - prior_len, headers, insert_at);
 }
 
-void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len)
+void decoder_push(u8 *data, u32 len, u32 ts, int is_idr, int has_config, u32 prior_len)
 {
-  static u8 headers[H264_CONFIG_CAP];
-  u8 *buf;
-  u32 idx, cap, first, end;
+  static u8 headers[KEY_HEADERS];
   sys_lock_enter(&dec_lock);
-  end = q_in;
+  u32 end = q_in;
   if (running && is_idr && q_in - q_out > 1) {
     u32 keep = q_out + 1;
     if (!has_config && !prior_len) {
@@ -858,10 +859,7 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u
     sys_lock_leave(&dec_lock);
     return;
   }
-  first = q_in;
-  idx = first % QUEUE_SLOTS;
-  buf = queue[idx].buf;
-  cap = queue[idx].cap;
+  u32 first = q_in;
   sys_lock_leave(&dec_lock);
 
   u32 insert_at = 0;
@@ -869,30 +867,20 @@ void decoder_push(const u8 *data, u32 len, u32 ts, int is_idr, int has_config, u
               trimmed_headers(first, end, data, len, prior_len, headers, &insert_at);
   data += prior_len;
   len -= prior_len;
-  buf = reserve_slot_buf(buf, &cap, len + extra);
-  if (buf) {
-    if (extra) {
-      if (insert_at) sys_copy(buf, data, insert_at);
-      sys_copy(buf + insert_at, headers, extra);
-      sys_copy(buf + insert_at + extra, data + insert_at, len - insert_at);
-      len += extra;
-      has_config = 1;
-    } else {
-      sys_copy(buf, data, len);
-    }
+  if (extra) {
+    data -= extra;
+    len += extra;
+    memmove(data, data + extra, insert_at);
+    sys_copy(data + insert_at, headers, extra);
+    has_config = 1;
   }
 
-  int pushed = 0;
   sys_lock_enter(&dec_lock);
-  queue[idx].buf = buf;
-  queue[idx].cap = cap;
-  if (running && cap >= len) {
-    queue[idx].len = len;
-    queue[idx].ts = ts;
-    queue[idx].is_idr = is_idr;
-    queue[idx].has_config = has_config;
-    q_in++;
-    pushed = 1;
+  int pushed = running;
+  if (pushed) {
+    dec_item *slot = &queue[q_in++ % QUEUE_SLOTS], spare = *slot;
+    *slot = (dec_item){ incoming.block, data, len, incoming.cap, ts, is_idr, has_config };
+    incoming = spare;
   }
   sys_lock_leave(&dec_lock);
   if (pushed) SetEvent(ev_work);

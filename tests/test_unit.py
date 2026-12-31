@@ -128,7 +128,7 @@ STORIES = [
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
     "backlog_splitcfg_short", "backlog_recovery_trim", "backlog_recovery_scan",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
-    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs",
+    "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs", "backlog_slow_copy",
     "clusterunknown", "clusterdtdretry", "clusterdtdlimit",
     "slowrelease", "restore_tile", "restore_camera", "lateuiimport", "fastersteady", "es2", "renderloop", "renderloop_absent",
     "guardaud", "guardannex", "guardstock", "guardunknown", "guardshort",
@@ -558,9 +558,10 @@ class Decoder:
     use = ""
     failing = {"decoderretry": "decoder", "pictureretry": "pictures", "eventretry": "first event",
                "workretry": "work event", "omxretry": "handle", "bufferfail": "free",
-               "handlefail": "release", "deinitfail": "deinit"}.get(STORY)
+               "handlefail": "release", "deinitfail": "deinit", "allocation_recovery": "ring event"}.get(STORY)
     starts = {"decoder": 0, "pictures": 0}
     submit = preempt = None
+    copy_ms = 0
     event_count = 0
     transition_delay = 0
     refill = None
@@ -669,6 +670,8 @@ def on_call(_uc, at, _size, _):
         work["copied"] += count
         if work_profile:
             work_profile.copies[current, "system", uc.reg_read(UC_ARM_REG_LR), count] += 1
+        if Decoder.copy_ms and any(u32(b + 8) == dst for b in Decoder.buffers[0]):
+            return pause("slow copy", now + Decoder.copy_ms, then=lambda: uc.mem_write(dst, bytes(uc.mem_read(src, count))) or dst)
         uc.mem_write(dst, bytes(uc.mem_read(src, count)))
         if Direct.direct_draws > 0 and count == 748:
             Direct.memcpy_after_direct += 1
@@ -676,7 +679,7 @@ def on_call(_uc, at, _size, _):
     elif n == "Sleep":
         return pause("Sleep", now + max(1, arg(0)))
     elif n == "CreateEventW":
-        fail = False
+        fail = bool(arg(3)) and wstr(arg(3)) == "DIPOQUEUEEVENT" and Decoder.fail_once("ring event")
         if not arg(3) and "DIPOQUEUEMEM" in files.values():
             Decoder.event_count += 1
             if Decoder.event_count in (1, 4):
@@ -8705,7 +8708,7 @@ def backlog_boundary():
             Decoder.preempt = worker
             advance(50)
             assert Decoder.preempt is None and worker.wake == NEVER
-            profile.fail_local = "queue"
+            profile.fail_local = 131072
             send(idr + b"z" * 70000)
             advance(50)
             assert not profile.fail_local
@@ -9044,6 +9047,16 @@ def backlog_splitcfg_multi_idr():
           fed_b and not fed_a and props["pictureHeight"] == 480 and
           drawn["at"] == place_of(10, 244, 748, 480) and Car.says == [3] and Car.lost == 0,
           (fed_b, fed_a, props["pictureHeight"], drawn.get("at"), Car.says, Car.lost))
+
+
+def backlog_slow_copy():
+    connected()
+    live()
+    Decoder.copy_ms = 80
+    advance(3000)
+    check("a picture stays whole while it is copied for the decoder and newer ones arrive",
+          len(Decoder.given) > 30 and all(d in Car.sent for d in Decoder.given) and Car.lost == 0,
+          (len(Decoder.given), sum(d not in Car.sent for d in Decoder.given), Car.lost))
 
 
 def backlog_recovery_trim():
@@ -12188,15 +12201,14 @@ def allocations():
         live()
         advance(1000)
         if session > 1:
-            check("no repeated ring or queue allocations",
-                  not profile.created["ring"] and not profile.created["queue"], profile.created)
-        expected = 0x70800 + 8192 + 24 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
+            check("no repeated queue allocations", not profile.created["queue"], profile.created)
+        expected = 25 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
         expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
               profile.peak == sum(profile.live.values()) == expected, profile.peak)
         warm = profile.report(session, "startup")
         check("full decoder pools, warmed queue and no surfaces without a map",
-              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 24 and warm["ring"] == 1
+              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 25
               and not warm["plane"] and Cluster.restored()
               and 0 < warm["image"] <= 8, warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
@@ -12220,8 +12232,8 @@ def allocations():
             place(3)
         advance(1500)
         stopped = profile.report(session, "stopped")
-        check("only warmed slots, ring and shell objects remain",
-              stopped == {"ring": 1, "queue": 24, "other": 4} and Decoder.freed == session
+        check("only warmed slots and shell objects remain",
+              stopped == {"queue": 25, "other": 4} and Decoder.freed == session
               and not any(Decoder.buffers.values()) and not Direct.textures and Cluster.restored(), stopped)
         cpu = profile.live.copy()
         if retained is None:
@@ -12230,7 +12242,7 @@ def allocations():
             check("no growth of retained CPU buffers across reconnects", cpu == retained)
     lose_context()
     check("no GL storage remains after final context loss",
-          profile.report(3, "invalidated") == {"queue": 24, "ring": 1, "other": 4})
+          profile.report(3, "invalidated") == {"queue": 25, "other": 4})
 
 
 def allocations8():
@@ -12240,28 +12252,29 @@ def allocations8():
 
 
 def allocation_recovery():
-    profile.fail_local = "ring"
     connected()
     advance(1800)
     check("failed ring setup leaves only the four app objects and never starts the decoder",
-          not profile.fail_local and props["live"] == -1 and not Decoder.use
+          not Decoder.failing and props["live"] == -1 and not Decoder.use
           and profile.counts() == {"other": 4}, (props, profile.live))
 
+    profile.fail_local = 65536
     live()
     advance(500)
+    check("a refused first buffer does not stop the start", not profile.fail_local and props["live"] == 2, props)
     before = drawn["n"]
-    profile.fail_local = "queue"
+    profile.fail_local = 131072
     large = b"\x21" + b"\x33" * 70000
     Car.write(struct.pack("<Q", 0), struct.pack(">I", len(large)) + large)
     advance(1000)
     check("failed queue growth drops the large packet and recovers full capacity",
           not profile.fail_local and all(large not in packet for packet in Decoder.given)
-          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 24
+          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 25
           and not Decoder.freed, (props, profile.live))
     place(3)
     advance(1500)
     check("clean stop after allocation failures", Decoder.freed == 1 and Cluster.restored()
-          and profile.counts() == {"ring": 1, "queue": 24, "other": 4}, profile.live)
+          and profile.counts() == {"queue": 25, "other": 4}, profile.live)
 
     place(4)
     live()
@@ -12275,7 +12288,7 @@ def allocation_recovery():
     place(3)
     advance(1500)
     check("the larger slot is retained after cleanup",
-          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 24
+          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 25
           and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
 
 
