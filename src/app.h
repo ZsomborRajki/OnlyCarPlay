@@ -150,6 +150,10 @@ void cluster_emergency_restore(void);
 int cluster_released(void);
 int cluster_shutdown(u32 start);
 
+int song_init(void);
+int song_poll(int shown, u32 now);
+void song_emergency_restore(void);
+
 void dipo_emergency_restore(void);
 
 #ifdef __cplusplus
