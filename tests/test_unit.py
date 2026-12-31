@@ -55,7 +55,7 @@ STORIES = [
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
-    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
+    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "touchorder",
@@ -10029,6 +10029,66 @@ def reconnect_leaves():
     full_again()
     advance(5000)
     check("nothing is ended a second time", [c[0] for c in Library.calls].count("stop") == 1, Library.calls)
+
+
+def reconnect_late():
+    there_before()
+    ends()
+    advance(200)
+    Car.unplug()
+    advance(29200)
+    Library.plug()
+    for _ in range(40):
+        advance(50)
+        check("an adapter that is back just before the half minute is not called lost", props["reconnecting"] != 2, props)
+    full_again()
+
+
+def reconnect_small():
+    there_before()
+    ends()
+    advance(200)
+    Car.unplug()
+    advance(5000)
+    lead = Car.connect
+    Car.connect = lambda session=4: (Car.put(Car.TOLD + 0x18, *Car.UNIT[:4]), Car.put(Car.CLIENT + 0x160, *Car.UNIT), lead(session))
+    Library.plug()
+    for _ in range(2):
+        advance(20000)
+        check("it came back small, and is not ended again", props["pictureHeight"] == 480 and [c[0] for c in Library.calls].count("stop") == 1, (props, Library.calls))
+        place(3)
+        advance(3000)
+        place(4)
+
+
+def reconnect_page():
+    start(before=lambda: (Car.connect(), Library.runs()), wait_ms=900)
+    Car.event(lambda: Car.said(3))
+    advance(1000)
+    place(4)
+    advance(300)
+    check("the car's own page still has CarPlay", not Library.calls and props["live"] != 2, (Library.calls, props))
+    Car.event(lambda: Car.said(6))
+    ends()
+    begins()
+    full_again()
+
+
+def reconnect_new_dipo():
+    there_before()
+    ends()
+    advance(200)
+    Car.unplug()
+    advance(3000)
+    Car.ends()
+    advance(2000)
+    Car.starts()
+    Car.connect()
+    Library.runs()
+    Library.calls.clear()
+    ends(20000)
+    begins()
+    full_again()
 
 
 def reconnect_unplug():

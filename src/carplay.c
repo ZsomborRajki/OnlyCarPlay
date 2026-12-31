@@ -281,7 +281,6 @@ static void leave_adapter(void)
 
 static void give_back_sizes(void)
 {
-  if (carplay_size == 2 && dipo_st.session > 2) reconnect_full();
   if (!ready || !restore_sizes()) mark_restore_failed();
   else carplay_size = dipo_resized = 0;
 }

@@ -3,7 +3,7 @@
 #include "into.h"
 #include "reconnect.h"
 
-enum { STEP_MS = 32000, AWAIT_MS = 30000, CALLS_AT = 0x120 };
+enum { STEP_MS = 32000, AWAIT_MS = 30000, COMES_MS = 45000, NOT_NOW_MS = 3000, CALLS_AT = 0x120 };
 enum { BACK = 10, LOST, CUT_SHORT, STRANGE, NO_MARK, NOT_LED, NOT_HEARD, NOT_NOW, CALL, NO_CODE, FULL };
 
 static const u32 CODE_SUM = 0x4D176A4E;
@@ -11,7 +11,7 @@ static const into_code CODE[] = { { 0x723E8, 383 }, { 0x774C8, 229 }, { 0x79C00,
 
 volatile int reconnect_runs;
 volatile u32 reconnect_step;
-static int tried, off;
+static int tried, off, marked;
 static u32 since;
 static wchar_t mark[320];
 
@@ -42,11 +42,6 @@ static int lead_button(u32 to)
   return dipo_write_u32(DIPO_KEY, to) && dipo_u32(DIPO_KEY) == to;
 }
 
-void reconnect_full(void)
-{
-  if (into_at) dipo_write_u32(INSIDE(into_at, full_session), dipo_u32(dipo_st.client + CLIENT_SESSION));
-}
-
 static u32 begin(void)
 {
   u32 lib = dipo_u32(INSIDE(into_at, lib)), own = lib + LIB_BUTTON, ours = INSIDE(into_at, thunk[HOOK_BUTTON]);
@@ -74,8 +69,13 @@ int reconnect_due(u32 now)
 {
   if (reconnect_runs == RECONNECT_ACTS) return 1;
   if (tried || off || !dipo_connect_ready(now)) return 0;
+  u32 was = reconnect_step;
   reconnect_step = !into_at ? NO_CODE : dipo_st.stream || dipo_st.owner != OWNER_CAR ||
                    (dipo_st.status != SAID_MEDIA && dipo_st.status != SAID_OTHER) ? NOT_NOW : in_a_call() ? CALL : AGAIN_NO;
+  if (reconnect_step == NOT_NOW) {
+    if (was != NOT_NOW) since = now;
+    return now - since < NOT_NOW_MS;
+  }
   if (reconnect_step) return 0;
   tried = 1;
   reconnect_runs = RECONNECT_ACTS;
@@ -90,12 +90,15 @@ void reconnect_poll(u32 now)
 {
   u32 step, session = dipo_st.session;
   if (session <= 1) tried = 0;
+  if (session <= 2) marked = 0;
+  else if (session == 4 && !marked && carplay_size == 2 && into_at)
+    marked = dipo_write_u32(INSIDE(into_at, full_session), dipo_u32(dipo_st.client + CLIENT_SESSION));
   if (reconnect_runs != RECONNECT_ACTS) {
     if (session == 3 || session == 4) {
       if (reconnect_runs) tried = 1;
       reconnect_runs = 0;
     } else if (session <= 1 && reconnect_runs == RECONNECT_FAILED) reconnect_runs = 0;
-    else if (reconnect_runs == RECONNECT_AWAITS && now - since >= AWAIT_MS) reconnect_runs = session > 1 ? RECONNECT_FAILED : 0;
+    else if (reconnect_runs == RECONNECT_AWAITS && now - since >= (session > 1 ? COMES_MS : AWAIT_MS)) reconnect_runs = session > 1 ? RECONNECT_FAILED : 0;
     return;
   }
   if (!dipo_read(INSIDE(into_at, again), &step, sizeof step)) return;
@@ -113,8 +116,9 @@ void reconnect_poll(u32 now)
 
 void reconnect_gone(void)
 {
-  if (!reconnect_runs) return;
-  reconnect_runs = 0;
-  reconnect_step = LOST;
-  off = 1;
+  if (reconnect_runs == RECONNECT_ACTS) {
+    reconnect_step = LOST;
+    off = 1;
+  }
+  reconnect_runs = marked = 0;
 }
