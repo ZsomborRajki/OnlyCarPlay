@@ -281,7 +281,7 @@ static u32 mean(const spread *s) { return s->n ? s->sum / s->n : 0; }
 
 static u32 share_of(const spread *s, u32 percent)
 {
-  u32 want = s->n / 100 * percent + s->n % 100 * percent / 100, had = 0, i = 0;
+  u32 want = s->n * percent / 100, had = 0, i = 0;
   while (i < BINS - 1 && (had += s->bin[i]) <= want) i++;
   return i < BINS - 1 ? i : s->most;
 }
@@ -896,16 +896,14 @@ static void line(const char *name, u32 v)
   number(v, 0, 0);
 }
 
-static u32 rate10(u32 n, u32 ms) { return ms < 10000 || n < 400000 ? n * 10000 / ms : n / (ms / 10000); }
-
-static u32 per_mille(u32 part, u32 all) { return !all ? 0 : part > 4000000 ? part / (all / 1000 ? all / 1000 : 1) : part * 1000 / all; }
+static u32 share(u32 part, u32 times, u32 all) { return all ? (u32)((double)part * times / all) : 0; }
 
 static void put_spread(const char *name, const spread *s)
 {
   if (!s->n) return;
   put("  ");
   put_wide(name, 20);
-  number(s->sum > 400000000u ? s->sum / s->n * 10 : s->sum * 10 / s->n, 7, 1);
+  number(share(s->sum, 10, s->n), 7, 1);
   number(share_of(s, 50), 6, 0);
   number(share_of(s, 95), 6, 0);
   number(share_of(s, 99), 6, 0);
@@ -927,21 +925,21 @@ static void put_pace(int m)
   if (m >= FULL) {
     number(p->arrived, 0, 0);
     put(" (");
-    number(rate10(p->arrived, p->ms), 0, 1);
+    number(share(p->arrived, 10000, p->ms), 0, 1);
     line("/s), decoded ", p->decoded);
     line(", shown ", p->shown);
     put(" (");
-    number(rate10(p->shown, p->ms), 0, 1);
+    number(share(p->shown, 10000, p->ms), 0, 1);
     line("/s), decoded but never shown ", p->skipped);
     put(" (");
-    number(per_mille(p->skipped, p->skipped + p->shown), 0, 1);
+    number(share(p->skipped, 1000, p->skipped + p->shown), 0, 1);
     line("%), drawn again ", p->redrawn);
     line(", key pictures ", p->keys);
     put("\r\n  map pictures ");
   }
   number(p->flips, 0, 0);
   put(" (");
-  number(rate10(p->flips, p->ms), 0, 1);
+  number(share(p->flips, 10000, p->ms), 0, 1);
   put("/s)\r\n");
   if (p->came.n || p->flip.n) put("  ms                     mean   half   95%   99%  most\r\n");
   put_spread("between arrivals", &p->came);
@@ -960,9 +958,9 @@ static void put_pace(int m)
     put("    ");
     put_wide(STEP[i].name, 10);
     number(n, 8, 0);
-    number(per_mille(n, p->gap.n), 7, 1);
+    number(share(n, 1000, p->gap.n), 7, 1);
     put("% ");
-    for (u32 bar = per_mille(n, p->gap.n) / 25; bar; bar--) put("#");
+    for (u32 bar = share(n, 1000, p->gap.n) / 25; bar; bar--) put("#");
     put("\r\n");
   }
   line("  gaps of 3 refreshes and more: from the phone ", p->source[FROM_PHONE]);
@@ -973,13 +971,12 @@ static void put_pace(int m)
 
 static u32 row_share(const cost *r, int m)
 {
-  u32 units = r->units[m], ms = units > ~0u / 64 ? units / 625 * 64 : units * 64 / 625;
-  return per_mille(ms, paces[m].swept);
+  return share(share(r->units[m], 64, 625), 1000, paces[m].swept);
 }
 
-static void put_share(int m, u32 share)
+static void put_share(int m, u32 part)
 {
-  if (paces[m].swept) number(share, 9, 1);
+  if (paces[m].swept) number(part, 9, 1);
   else put("        -");
 }
 
@@ -1014,7 +1011,7 @@ static void put_costs(void)
   for (u32 i = 0; i < smaller(cores, CORES) && os.idle; i++) {
     line("  core ", i);
     put(" idle                               ");
-    for (int m = 0; m < MODES; m++) put_share(m, per_mille(paces[m].idle[i], paces[m].swept));
+    for (int m = 0; m < MODES; m++) put_share(m, share(paces[m].idle[i], 1000, paces[m].swept));
     put("\r\n");
   }
   for (int single = 1; single >= 0; single--) {
@@ -1068,7 +1065,7 @@ static void put_spots(int m)
     if (best == SPOTS) break;
     limit = spots[best].weight;
     last = best;
-    number(per_mille(limit, all), 7, 1);
+    number(share(limit, 1000, all), 7, 1);
     put("%  ");
     put_place(spots[best].where);
     if (spots[best].where >= IN_LIBRARY && spots[best].from < IN_LIBRARY) {
