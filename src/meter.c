@@ -44,8 +44,8 @@ static const char *const MODE_NAMES[MODES] = { "no app", "waiting", "hidden", "h
 
 #define MEMBER(type, name, args, dll, symbol) type (*name) args;
 static struct { SYSTEM(MEMBER) } os;
-#define ENTRY(type, name, args, dll, symbol) { (void **)&os.name, dll, symbol },
-static const struct { void **at; const char *dll, *symbol; } SYSTEM_NAMES[] = { SYSTEM(ENTRY) };
+#define ENTRY(type, name, args, dll, symbol) { (void **)&os.name, L"" dll, L"" symbol, symbol },
+static const struct { void **at; const wchar_t *dll, *symbol; const char *name; } SYSTEM_NAMES[] = { SYSTEM(ENTRY) };
 
 #define STATES(X) \
   X(clock) X(app) X(dipo) X(link) X(live) X(layout) X(visible) X(changing) X(usb) X(camera) X(covered) X(wanted) X(active) X(failed) \
@@ -110,12 +110,11 @@ static u32 smaller(u32 a, u32 b) { return a < b ? a : b; }
 
 static int is_steady(u32 now) { return now - mode_since >= STEADY_MS; }
 
-static int ascii(char *to, const wchar_t *from)
+static void ascii(char *to, const wchar_t *from)
 {
   int n = 0;
   for (; n < NAME - 1 && from[n]; n++) to[n] = from[n] > ' ' && from[n] < 127 ? (char)from[n] : '?';
   to[n] = 0;
-  return n;
 }
 
 static int same_name(const wchar_t *a, const wchar_t *b)
@@ -130,13 +129,8 @@ static int same_name(const wchar_t *a, const wchar_t *b)
 static void find_system(void)
 {
   for (u32 i = 0; i < COUNT(SYSTEM_NAMES); i++) {
-    wchar_t dll[32], symbol[40];
-    u32 k = 0;
-    do dll[k] = (wchar_t)SYSTEM_NAMES[i].dll[k]; while (SYSTEM_NAMES[i].dll[k++]);
-    k = 0;
-    do symbol[k] = (wchar_t)SYSTEM_NAMES[i].symbol[k]; while (SYSTEM_NAMES[i].symbol[k++]);
-    HANDLE h = LoadLibraryW(dll);
-    *SYSTEM_NAMES[i].at = h ? GetProcAddressW(h, symbol) : 0;
+    HANDLE h = LoadLibraryW(SYSTEM_NAMES[i].dll);
+    *SYSTEM_NAMES[i].at = h ? GetProcAddressW(h, SYSTEM_NAMES[i].symbol) : 0;
   }
 }
 
@@ -487,7 +481,6 @@ static void look_menu(u32 client, u32 now)
   }
   if (queue) note(S_menu, (int)(queue->data[0] ? 100 + queue->data[0] : queue->data[1]), now);
 }
-
 
 static void look_inside(u32 client, u32 now)
 {
@@ -875,6 +868,12 @@ static void number(u32 v, int width, int tenths)
   put(t + n);
 }
 
+static void number_signed(int v)
+{
+  if (v < 0) put("-");
+  number((u32)(v < 0 ? -v : v), 0, 0);
+}
+
 static void two(u32 v)
 {
   if (v < 10) put("0");
@@ -1079,11 +1078,8 @@ static void put_spots(int m)
 static void put_time(u32 ms_of_day)
 {
   u32 t = ms_of_day % 86400000u;
-  two(t / 3600000);
-  put(":");
-  two(t / 60000 % 60);
-  put(":");
-  two(t / 1000 % 60);
+  if (t < 36000000) put("0");
+  span(t);
   put(t % 1000 < 100 ? t % 1000 < 10 ? ".00" : ".0" : ".");
   number(t % 1000, 0, 0);
 }
@@ -1146,13 +1142,12 @@ static void put_events(void)
     at = e.at;
     put(" ");
     put(STATE_NAMES[e.what]);
+    put(" ");
     if (known[e.what] && e.what != S_gap) {
-      put(was[e.what] < 0 ? " -" : " ");
-      number((u32)(was[e.what] < 0 ? -was[e.what] : was[e.what]), 0, 0);
+      number_signed(was[e.what]);
       put(">");
-    } else put(" ");
-    if (e.value < 0) put("-");
-    number((u32)(e.value < 0 ? -e.value : e.value), 0, 0);
+    }
+    number_signed(e.value);
     known[e.what] = 1;
     was[e.what] = e.value;
   }
@@ -1212,7 +1207,7 @@ static void report(void)
   for (u32 i = 0; i < COUNT(SYSTEM_NAMES); i++) {
     if (*SYSTEM_NAMES[i].at) continue;
     put(" ");
-    put(SYSTEM_NAMES[i].symbol);
+    put(SYSTEM_NAMES[i].name);
     missing++;
   }
   put(missing ? "\r\n" : " nothing is missing\r\n");
