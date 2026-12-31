@@ -6,17 +6,27 @@
     {
       "id": "0x000000E5",
       "name": "iPlayView",
-      "version": "1.7.0",
-      "versionCode": 20,
+      "version": "1.7.1",
+      "versionCode": 21,
       "summary": "Full-screen Apple CarPlay for Sensus IHU 3.2.",
       "author": "ZsomborRajki",
       "ihu": [
         "3.2"
       ],
-      "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.7.0/iPlayView_v1.7.0.vbf",
-      "size": 395157,
-      "sha256": "3333f7c10eeabff50e046cf3d523ce90c6cefbb5a37315cac4c2def7dc0ba9e1",
+      "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.7.1/iPlayView_v1.7.1.vbf",
+      "size": 395764,
+      "sha256": "e006e1b2cc531389f52f0bccd0dab4a6e57ef049ca5d0b55b3490bda48f808a3",
       "versions": [
+        {
+          "version": "1.7.0",
+          "versionCode": 20,
+          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.7.0/iPlayView_v1.7.0.vbf",
+          "size": 395157,
+          "sha256": "3333f7c10eeabff50e046cf3d523ce90c6cefbb5a37315cac4c2def7dc0ba9e1",
+          "ihu": [
+            "3.2"
+          ]
+        },
         {
           "version": "1.6.0",
           "versionCode": 19,
