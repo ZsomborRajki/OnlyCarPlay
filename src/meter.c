@@ -51,7 +51,8 @@ static const struct { void **at; const wchar_t *dll, *symbol; const char *name; 
   X(clock) X(app) X(dipo) X(link) X(live) X(layout) X(visible) X(changing) X(usb) X(camera) X(covered) X(wanted) X(active) X(failed) \
   X(cluster) X(stream) X(map) X(word) X(owner) X(session) X(plays) X(kind) X(ask) X(asknot) X(menu) X(client) X(screen) X(input) \
   X(hook) X(on) X(fingers) X(port) X(data) X(infos) X(sessions) X(asked) X(came) X(ended) \
-  X(sealed) X(stick) X(gap)
+  X(sealed) X(stick) X(gap) \
+  X(size) X(reconnect) X(again) X(state) X(away) X(key)
 #define STATE_ID(name) S_##name,
 enum { STATES(STATE_ID) STATE_COUNT };
 #define STATE_NAME(name) #name,
@@ -61,7 +62,8 @@ static const char *const STATE_NAMES[] = { STATES(STATE_NAME) };
 #define STATE_WORDS(X) \
   X(carplay_link, 1) X(carplay_live, 1) X(carplay_busy, 1) X(app_layout, 1) X(usb_phase, 1) X(camera_back, 1) X(wanted, 1) \
   X(active, 1) X(decoder_failed, 1) X(direct_gpu_busy, 1) X(q_in, 1) X(q_out, 1) \
-  X(frames_in, 1) X(keys_in, 1) X(dev_state, 1) X(last_flip, 1) X(frame_count, 1) X(map_stream, 1) X(active_shell, 1)
+  X(frames_in, 1) X(keys_in, 1) X(dev_state, 1) X(last_flip, 1) X(frame_count, 1) X(map_stream, 1) X(active_shell, 1) \
+  X(carplay_size, 1) X(reconnect_step, 1)
 #define WORD(name, count) u32 name[count];
 static struct { PICTURE_WORDS(WORD) STATE_WORDS(WORD) } in;
 typedef struct { u32 at, count, *to; } field;
@@ -420,6 +422,8 @@ static void look_app(u32 now)
     note(S_visible, flags[SHELL_VISIBLE - SHELL_CHANGING], now);
   }
   note(S_usb, (int)in.usb_phase[0], now);
+  note(S_size, (int)in.carplay_size[0], now);
+  note(S_reconnect, (int)in.reconnect_step[0], now);
   note(S_camera, (int)in.camera_back[0], now);
   note(S_covered, (int)in.carplay_busy[0], now);
   note(S_wanted, (int)in.wanted[0], now);
@@ -516,24 +520,28 @@ static void look_inside(u32 client, u32 now)
   note(S_ended, (int)seen.is.ended, now);
   note(S_sealed, (int)seen.sealed, now);
   note(S_port, seen.port != 0, now);
+  note(S_again, (int)seen.again, now);
+  note(S_key, peek_u32(&dipo, DIPO_KEY) != seen.lib + LIB_BUTTON, now);
 }
 
 static void look_dipo(u32 now)
 {
   static u32 was[3], times[3];
   static const int CHANGED[3] = { S_client, S_screen, S_input };
-  u32 all[25], word;
+  u32 all[25], word[2];
   if (dipo.state != OURS) {
     look_menu(0, now);
     return;
   }
-  if (!peek(&dipo, DIPO_CLIENT, all, DIPO_STREAM - DIPO_CLIENT + 1) || !peek(&dipo, DIPO_STATUS, &word, 4)) {
+  if (!peek(&dipo, DIPO_CLIENT, all, DIPO_STREAM - DIPO_CLIENT + 1) || !peek(&dipo, DIPO_AWAY, word, sizeof word)) {
     drop(&dipo);
     return;
   }
   const u8 *bytes = (const u8 *)all;
   const u32 is[3] = { all[0], all[(DIPO_SCREEN - DIPO_CLIENT) / 4], all[(DIPO_INPUT - DIPO_CLIENT) / 4] };
-  note(S_word, (int)word, now);
+  note(S_away, (int)word[0], now);
+  note(S_word, (int)word[1], now);
+  note(S_state, all[0] ? (int)peek_u32(&dipo, all[0] + CLIENT_STATE) : -1, now);
   note(S_session, (int)all[(DIPO_SESSION - DIPO_CLIENT) / 4], now);
   note(S_plays, bytes[DIPO_STREAM - DIPO_CLIENT], now);
   note(S_kind, (int)all[(DIPO_ASK_KIND - DIPO_CLIENT) / 4], now);

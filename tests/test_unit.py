@@ -55,13 +55,16 @@ STORIES = [
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
+    "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
+    "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "touchorder",
     "touchhistory",
     "library",
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half",
     "setup_read", "setup_write", "setup_room", "setup_hook", "setup_left", "setup_ended", "setup_never", "setup_relaunch", "pinch_exit", "pinch_replaced",
-    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "pinch_update_1_5_0", "pinch_update_1_5_0_ended", "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
+    "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "pinch_update_1_5_0", "pinch_update_1_5_0_ended", "pinch_update_1_5_1", "pinch_update_1_5_1_ended", "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
     "pendingcancel", "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendingcall", "pendinginput", "pendingtimeout",
@@ -119,7 +122,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_update_1_5_1", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -184,7 +187,7 @@ MISSING_RENDERER = {
 MAP_BESIDE = [s for s in STORIES if s.startswith(("usb_gap", "camera_dismiss"))]
 STORIES.extend(s + "_mapped" for s in MAP_BESIDE)
 
-INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "meter"}
+INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "meter", "reconnect_meter"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
@@ -423,7 +426,7 @@ cluster_kind_reads = []
 running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try))?",
     re.I,
 )
 
@@ -999,6 +1002,10 @@ def on_call(_uc, at, _size, _):
         if data is not None:
             uc.mem_write(arg(2), data)
             r = 1
+    elif n == "WriteProcessMemory" and arg(0) == Library.SELF:
+        assert (arg(1), arg(3)) == (Car.CLIENT + 0x160, 16), "the injected code writes to %x" % arg(1)
+        Car.mem[arg(1):arg(1) + 16] = uc.mem_read(arg(2), 16)
+        r = 1
     elif n in Library.CALLS:
         r = Library.CALLS[n]()
         if r is None:
@@ -1094,7 +1101,7 @@ def on_call(_uc, at, _size, _):
     elif n == "WriteProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
-        assert a >= 0xC0000, "it writes into the code: %x" % a
+        assert a >= 0xC0000 or a == Car.KEY_PTR, "it writes into the code: %x" % a
         if Car.lives and STORY != "refused" and a != Car.blocked_write:
             if Car.camera_on_status_restore and a == 0xC2ADC and size == 4 and u32(arg(2)) == 6:
                 Car.camera_on_status_restore = False
@@ -1507,6 +1514,8 @@ class Car:
     blocked_write = None
     blocked_read, failed_reads = None, 0
     SUM = 0x4971FD1F
+    KEY_PTR = 0xBF138
+    AWAY = 0xC2AD8
     STATUS = 0xC2ADC
     CLIENT_PTR = 0xD038C
     SESSION = 0xD0390
@@ -1564,7 +1573,7 @@ class Car:
         for off in range(0x1E000, 0x38000 - 4, 4):
             total = ((total ^ c.get(off)) * 0x01000193) & 0xFFFFFFFF
         c.put(0x38000 - 4, total ^ (c.SUM * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "other" else 1)
-        c.put(c.STATUS, 6)
+        c.put(c.AWAY, 1, 6)
         c.put(c.SCREEN + 0x58, 6)
         c.put(c.CLIENT_PTR, c.CLIENT)
         c.put(c.SESSION, 1)
@@ -1584,13 +1593,14 @@ class Car:
         w32(c.QUEUE, 0x10410, 0x10400, 12, 12, 0)
         w32(c.DATA, 0x11435612, 0x70700, 0x70700, 0, 2)
 
-    def connect():
+    def connect(session=4):
         c = Car
         if not c.get(c.CLIENT + 0x2C):
             w, h, wm, hm, _, rate = struct.unpack_from("<6I", c.mem, c.CLIENT + 0x160)
             c.put(c.TOLD + 0xC, 8, rate, 0, w, h, wm, hm)
             c.put(c.CLIENT + 0x2C, c.TOLD)
         c.size = struct.unpack_from("<2I", c.mem, c.TOLD + 0x18)
+        c.put(c.AWAY, 0)
         if Map.on:
             Library.connect()
         c.put(c.SESSION, 2)
@@ -1600,11 +1610,12 @@ class Car:
         elif STORY == "waitingconnect" or (STORY.startswith("word") and STORY != "wordzero"):
             soon_done.append((now + 300, lambda: c.put(c.SESSION, 4)))
         else:
-            soon_done.append((now + 300, lambda: (c.put(c.SESSION, 4), c.put(c.INPUT + 0x40, 0))))
+            soon_done.append((now + 300, lambda: (c.put(c.SESSION, session), c.put(c.INPUT + 0x40, 0))))
 
     def unplug(session=1):
         if Map.on:
             Library.unplug()
+        Car.put(Car.AWAY, 1)
         Car.put(Car.SESSION, session)
         Car.put(Car.SCREEN + 0x1C, 0)
         Car.stop()
@@ -1648,6 +1659,11 @@ class Car:
             c.woken = True
         if not c.woken:
             return
+        if u32(q + 16) and u32(q + 20) == 2:
+            assert [u32(q + 4 * i) for i in (2, 3, 4, 6, 7)] == [12, 0, 1, 2, 2]
+            c.todo.append(lambda: c.key(4, 0))
+            c.answer()
+            return
         if u32(q + 16):
             assert u32(q + 16) == 1 and (u32(q + 8), u32(q + 12), u32(q + 20)) == (8, 0, 0), "another function: %s" % [u32(q + 4 * i) for i in range(7)]
             v = u32(q + 24)
@@ -1657,10 +1673,7 @@ class Car:
             if v == 6 and c.menu_on_return is not None:
                 c.todo.append(lambda word=c.menu_on_return: c.said(word))
                 c.menu_on_return = None
-            w32(q + 8, 0, 0)
-            w32(q + 16, 4)
-            c.locked = True
-            soon_done.append((now + 2, c.answered))
+            c.answer()
             return
         c.woken = False
         while c.todo and now >= c.busy:
@@ -1670,6 +1683,16 @@ class Car:
     def hum():
         Car.woken = True
         soon_done.append((now + 700, Car.hum))
+
+    def answer():
+        w32(Car.QUEUE + 8, 0, 0)
+        w32(Car.QUEUE + 16, 4)
+        Car.locked = True
+        soon_done.append((now + 2, Car.answered))
+
+    def key(button, state):
+        if Car.phone():
+            Library.enter(Car.get(Car.KEY_PTR), (Car.CLIENT, button, state))
 
     def answered():
         Car.signalled = Car.locked = False
@@ -1990,6 +2013,9 @@ class Library:
     offers = sends = True
     phones = 0
     answers = "map"
+    ended = 0
+    keys, calls = [], []
+    comes, ends_in, session = True, 300, 4
 
     class Data(bytes):
         handle = 0
@@ -2014,6 +2040,15 @@ class Library:
             total = (total ^ u32(cls.LIB + a)) * 0x01000193 & 0xFFFFFFFF
         want = int(re.search(r"CODE_SUM = (0x\w+)", into)[1], 16)
         w32(cls.LIB + words[-1], total ^ (want * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if known else 5)
+        part = (OUT.parents[1] / "src" / "reconnect.c").read_text()
+        words = [int(a, 16) + 4 * k for a, n in re.findall(r"\{ (0x\w+), (\d+) \}", part) for k in range(int(n))]
+        total = 0x811C9DC5
+        for a in words[:-1]:
+            total = (total ^ u32(cls.LIB + a)) * 0x01000193 & 0xFFFFFFFF
+        w32(cls.LIB + words[-1], total ^ (int(re.search(r"CODE_SUM = (0x\w+)", part)[1], 16) * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF))
+        Car.put(Car.KEY_PTR, cls.LIB + cls.at["button"])
+        Car.put(0xD0574, Car.CLIENT + 0x7000)
+        Car.put(Car.CLIENT + 0x7000, Car.CLIENT + 0x7100)
         uc.hook_add(UC_HOOK_CODE, cls.called, begin=cls.LIB, end=cls.LIB + 0x7FFFF)
 
     @classmethod
@@ -2142,6 +2177,11 @@ class Library:
             cls.went_on.append((n, a[:3]))
         elif n in ("copy", "setup"):
             cls.went_on.append((n, a[:3]))
+        elif n == "button":
+            cls.keys.append(tuple(a[1:3]))
+        elif n in ("stop", "start"):
+            assert a[0] == Car.CLIENT
+            r = cls.stop() if n == "stop" else cls.start()
         else:
             assert n in ("list_type", "dict_type", "aes_begin", "aes_end"), n
         uc.reg_write(R[0], r & 0xFFFFFFFF)
@@ -2165,7 +2205,7 @@ class Library:
         before = current
         how = run(t)
         while how != "ended":
-            while not t.on():
+            while t.wake > now and not t.on():
                 other = next((x for x in threads if x.foreign and (x.wake <= now or (x.on and x.on()))), None)
                 assert other, "it waits in the library: " + how
                 resume(other)
@@ -2281,7 +2321,68 @@ class Library:
         soon_done.append((now + 100, picture))
 
     @classmethod
+    def runs(cls, state=2):
+        cls.ended = handle("thread")
+        events[cls.ended] = False
+        Car.put(Car.CLIENT + 4, cls.SESSION)
+        Car.put(Car.CLIENT + 0x50, cls.ended)
+        Car.put(Car.CLIENT + 0x68, state)
+
+    @classmethod
+    def stop(cls):
+        assert current.name == "the library", "only the car's own thread may end a session"
+        cls.calls.append(("stop", now))
+        assert Car.get(Car.CLIENT + 0x68) == 2
+        Car.put(Car.CLIENT + 0x68, 3)
+        soon_done.append((now + cls.ends_in, cls.stopped))
+        return 0
+
+    @classmethod
+    def stopped(cls, session=0):
+        if Car.get(Car.SESSION) > 1:
+            Car.put(Car.SESSION, session or 2)
+            Car.put(Car.SCREEN + 0x1C, 0)
+            Car.stop()
+        cls.phones += 1
+        cls.listens = cls.alive = False
+        for a in (0, 0x2C, 0x68):
+            Car.put(Car.CLIENT + a, 0)
+        w32(cls.LIB + cls.at["client"], 0)
+        events[cls.ended] = True
+
+    @classmethod
+    def start(cls):
+        if Car.get(Car.CLIENT + 0x68) == 1 or u32(cls.LIB + cls.at["client"]):
+            return 0xB
+        cls.calls.append(("start", now))
+        events[cls.ended] = False
+        cls.server()
+        w, h, wm, hm, _, rate = struct.unpack_from("<6I", Car.mem, Car.CLIENT + 0x160)
+        Car.put(Car.TOLD + 0xC, 8, rate, 0, w, h, wm, hm)
+        Car.put(Car.CLIENT + 0x2C, Car.TOLD)
+        Car.put(Car.CLIENT + 0x68, 2)
+        turn = cls.phones
+
+        def comes():
+            if turn != cls.phones or Car.get(Car.AWAY):
+                return
+            if cls.comes:
+                Car.connect(cls.session)
+            else:
+                cls.stopped(5)
+        soon_done.append((now + (1700 if cls.comes else 10000), comes))
+        return 0
+
+    @classmethod
+    def plug(cls):
+        Car.put(Car.AWAY, 0)
+        Car.put(Car.SESSION, 2)
+        cls.start()
+
+    @classmethod
     def unplug(cls):
+        if cls.ended:
+            return cls.stopped()
         cls.phones += 1
         cls.listens = False
         soon_done.append((now + 100, cls.server))
@@ -2604,7 +2705,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
         Car.begin()
         if Library.there:
             Library.server()
-    if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster")) or STORY in (
+    if MAPPED or STORY.startswith(("cluster", "map_", "rival_cluster", "reconnect")) or STORY in (
         "reopen_cluster", "boot_worker_failed", "boot_touch_failed", "autolaunch", "speed", "speed8", "meter", "popupshort", "popupwrap", "unplugcluster",
         "frame_delay", "frame_delay8",
     ):
@@ -9836,9 +9937,320 @@ def pinch_replaced():
     check("and they arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
 
 
+RECONNECT_TRY = HOME + "data\\reconnect.try"
+key_leads_home = lambda: Car.get(Car.KEY_PTR) == Library.LIB + Library.at["button"]
+
+
+def there_before(session=4, state=2, before=lambda: None):
+    start(before=lambda: (Car.connect(session), Library.runs(state), before()), wait_ms=900)
+    check("an iPhone that was there before has the car's size", now_is("car", "size") == (2, 1) and picture_size() == Car.UNIT, props)
+    place(4)
+
+
+def ends(within=9000):
+    ended = until(lambda: Library.calls and not Car.get(Car.CLIENT + 0x68), within)
+    advance(300)
+    check("its session is ended, once, and the page says that it connects", ended and [c[0] for c in Library.calls] == ["stop"] and
+          Car.get(Car.SESSION) == 2 and now_is("car", "reconnecting", "requested") == (1, 1, 1) and os.path.exists(real(RECONNECT_TRY)), (Library.calls, props))
+    check("the car's keys lead where they did", key_leads_home() and not Library.keys, (hex(Car.get(Car.KEY_PTR)), Library.keys))
+
+
+def begins(after=3500, within=5000):
+    check("the next one begins", until(lambda: len(Library.calls) == 2, within) and Library.calls[1][0] == "start" and
+          after <= Library.calls[1][1] - Library.calls[0][1] - Library.ends_in < after + 400, Library.calls)
+
+
+def full_again():
+    check("the picture comes with the full size", until(lambda: now_is("live", "pictureHeight") == (2, 856), 9000) and
+          now_is("car", "size", "reconnecting") == (2, 2, 0) and picture_size() == Car.OURS and told() == Car.OURS[:4], props)
+    check("and nothing is left behind", not os.path.exists(real(RECONNECT_TRY)) and key_leads_home())
+
+
+def as_before(calls=0):
+    check("the small picture comes, as before", until(lambda: now_is("live", "pictureHeight") == (2, 480), 9000) and
+          now_is("car", "size", "reconnecting") == (2, 1, 0), props)
+    advance(5000)
+    check("and it stays", now_is("live", "pictureHeight") == (2, 480) and len(Library.calls) == calls and key_leads_home() and
+          not os.path.exists(real(RECONNECT_TRY)), (Library.calls, props))
+
+
+def reconnect():
+    there_before()
+    ends()
+    begins()
+    full_again()
+    check("the iPhone hears of two fingers and of the driver's map", hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER] and Map.offered())
+    advance(30000)
+    place(3)
+    advance(2000)
+    place(4)
+    advance(5000)
+    check("there is no second time", len(Library.calls) == 2 and props["pictureHeight"] == 856, (Library.calls, props))
+    host_quit()
+    advance(4000)
+    check("the app ends as it should", exit_state.get("rc") == 0, exit_state)
+
+
+def reconnect_adapter():
+    Library.session = 3
+    there_before(session=3)
+    ends()
+    begins()
+    full_again()
+
+
+def reconnect_lost():
+    Library.comes = False
+    there_before()
+    ends()
+    begins()
+    advance(9000)
+    check("the page says for ten seconds that it connects", props["reconnecting"] == 1, props)
+    check("then it asks for the cable", until(lambda: now_is("car", "reconnecting", "requested") == (1, 0, 1), 3000), props)
+    advance(60000)
+    check("and nothing more is tried", len(Library.calls) == 2 and key_leads_home() and not os.path.exists(real(RECONNECT_TRY)), Library.calls)
+    Library.comes = True
+    Car.unplug()
+    advance(3000)
+    Library.plug()
+    full_again()
+
+
+def reconnect_unplug():
+    there_before()
+    ends()
+    advance(1000)
+    Car.unplug()
+    advance(500)
+    check("pulled out in the pause: the page asks for it", now_is("car", "reconnecting", "requested") == (1, 0, 1), props)
+    advance(10000)
+    check("and nothing is begun for nobody", len(Library.calls) == 1, Library.calls)
+    Library.plug()
+    full_again()
+
+
+def reconnect_replug():
+    there_before()
+    ends()
+    advance(1000)
+    Car.unplug()
+    advance(1000)
+    Library.plug()
+    full_again()
+    advance(5000)
+    check("pulled out and put in within the pause: one session begins, the car's own", [c[0] for c in Library.calls] == ["stop", "start"], Library.calls)
+
+
+def reconnect_camera():
+    word, wait = {"reconnect_camera": (0, 8000), "reconnect_call": (1, 60000)}[STORY]
+    there_before()
+    ends()
+    advance(1000)
+    Car.menu(word)
+    if not word:
+        advance(wait)
+        check("the reversing camera comes in the pause and stays alone", len(Library.calls) == 1 and Car.get(Car.STATUS) == 0 and props["covered"] == 1, props)
+        Car.menu(6)
+        check("after it the next session begins", until(lambda: len(Library.calls) == 2, 500), Library.calls)
+    else:
+        check("a call has half a minute, then the next session begins behind it", until(lambda: len(Library.calls) == 2, 40000) and
+              30000 <= Library.calls[1][1] - Library.calls[0][1] - Library.ends_in - 3500 < 30500 and Car.word() == 1 and not Car.says, Library.calls)
+        advance(10000)
+        check("and the call keeps the screen", Car.word() == 1 and not Car.says and props["covered"] == 1, (Car.word(), Car.says))
+        Car.menu(6)
+    full_again()
+
+
+reconnect_call = reconnect_camera
+
+
+def reconnect_covered():
+    there_before(before=lambda: setattr(Car, "answers", False))
+    check("the car's own thread is busy", until(lambda: u32(Car.QUEUE + 16) == 1, 3000), props)
+    Car.put(Car.STATUS, 0)
+    Car.answers = True
+    advance(400)
+    check("the camera came before the key: nothing is ended, and the library gets the key", not Library.calls and Library.keys == [(4, 0)] and key_leads_home(), (Library.calls, Library.keys))
+    Car.put(Car.STATUS, 6)
+    as_before()
+
+
+def reconnect_in_a_call():
+    there_before(before=lambda: Car.put(Car.CLIENT + 0x7100 + 0x120, 0x1000, 0x101C))
+    as_before()
+
+
+def reconnect_closed():
+    there_before()
+    ends()
+    advance(1000)
+    host_quit()
+    advance(1500)
+    check("the app ends in the pause, with the car's sizes", exit_state.get("rc") == 0 and picture_size() == Car.UNIT, exit_state)
+    begins()
+    advance(3000)
+    check("the iPhone is back with the car's size", Car.get(Car.SESSION) == 4 and told() == Car.UNIT[:4] and Car.size[1] == 480)
+    relaunch()
+    place(4)
+    advance(3000)
+    check("the next start leaves it as it is", now_is("pictureHeight", "reconnecting") == (480, 0) and len(Library.calls) == 2, (props, Library.calls))
+
+
+def killed():
+    for t in [t for t in threads if not t.foreign]:
+        threads.remove(t)
+        stacks.append(t.place)
+    timers.clear()
+    owned_mutexes.clear()
+
+
+def reconnect_killed():
+    there_before()
+    ends()
+    advance(1000)
+    check("the next session would have the full size", picture_size() == Car.OURS)
+    killed()
+    begins()
+    advance(3000)
+    check("the app was killed: the iPhone is back with the car's size", Car.get(Car.SESSION) == 4 and picture_size() == Car.UNIT and told() == Car.UNIT[:4] and Car.size[1] == 480)
+    relaunch(killed=True)
+    place(4)
+    as_before(2)
+
+
+def reconnect_restarted():
+    there_before()
+    ends()
+    advance(500)
+    relaunch(killed=True, wait_ms=900)
+    place(4)
+    begins()
+    check("killed and opened again in the pause: the iPhone is back with the full size", until(lambda: now_is("live", "pictureHeight", "size") == (2, 856, 2), 9000), props)
+    check("and hears of two fingers", hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
+    advance(20000)
+    check("nothing more is tried", len(Library.calls) == 2 and not os.path.exists(real(RECONNECT_TRY)), Library.calls)
+
+
+def reconnect_unknown():
+    written = []
+    see = lambda: written.append(Car.get(Car.KEY_PTR)) or soon_done.append((now + 1, see))
+    change = {
+        "reconnect_unknown": lambda: w32(Library.LIB + 0x79C00 + 400, 7),
+        "reconnect_state": lambda: Car.put(Car.CLIENT + 0x68, 1),
+        "reconnect_button": lambda: Car.put(Car.KEY_PTR, Library.LIB + 0x1234),
+    }[STORY]
+    there_before(before=change)
+    see()
+    Library.at["button"] = Car.get(Car.KEY_PTR) - Library.LIB
+    as_before()
+    check("where the keys lead was not touched", len(set(written)) == 1, set(written))
+
+
+reconnect_state = reconnect_button = reconnect_unknown
+
+
+def reconnect_silent():
+    there_before(before=lambda: setattr(Car, "answers", False))
+    advance(5000)
+    check("the car does not take the key: where it leads is as it was", key_leads_home() and not Library.calls, Library.calls)
+    Car.answers = True
+    as_before()
+    check("and it was taken back", not Library.keys, Library.keys)
+
+
+def reconnect_full():
+    connected()
+    Library.runs()
+    live()
+    for _ in range(2):
+        place(3)
+        advance(2000)
+        place(4)
+        advance(6000)
+    check("an iPhone that has the full size is left alone", props["pictureHeight"] == 856 and not Library.calls and key_leads_home(), (props, Library.calls))
+
+
+def reconnect_reopened():
+    reconnect_full()
+    relaunch()
+    place(4)
+    advance(6000)
+    check("also when the app was closed and opened again", props["pictureHeight"] == 856 and not Library.calls and not Library.keys, (props, Library.calls))
+    Car.unplug()
+    advance(2000)
+    host_quit()
+    advance(3000)
+    Library.SESSION += 0x80
+    Library.runs(0)
+    Library.plug()
+    advance(3000)
+    Library.calls.clear()
+    relaunch()
+    check("the next one came while the app was closed", now_is("car", "size") == (2, 1), props)
+    place(4)
+    ends()
+    begins()
+    full_again()
+
+
+def reconnect_key():
+    there_before()
+    lead = Car.key
+    Car.key = lambda *_: (lead(3, 1), lead(4, 1), lead(*_), lead(4, 0))
+    until(lambda: Library.calls, 5000)
+    Car.key = lead
+    check("keys of the car that come meanwhile reach the library", Library.keys == [(3, 1), (4, 1), (4, 0)], Library.keys)
+    Library.keys.clear()
+    ends()
+    begins()
+    full_again()
+
+
+def reconnect_led():
+    there_before(before=lambda: setattr(Car, "answers", False))
+    check("the key is on its way", until(lambda: u32(Car.QUEUE + 16) == 1, 5000) and not key_leads_home())
+    killed()
+    advance(2000)
+    Car.answers = True
+    advance(1000)
+    w32(Car.QUEUE + 16, 0)
+    Car.signalled = True
+    advance(1000)
+    for key in (4, 0), (2, 1), (2, 0):
+        Car.key(*key)
+    check("the app was killed just then: every key reaches the library, and nothing ends", not key_leads_home() and
+          Library.keys == [(4, 0), (4, 0), (2, 1), (2, 0)] and not Library.calls, (Library.keys, Library.calls))
+    relaunch(killed=True)
+    place(4)
+    advance(6000)
+    check("the next start tries nothing", not Library.calls and props["pictureHeight"] == 480, (Library.calls, props))
+    host_quit()
+    advance(3000)
+    relaunch()
+    place(4)
+    Library.keys.clear()
+    ends()
+    begins()
+    full_again()
+
+
+def reconnect_dipo():
+    there_before()
+    ends()
+    advance(1000)
+    Car.ends()
+    advance(3000)
+    check("DiPO.exe ends in the pause", now_is("reconnecting") == (0,), props)
+    Library.ended = 0
+    Car.starts()
+    advance(3000)
+    Car.connect()
+    check("the next one is as after a start of the car", until(lambda: now_is("live", "pictureHeight") == (2, 856), 9000) and len(Library.calls) == 1, props)
+
+
 def leftover(version, killed):
     block, data = Library.ROOM, bytearray(zlib.decompress((Path(__file__).parent / ("inside-%s.z" % version)).read_bytes()))
-    if version == "1.5.0":
+    if version >= "1.5.0":
         thunk, does, switches, on = 596, 676, 12, (killed, killed, 0, killed)
         calls = ("CreateThread", "WaitForSingleObject", "CloseHandle", "GetTickCount", "ReadProcessMemory",
                  "accept", "recv", "closesocket", "ioctlsocket", "select")
@@ -9886,7 +10298,7 @@ def pinch_update():
 
 
 pinch_update_1_3_0 = pinch_update_1_3_0_ended = pinch_update_1_4_0 = pinch_update_1_4_0_ended = pinch_update
-pinch_update_1_5_0 = pinch_update_1_5_0_ended = pinch_update
+pinch_update_1_5_0 = pinch_update_1_5_0_ended = pinch_update_1_5_1 = pinch_update_1_5_1_ended = pinch_update
 
 
 def map_update():
@@ -9902,7 +10314,7 @@ def map_update():
     check("its map still streams into the old block, and the car's own stays on the driver display",
           Library.given > 60 and not Cluster.flips and Library.rooms == 1, (Library.given, len(Cluster.flips), Library.rooms))
     check("CarPlay plays and takes a touch", props["live"] == 2 and pinch_tap(), props)
-    if STORY == "map_update_1_5_0":
+    if STORY != "map_update_1_4_0":
         check("the old block opens no other one", "streams" not in Library.setup(Library.STREAMS))
     Car.unplug()
     advance(1500)
@@ -9913,7 +10325,7 @@ def map_update():
           hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
 
 
-map_update_1_4_0 = map_update_1_5_0 = map_update
+map_update_1_4_0 = map_update_1_5_0 = map_update_1_5_1 = map_update
 
 
 def touchorder():
@@ -12666,7 +13078,7 @@ def speed():
 speed8 = speed
 
 
-def meter():
+def with_meter():
     global beside
     from meter_machine import Meter
 
@@ -12693,9 +13105,38 @@ def meter():
         def may_write(self, path):
             return not path.startswith("\\UH") or path.split("\\")[1] in self.sticks
 
+    beside = Meter(Beside())
+    return beside.unit
+
+
+def meter_report(unit):
+    unit.sticks = ["UH0"]
+    advance(5000)
+    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\iPlayView-meter-"))
+    print(report)
+    return report
+
+
+def reconnect_meter():
+    start(before=lambda: (Car.connect(), Library.runs()), wait_ms=900)
+    unit = with_meter()
+    advance(500)
+    place(4)
+    full_again()
+    advance(2000)
+    timeline = meter_report(unit).split("timeline")[1]
+    for name, steps in (("again", "0>2 2>3 3>5"), ("reconnect", "0>2 2>3 3>5 5>10"), ("state", "2 2>3 3>0 0>2"), ("session", "4 4>2 2>4"),
+                        ("size", "1 1>2"), ("infos", "0>1"), ("sessions", "0>1"), ("menu", "102")):
+        got = " ".join(re.findall(rf" {name} (\S+)", timeline))
+        check(f"the timeline has {name} {steps}", steps in got, got)
+    beside.quit = True
+    advance(4000)
+    check("the meter ends", beside.ended == 0)
+
+
+def meter():
     start(initial_state=3, wait_ms=600)
-    unit = Beside()
-    beside = Meter(unit)
+    unit = with_meter()
     place(4)
     advance(1500)
     Library.sends = False
@@ -12714,10 +13155,7 @@ def meter():
     advance(4000)
     Car.said(6)
     advance(3000)
-    unit.sticks = ["UH0"]
-    advance(5000)
-    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\iPlayView-meter-"))
-    print(report)
+    report = meter_report(unit)
     full = report[report.index("full+map, "):]
     decoded, shown = (int(re.search(k + r" (\d+)", full)[1]) for k in ("decoded", "shown"))
     check("the meter counts the pictures that iPlayView decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))

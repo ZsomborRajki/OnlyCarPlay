@@ -21,6 +21,8 @@ second finger was found by mazzarin: Stormbreaker 0.1.14 (https://github.com/maz
 the second screen is named with its type for wireless adapters was found by ppftt and by BlazingUFO, in the pull
 requests 11 and 12 of CarPlay Core. The handling of a finger that stays in src/touch.c follows CarPlay Core's
 core/carplay.c, and the removal of the two-finger Home gesture is its a62ac742bca98ed83584305b17cd41362e021b88.
+That an iPhone's session can be ended and the next one begun with the cable left in, and how long the pause between
+them has to be, is from CarPlay Core's work for the IHU 3.0; src/reconnect.c and its part of src/inside.c follow it.
 The car's CarPlay library and the iPhone in tests/test_unit.py are ported from its tests, and tests/map.h264 and
 tests/map.txt are its files.
 

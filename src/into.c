@@ -6,6 +6,7 @@
 enum {
   SERVER_COPY = 0x1C,
   SERVER_SESSION = 0x24,
+  MAGIC_1_5_1 = 0x50414D82,
   MAGIC_1_5 = 0x50414D81,
   ON_1_5 = 16,
   MAGIC_1_4 = 0x50414D39,
@@ -15,7 +16,7 @@ enum {
 
 static const u32 LOAD_IP = 0xE59FC000, LOAD_PC = 0xE59FF000;
 static const u32 CODE_SUM = 0xFFAB90C8;
-static const struct { u32 at, words; } CODE[] = {
+static const into_code CODE[] = {
   { 0x10D4, 5 }, { 0x16F4, 13 }, { 0x6B38, 5 }, { 0x7570, 17 }, { 0x8070, 6 }, { 0x15C8C, 5 },
   { 0x15E88, 26 }, { 0x1604C, 8 }, { 0x161DC, 20 }, { 0x74540, 6 }, { 0x74E2C, 4 }, { 0x7956C, 8 },
   { 0x79684, 12 }, { 0x994C, 3 }, { 0x1CA60, 9 }, { 0x1CAD4, 8 }, { 0x1CAF8, 1 }, { 0x1CA5C, 1 },
@@ -50,28 +51,35 @@ static const inside FIRST = {
   .origin_x = "originXPixels",
   .origin_y = "originYPixels",
   .show_ui = "showUI",
+  .app = L"CarPlayCoreOwner",
   .listener = NO_SOCKET,
   .conn = NO_SOCKET
 };
 
 static const char *const DOES_NAME[DOES] = {
-  "CreateThread", "WaitForSingleObject", "CloseHandle", "GetTickCount", "ReadProcessMemory",
-  "accept", "recv", "closesocket", "ioctlsocket", "select"
+  "CreateThread", "WaitForSingleObject", "CloseHandle", "GetTickCount", "ReadProcessMemory", "WriteProcessMemory",
+  "Sleep", "CreateMutexW", "GetLastError", "accept", "recv", "closesocket", "ioctlsocket", "select"
 };
 
 u32 into_at;
 static u32 lib, room;
 static int refused, failures;
 
+int into_same(u32 from, const into_code *code, u32 parts, u32 is)
+{
+  u32 sum = 0x811C9DC5u, words[400];
+  for (; parts--; code++) {
+    if (!dipo_read(from + code->at, words, code->words * 4)) return -1;
+    for (u32 k = 0; k < code->words; k++) sum = (sum ^ words[k]) * 0x01000193u;
+  }
+  return sum == is;
+}
+
 static int known(void)
 {
-  u32 sum = 0x811C9DC5u, words[64];
-  for (u32 i = 0; i < sizeof CODE / sizeof *CODE; i++) {
-    if (!dipo_read(lib + CODE[i].at, words, CODE[i].words * 4)) return 0;
-    for (u32 k = 0; k < CODE[i].words; k++) sum = (sum ^ words[k]) * 0x01000193u;
-  }
-  refused = sum != CODE_SUM;
-  return !refused;
+  int same = into_same(lib, CODE, sizeof CODE / sizeof *CODE, CODE_SUM);
+  if (same >= 0) refused = !same;
+  return same > 0;
 }
 
 static u32 server_now(u32 *hook)
@@ -93,7 +101,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 {
   static const u32 NONE[3];
   u32 mail = block + head[1] - 64, is[2];
-  if (head[0] == MAGIC_1_5 && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
+  if ((head[0] == MAGIC_1_5 || head[0] == MAGIC_1_5_1) && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
   if (head[0] == MAGIC_1_4 &&
       (!dipo_write_u32(block + PLACED_1_4, 0) || !dipo_read(mail, is, sizeof is) ||
        (is[0] == MAILBOX_1_3 && !dipo_write_u32(mail + 4, 0)))) return 0;
@@ -102,7 +110,8 @@ static int retire(u32 block, const u32 *head, u32 server)
 
 static u32 write_block(void)
 {
-  void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader };
+  void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader,
+                                     inside_button, (void (*)(void))inside_again };
   u32 from = (u32)inside_begin & ~1u, code = ((u32)inside_end & ~1u) - from;
   u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = room ? room : (room = into_room(bytes));
   HANDLE core = sys_load_dll("coredll.dll"), net = sys_load_dll("ws2.dll");

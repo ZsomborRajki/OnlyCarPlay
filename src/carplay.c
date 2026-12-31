@@ -2,6 +2,7 @@
 #include "pinch.h"
 #include "into.h"
 #include "navigation.h"
+#include "reconnect.h"
 
 volatile int carplay_link;
 volatile int carplay_size;
@@ -58,7 +59,7 @@ static int polled, missed, recheck, resume_picture, wait_for_poll;
 
 int carplay_usb_reconnecting(void)
 {
-  return wanted && usb_phase == USB_GAP;
+  return wanted && (usb_phase == USB_GAP || reconnect_runs);
 }
 
 int carplay_usb_preventing(void)
@@ -274,6 +275,7 @@ static void leave_adapter(void)
 
 static void give_back_sizes(void)
 {
+  if (carplay_size == 2 && dipo_st.session > 2) reconnect_full();
   if (!ready || !restore_sizes()) mark_restore_failed();
   else carplay_size = dipo_resized = 0;
 }
@@ -300,6 +302,7 @@ static void handle_dipo_lost(void)
   } else dipo_close();
   pinch_close();
   map_gone();
+  reconnect_gone();
   into_gone();
   if (ended) {
     adapter = adapter_noted = 0;
@@ -677,7 +680,7 @@ static int ready_for_phone(u32 now)
     else if (size < 0) refuse();
     if (size < 0) return 0;
     carplay_size = size;
-    if (dipo_st.session <= 1) usb_started = now;
+    if (dipo_st.session <= 1 || reconnect_runs) usb_started = now;
     if (dipo_st.session <= 2 && size == 2) usb_phase = USB_PROMPT;
   }
   if (carplay_link != CARPLAY_LINK_PHONE) {
@@ -686,6 +689,10 @@ static int ready_for_phone(u32 now)
     return 0;
   }
   if (layout_pending && !view) {
+    wait_for_poll = WAIT_POLL;
+    return 0;
+  }
+  if (!view && carplay_size == 1 && (!polled || reconnect_due(now))) {
     wait_for_poll = WAIT_POLL;
     return 0;
   }
@@ -921,6 +928,7 @@ static DWORD carplay_worker(void *unused)
   (void)unused;
   sys_touch_stack(8);
   if (!wait_for_shell()) return 0;
+  reconnect_init();
   for (;; worker_wait()) {
     u32 now = GetTickCount();
     wait_for_poll = WAIT_SHORT;
@@ -953,6 +961,7 @@ static DWORD carplay_worker(void *unused)
       leave_adapter();
       pinch_close();
       if (closing) break;
+      reconnect_gone();
       into_gone();
       camera_back = CAMERA_NONE;
       rival = 0;
@@ -978,6 +987,7 @@ static DWORD carplay_worker(void *unused)
     if (!look(now)) continue;
     pinch_poll(now);
     map_poll(now);
+    reconnect_poll(now);
     if (!guard_usb(now)) continue;
     if (polled) {
       if ((!active || carplay_busy) && carplay_link > 0 && !ending && !carplay_fault()) offer_sizes();

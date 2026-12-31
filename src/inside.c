@@ -1,3 +1,4 @@
+#include "dipo.h"
 #include "inside.h"
 
 #pragma clang diagnostic ignored "-Wdeprecated-non-prototype"
@@ -58,6 +59,10 @@ enum {
   RECEIVE_BUFFER = -176 * 1024,
   OLD_MS = 150
 };
+
+enum { NO_MEANING = 4, PHONE_AWAITED = 2, SETTINGS_SIZES = 0x60, FULL_MM = 153, STOCK_MM = 86 };
+enum { ALREADY_THERE = 183, NOT_YET = 258 };
+enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000 };
 
 typedef struct { u32 finger, time, down, x, y; } touch;
 
@@ -439,4 +444,65 @@ HOOK(inside_setup)
     LIB(RELEASE, port);
   }
   return PLACE(SETUP);
+}
+
+static u32 value(inside *p, u32 at, u32 otherwise)
+{
+  u32 is;
+  return look(p, at, &is, sizeof is) ? is : otherwise;
+}
+
+static int is_covered(inside *p)
+{
+  u32 said = value(p, DIPO_STATUS, SAID_OTHER);
+  return said != SAID_MEDIA && said != SAID_CARPLAY && said != SAID_OTHER;
+}
+
+static int phone_waits(inside *p)
+{
+  return value(p, DIPO_CLIENT, 0) == p->again_client && value(p, DIPO_SESSION, 0) == PHONE_AWAITED && !value(p, DIPO_AWAY, 1) &&
+         !WORD(PLACE(CLIENT)) && !value(p, p->again_client + CLIENT_STATE, 1);
+}
+
+static void fit_size(inside *p)
+{
+  u32 app = DO(CREATE_MUTEX, 0, 0, p->app), alone = app && DO(LAST_ERROR) != ALREADY_THERE, done, is[4];
+  u32 sizes = value(p, p->again_client + CLIENT_SETTINGS, 0) + SETTINGS_SIZES;
+  if (app) DO(CLOSE, app);
+  if (!alone || !look(p, sizes, is, sizeof is) || is[1] != FULL_H || is[3] != FULL_MM) return;
+  is[1] = STOCK_H;
+  is[3] = STOCK_MM;
+  DO(WRITE, THIS_PROCESS, sizes, is, sizeof is, &done);
+}
+
+u32 inside_again(inside *p)
+{
+  DO(WAIT, value(p, p->again_client + CLIENT_ENDED, 0), ENDS_MS);
+  p->again = AGAIN_PAUSE;
+  DO(SLEEP, PAUSE_MS);
+  if (is_covered(p)) p->again = AGAIN_COVERED;
+  for (u32 t = DO(TICKS); is_covered(p) && DO(TICKS) - t < COVERED_MS;) DO(SLEEP, 100);
+  if (!phone_waits(p)) return p->again = AGAIN_GONE;
+  fit_size(p);
+  p->again = AGAIN_BEGUN;
+  return LIB(START, p->again_client);
+}
+
+HOOK(inside_button)
+{
+  u32 client = r[0], said, thread;
+  if (p->again != AGAIN_ASKED || r[1] != NO_MEANING || r[2] || DO(TICKS) - p->again_at >= AGAIN_ASKED_MS) return PLACE(BUTTON);
+  said = value(p, DIPO_STATUS, SAID_CAMERA);
+  p->again_client = client;
+  p->again = (said == SAID_MEDIA || said == SAID_OTHER) && WORD(PLACE(CLIENT)) == client && value(p, client + CLIENT_STATE, 0) == CLIENT_RUNS &&
+             DO(WAIT, value(p, client + CLIENT_ENDED, 0), 0) == NOT_YET ? AGAIN_ENDING : AGAIN_REFUSED;
+  if (p->again == AGAIN_REFUSED) return PLACE(BUTTON);
+  thread = DO(CREATE_THREAD, 0, READER_STACK, p->thunk[HOOK_AGAIN], p, 0, 0);
+  if (!thread) {
+    p->again = AGAIN_REFUSED;
+    return PLACE(BUTTON);
+  }
+  DO(CLOSE, thread);
+  r[0] = LIB(STOP, client);
+  return 0;
 }

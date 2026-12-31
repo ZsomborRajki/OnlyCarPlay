@@ -465,6 +465,33 @@ int dipo_cover_last(void)
   return ipc_words_stay && ipc_q && !(ipc_q->data[0] & 0xFFFF) && is_taken(ipc_q->data[1]);
 }
 
+static void hand_over(const u32 *words, u32 n)
+{
+  ipc_q->got = 0;
+  for (u32 i = 0; i < n; i++) ipc_q->data[i] = words[i];
+  ipc_last_arg = words[1];
+  ipc_q->put = 4 * n;
+  __sync_synchronize();
+  ipc_q->state = IPC_CALLED;
+  SetEvent(ipc_event);
+  SetEvent(ipc_wake);
+}
+
+static u32 wait_answer(void)
+{
+  for (u32 t = GetTickCount(); ipc_q->state < 3 && GetTickCount() - t < 2000;) Sleep(1);
+  return ipc_q->state;
+}
+
+static int free_queue(void)
+{
+  if (!dipo_wait_mutex(ipc_mutex, 1000)) return 0;
+  ipc_q->state = IPC_FREE;
+  ReleaseMutex(ipc_mutex);
+  SetEvent(ipc_event);
+  return 1;
+}
+
 static int may_end_loan(void) { return !dipo_cover_last(); }
 
 static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged, const dipo_state *factory)
@@ -492,23 +519,11 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
         go = allow();
       }
     }
-    if (go && ours) {
-      ipc_q->got = 0;
-      ipc_q->data[0] = 0;
-      ipc_q->data[1] = status;
-      ipc_last_arg = status;
-      ipc_q->put = 8;
-      __sync_synchronize();
-      ipc_q->state = IPC_CALLED;
-      SetEvent(ipc_event);
-      SetEvent(ipc_wake);
-    }
+    if (go && ours) hand_over((const u32[]){ 0, status }, 2);
     ReleaseMutex(ipc_mutex);
     if (!go) return 0;
     if (!ours) continue;
-    u32 t = GetTickCount();
-    while (ipc_q->state < 3 && GetTickCount() - t < 2000) Sleep(1);
-    st = ipc_q->state;
+    st = wait_answer();
     if (st == IPC_DONE && status && !ipc_q->data[0] && ipc_q->data[1] == status) ipc_words_stay = 1;
     if (!factory && allow != may_end_loan && st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
@@ -520,11 +535,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
       pending_start.session = dipo_st.session;
       pending_start.restored = 0;
     }
-    if (!dipo_wait_mutex(ipc_mutex, 1000)) return 0;
-    ipc_q->state = IPC_FREE;
-    ReleaseMutex(ipc_mutex);
-    SetEvent(ipc_event);
-    return st == IPC_DONE;
+    return free_queue() && st == IPC_DONE;
   }
   return 0;
 }
@@ -1057,6 +1068,24 @@ static int usb_menu_ready(void)
   return (dipo_st.status == SAID_OTHER || dipo_st.status == SAID_MEDIA) &&
          dipo_read(dipo_st.screen + 0x58, &menu, 4) && dipo_status_available(menu) &&
          (!ipc_q || ipc_q->state == IPC_FREE) && dipo_u32(DIPO_STATUS) == dipo_st.status;
+}
+
+int dipo_let_go(void)
+{
+  static const u32 KEY[] = { 2, 2, 2 };
+  for (int i = 0; i < 20 && (ipc_q || connect_ipc()); i++) {
+    u32 put = ipc_q->put;
+    Sleep(5);
+    if (ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
+    int ours = ipc_q->put == put && usb_menu_ready();
+    if (ours) hand_over(KEY, 3);
+    ReleaseMutex(ipc_mutex);
+    if (!ours) continue;
+    wait_answer();
+    free_queue();
+    return 1;
+  }
+  return 0;
 }
 
 int dipo_usb_ready(int streaming)

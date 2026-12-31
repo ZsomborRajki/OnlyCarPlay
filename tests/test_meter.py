@@ -178,8 +178,9 @@ class MeterTests(unittest.TestCase):
         self.leave(unit, meter)
 
     def test_beside_the_real_program(self):
-        done = subprocess.run([sys.executable, ROOT / "tests" / "test_unit.py", "meter"], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.assertEqual(done.returncode, 0, done.stdout)
+        for story in ("meter", "reconnect_meter"):
+            done = subprocess.run([sys.executable, ROOT / "tests" / "test_unit.py", story], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(done.returncode, 0, done.stdout)
 
     def test_no_app(self):
         unit = Unit(app=False, dipo=False)
