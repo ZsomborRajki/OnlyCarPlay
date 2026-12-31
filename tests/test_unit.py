@@ -124,7 +124,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "cluster_fault", "cluster_fault_throw", "cluster_fault_idle", "cluster_fault_moments", "cluster_fault_exit",
     "cluster_fault_crash", "cluster_fault_crash_small", "cluster_fault_stuck",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_left_refused", "map_left_killed", "map_left_version", "map_left_unnoted", "map_left_foreign", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last",
     "map_update_1_5_1",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "decodertimeout",
@@ -1643,6 +1643,7 @@ class Car:
         if Library.there:
             uc.mem_write(Library.ROOM, bytes(Library.END - Library.ROOM))
             Library.room_at = Library.ROOM
+            w32(Library.LIB + Library.at["left"], 0)
             Library.server()
 
     def phone(): return Car.get(Car.SESSION) in (3, 4)
@@ -8302,6 +8303,55 @@ def map_restart():
 
 
 map_restart_killed = map_restart_stale = map_restart
+
+
+def map_left():
+    failed, starts, taken = [], 1, 1
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    word = Library.LIB + Library.at["left"]
+    block = u32(word)
+    if STORY == "map_left_version":
+        w32(block, u32(block) - 1)
+        starts, taken = 2, 2
+    elif STORY == "map_left_unnoted":
+        w32(word, 0)
+        relaunch()
+        place(4)
+        advance(1500)
+    elif STORY == "map_left_foreign":
+        w32(word, 7)
+        taken = 2
+    for _ in range(starts):
+        if STORY == "map_left_killed":
+            killed()
+        else:
+            host_quit()
+            advance(4000)
+        Car.unplug()
+        advance(2000)
+        Car.connect()
+        advance(1000)
+        if STORY == "map_left_refused":
+            Library.refuses = lambda a: block <= a < block + 0x1000 and not failed and not failed.append(a)
+        relaunch(killed=STORY == "map_left_killed")
+        place(4)
+        advance(3000)
+        if STORY == "map_left_killed":
+            Library.info()
+            check("an iPhone that came while the app was closed is not told of a second screen later", not u32(Map.word("on")) and not Map.offered())
+        Car.unplug()
+        advance(1500)
+        Car.connect()
+        check("the next iPhone brings its map", Map.offered() and map_shown(8000), (Library.told, props))
+    check("no more is taken in DiPO.exe than it has to be", (Library.rooms, Library.maps) == (taken, taken), (Library.rooms, Library.maps))
+    check("the word leads to the block, or is not touched", u32(word) == (7 if STORY == "map_left_foreign" else u32(u32(Library.SERVER + 0x1C) + 8)))
+    check("the write was refused", bool(failed) == (STORY == "map_left_refused"), failed)
+
+
+map_left_refused = map_left_killed = map_left_version = map_left_unnoted = map_left_foreign = map_left
 
 
 def map_sockets():

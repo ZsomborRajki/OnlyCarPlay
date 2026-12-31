@@ -149,8 +149,10 @@ static void install(void)
   if (!known() || !dipo_read(lib + LIB_LEFT, &left, sizeof left)) return;
   is = left ? dipo_u32(left) : 0;
   if (head[0] == INSIDE_MAGIC) into_at = thunk[2];
-  else if (!ours || retire(thunk[2], head, server))
-    into_at = is == INSIDE_MAGIC && dipo_write_u32(INSIDE(left, full_session), 0) ? left : write_block();
+  else if (!ours || retire(thunk[2], head, server)) {
+    if (is != INSIDE_MAGIC) into_at = write_block();
+    else if (dipo_write_u32(INSIDE(left, on), 0) && dipo_write_u32(INSIDE(left, full_session), 0)) into_at = left;
+  }
   if (!into_at) return;
   if (into_at != left && (!left || is >> 8 == INSIDE_MAGIC >> 8)) dipo_write_u32(lib + LIB_LEFT, into_at);
   attach();
