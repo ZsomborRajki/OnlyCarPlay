@@ -2,6 +2,7 @@
 #include "h264.h"
 
 #define RING_SIZE 0x70800u
+#define NO_PUT 0xFFFFFFFFu
 
 enum { PLAYER_ALL, PLAYER_FIRST, PLAYER_NONE, MAX_SCAN_RECS = 256, MAX_SCAN_NALS = 32, PREFIX_CAP = 8192 };
 
@@ -19,8 +20,7 @@ static int prefix_has_config;
 
 static volatile int player_policy;
 static const volatile u32 *guard_used;
-static u32 guard_put;
-static int guard_valid;
+static u32 guard_put = NO_PUT;
 
 static u32 ring_at, ring_seen, ring_behind;
 static u32 cover_bytes, cover_mark_ts;
@@ -90,7 +90,6 @@ static DWORD guard_thread(void *unused)
         ring_mem->got = p;
         ring_mem->used = 0;
         __atomic_store_n(&guard_put, p, __ATOMIC_RELEASE);
-        __atomic_store_n(&guard_valid, 1, __ATOMIC_RELEASE);
       }
     }
     wake_other = ring_mem->used || ring_mem->stop;
@@ -202,7 +201,7 @@ void ring_on_poll(int active, u32 stream)
 void ring_discard(void)
 {
   ring_at = ring_seen = ring_mem->put;
-  __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&guard_put, NO_PUT, __ATOMIC_RELEASE);
   ring_behind = 0;
   cover_bytes = 0;
   scan_valid = 0;
@@ -508,10 +507,7 @@ void ring_pump(u32 now)
   u32 end = ring_seen;
   u32 behind = (cur_put - ring_at + RING_SIZE) % RING_SIZE;
   ring_seen = cur_put;
-  if (__atomic_load_n(&guard_valid, __ATOMIC_ACQUIRE) &&
-      __atomic_load_n(&guard_put, __ATOMIC_ACQUIRE) == cur_put) {
-    end = cur_put;
-  }
+  if (__atomic_load_n(&guard_put, __ATOMIC_ACQUIRE) == cur_put) end = cur_put;
   __sync_synchronize();
   if (behind < ring_behind) {
     ring_at = ring_seen;
