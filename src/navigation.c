@@ -7,8 +7,9 @@ enum {
   HELD_MS = 20000,
   MOST_FAILURES = 6,
   MOST_ASKS = 3,
-  MOST_ASKS_ALL = 10,
+  ASKS_AT_ONCE = 10,
   ASK_EVERY_MS = 2000,
+  ASK_PAUSE_MS = 60000,
   BEHIND_SHOW_MS = 500,
   LATE_MS = 3000,
   CONFIG_BYTES = INSIDE_SETTINGS + 64
@@ -18,7 +19,7 @@ static const u32 NONE[2];
 
 volatile u32 map_stream;
 static volatile int display;
-static volatile int key_missing;
+volatile int key_missing;
 
 static u32 there, made;
 static inside_counters was;
@@ -136,8 +137,8 @@ static void ask_for_key(u32 now)
   }
   if (asked_enough) return;
   if (asks && (ended || (centre_steady && now - asked_at >= ASK_EVERY_MS - 500 && ring_keys() != keys_then))) no_asking = 1;
-  else if (asks && now - asked_at < ASK_EVERY_MS) return;
-  if (no_asking || asks >= MOST_ASKS || asks_all >= MOST_ASKS_ALL) {
+  else if (now - asked_at < (asks ? ASK_EVERY_MS : asks_all < ASKS_AT_ONCE ? 0 : ASK_PAUSE_MS)) return;
+  if (no_asking || asks >= MOST_ASKS) {
     if (asks) mark(KEY, 0);
     asked_enough = 1;
     return;
@@ -282,7 +283,7 @@ static void settings(const u8 *a, u32 n)
   need_key = 1;
 }
 
-int map_open(void)
+int map_open(int whole)
 {
   u32 range[2], kept = 0;
   source = there;
@@ -295,7 +296,7 @@ int map_open(void)
   at = range[1];
   due_since = shown_at = GetTickCount();
   due_took = ~0u;
-  if (put - at <= INSIDE_RING) return 1;
+  if (whole && put - at <= INSIDE_RING) return 1;
   at = put;
   if (!dipo_read(INSIDE(source, settings_bytes), &kept, 4) || kept > INSIDE_SETTINGS ||
       !dipo_read(INSIDE(source, settings), packet, kept)) return 0;

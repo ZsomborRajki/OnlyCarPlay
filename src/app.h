@@ -85,6 +85,7 @@ void carplay_set_layout(int full_view, unsigned layout);
 int carplay_covered(void);
 int carplay_camera_over(void);
 int carplay_take_camera_return(void);
+int carplay_moved_by_message(void);
 int carplay_lends(int full_phone);
 int carplay_usb_reconnecting(void);
 int carplay_usb_preventing(void);
