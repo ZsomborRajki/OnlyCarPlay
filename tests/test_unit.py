@@ -119,7 +119,7 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -7912,6 +7912,40 @@ def map_lost_camera():
           until(lambda: len([s for s in Car.sent if b"\0\0\0\1\x25" in s]) > keys, 6000), props)
     Library.answers = "map"
     check("which is not taken for an answer: the map is asked for again and comes", map_shown(4000), Library.commands)
+
+
+def map_lost_often():
+    global now
+    connected()
+    live()
+    check("map starts", map_shown())
+    original, asked = Library.send, 0
+
+    def send(kind, data):
+        nonlocal asked
+        key = not kind and data[4] & 31 == 5
+        if not key or Cluster.active() or len(Map.asks()) > asked:
+            original(kind, data)
+        if key:
+            asked = len(Map.asks())
+    Library.send = send
+
+    def back(ms):
+        Map.lose()
+        return until(Cluster.restored, 200) and map_shown(ms)
+    quick = []
+    for _ in range(10):
+        advance(1000)
+        quick.append(back(1000))
+    check("ten losses in a quarter of a minute: the map is back within a second each time", all(quick) and len(Map.asks()) == 10, quick)
+    advance(1000)
+    check("then the iPhone is left alone for a minute", not back(50000) and len(Map.asks()) == 10 and Map.mark("key") is None, Map.asks())
+    check("and the map comes back by itself", map_shown(10000) and len(Map.asks()) == 11, Map.asks())
+    advance(500)
+    Map.check_image()
+    now += 60000
+    advance(1000)
+    check("a loss a minute later is asked for at once", back(1000) and len(Map.asks()) == 12, Map.asks())
 
 
 def map_overrun():
