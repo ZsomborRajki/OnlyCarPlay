@@ -160,7 +160,6 @@ int ring_open(void)
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
   cover_bytes = 0;
-  cover_mark_ts = 0;
   scan_valid = 0;
   got_prev = ring_mem->got;
   got_moved_at = GetTickCount();
@@ -214,7 +213,6 @@ void ring_discard(void)
   __atomic_store_n(&guard_valid, 0, __ATOMIC_RELEASE);
   ring_behind = 0;
   cover_bytes = 0;
-  cover_mark_ts = 0;
   scan_valid = 0;
   clear_prefix();
   need_sps = 1;
@@ -338,12 +336,6 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   if (scan_valid && scan_at == ring_at && scan_end == end) return 0;
   u32 pos = ring_at;
   u32 rem = (end - pos + RING_SIZE) % RING_SIZE;
-  if (rem <= 4u) {
-    scan_valid = 1;
-    scan_at = ring_at;
-    scan_end = end;
-    return 0;
-  }
   ring_rec_span cur_cfg[MAX_SCAN_NALS], best_cfg[MAX_SCAN_NALS], best_key = {0};
   u32 scanned_bytes = 0, best_key_start = 0, best_key_end = 0;
   int cur_cfg_n = 0, best_cfg_n = 0, found = 0;
@@ -425,8 +417,6 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   u32 cfg_len = 0, prior_len = 0;
   int have_cfg_sps = 0, have_cfg_pps = 0;
   h264_sps cfg_sps, key_sps;
-  memset(&cfg_sps, 0, sizeof cfg_sps);
-  memset(&key_sps, 0, sizeof key_sps);
   for (int i = 0; i < best_cfg_n; i++) {
     h264_frame cf;
     if (best_cfg[i].len > sizeof prefix - cfg_len) return 0;
@@ -447,7 +437,6 @@ static int ring_skip_to_key(u32 end, u32 *behind, u32 now)
   if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < *behind) {
     ring_at = ring_mem->put;
     cover_bytes = 0;
-    cover_mark_ts = 0;
     ring_lost = 1;
     scan_valid = 0;
     return 0;
@@ -536,7 +525,6 @@ void ring_pump(u32 now)
     ring_at = ring_seen;
     ring_behind = 0;
     cover_bytes = 0;
-    cover_mark_ts = 0;
     scan_valid = 0;
     ring_lost = 1;
     return;
@@ -564,7 +552,6 @@ void ring_pump(u32 now)
       if (!n || n > RING_SIZE - 8 || 4u + ((n + 3u) & ~3u) > (end + RING_SIZE - ring_at) % RING_SIZE) {
         ring_at = ring_seen;
         cover_bytes = 0;
-        cover_mark_ts = 0;
         ring_lost = 1;
         break;
       }
@@ -574,7 +561,6 @@ void ring_pump(u32 now)
       if ((ring_mem->put - ring_at + RING_SIZE) % RING_SIZE < behind) {
         ring_at = ring_mem->put;
         cover_bytes = 0;
-        cover_mark_ts = 0;
         ring_lost = 1;
         break;
       }
