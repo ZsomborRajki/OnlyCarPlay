@@ -64,14 +64,29 @@ static void publish_tile_desc(QIVIBuiltInSystemUI *ui, bool collapsed)
   register_app_desc(ui, &text[0], &text[1], &text[2], 0, 0, 0, 0, 0);
 }
 
-static bool plain_surface;
+static char read_mark(const wchar_t *path)
+{
+  DWORD n = 0;
+  char *text = (char *)ihu_read_file(path, &n);
+  char mark = n && *text > '0' ? *text : '0';
+  ihu_free(text);
+  return mark;
+}
+
+enum { PLAIN_FAILS = '2', PLAIN_WORKS };
 static wchar_t plain_marker[300];
+static char plain_state;
 
 bool shell_use_plain_surface(void)
 {
-  wsprintfW(plain_marker, L"%splain-try", g_data_dir);
-  plain_surface = GetFileAttributesW(plain_marker) == INVALID_FILE_ATTRIBUTES;
-  return plain_surface;
+  wsprintfW(plain_marker, L"%ssurface", g_data_dir);
+  plain_state = read_mark(plain_marker);
+  return plain_state != PLAIN_FAILS;
+}
+
+static void note_plain(char state)
+{
+  if (plain_state < PLAIN_FAILS) sys_write_file(plain_marker, &state, 1);
 }
 
 enum { BAD_STARTS = '3' };
@@ -231,7 +246,7 @@ public:
   {
     gl_view_poll_direct();
     awaiting_frame = false;
-    if (!frames++ && plain_surface) DeleteFileW(plain_marker);
+    if (!frames++) note_plain(PLAIN_WORKS);
   }
 
   void onFull()
@@ -497,10 +512,7 @@ private:
     blank_ticks = 0;
     awaiting_frame = true;
     armWatch();
-    if (plain_surface && !frames) {
-      HANDLE h = CreateFileW(plain_marker, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-      if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    }
+    if (!frames) note_plain(plain_state + 1);
     view->window()->show();
     view->window()->requestActivate();
   }
@@ -648,10 +660,7 @@ Shell *shell_create(QQuickView *view, bool by_unit)
   QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
   shell_meta.d.superdata = qobject_meta_import;
   wsprintfW(start_marker, L"%sstart-try", g_data_dir);
-  DWORD n = 0;
-  char *bad = ihu_file_exists(start_marker) ? (char *)ihu_read_file(start_marker, &n) : 0;
-  if (n && *bad > '0') bad_starts = *bad;
-  if (bad) ihu_free(bad);
+  bad_starts = read_mark(start_marker);
   bool quiet = by_unit && bad_starts >= BAD_STARTS;
   if (quiet) DeleteFileW(start_marker);
   Shell *s = new (ihu_alloc(sizeof(Shell) + 64)) Shell(view, sysui, by_unit, quiet);

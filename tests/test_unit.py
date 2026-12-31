@@ -25,6 +25,7 @@ STORIES = [
     "resumed_camera", "resumed_call", "resumed_message", "resumed_reversing", "resumed_reversing_again",
     "resumed_by_hand", "resumed_home", "resumed_touched", "resumed_other_app",
     "resumed_guard", "resumed_guard_late", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only", "resumed_full_disk",
+    "surface_killed", "surface_closed", "surface_stale", "surface_fails", "surface_black",
     "boot_phone", "boot_during", "boot_empty", "boot_unplug", "boot_rival", "boot_replaced",
     "boot_camera", "boot_call", "boot_worker_failed", "boot_touch_failed", "boot_never", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
@@ -421,7 +422,7 @@ cluster_kind_reads = []
 running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|plain-try|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)))?",
     re.I,
 )
 
@@ -1254,6 +1255,8 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?setProperty"):
         props[cstr(arg(1))] = i32(arg(2))
         r = 1
+    elif n.startswith("?setSamples@"):
+        props["samples"] = arg(1)
     elif n.startswith("?rootObject"):
         r = 0 if STORY == "noqml" else 0x7000F000
     elif n.startswith("?connect@"):
@@ -3035,6 +3038,54 @@ def resumed_read_only():
 
 
 resumed_full_disk = resumed_read_only
+
+
+def surface_killed():
+    if STORY == "surface_stale":
+        put(HOME + "data\\plain-try")
+    else:
+        Direct.withhold_swaps = 10 ** 9
+    start()
+    if STORY != "surface_stale":
+        Direct.withhold_swaps = 0
+        relaunch(killed=STORY == "surface_killed")
+    check("a start that ended before its first picture does not make the next one heavier", shows and "samples" not in props, props)
+    marks = lambda: {f.name: f.stat().st_mtime_ns for f in Path(real(HOME + "data")).iterdir() if f.is_file()}
+    known = marks()
+    for _ in range(3):
+        Direct.withhold_swaps = 10 ** 9
+        relaunch(killed=True)
+        check("nor do more of them once a picture has come", shows and "samples" not in props, props)
+    Direct.withhold_swaps = 0
+    relaunch(killed=True)
+    check("and the disk is written once, not at each start", marks() == known, (known, marks()))
+
+
+surface_closed = surface_stale = surface_killed
+
+
+def surface_fails():
+    Direct.withhold_swaps = 10 ** 9
+    for n in range(2):
+        if n:
+            relaunch(killed=STORY == "surface_fails", initial_state=3, by_unit=True)
+        else:
+            resumed(initial_state=3)
+        check("start %d asks for full screen without a picture" % (n + 1), until(lambda: requests, 3000) and shows and "samples" not in props, (requests, props))
+        place(2)
+        advance(8000)
+        place(4)
+        advance(8000)
+    Direct.withhold_swaps = 0
+    for _ in range(3):
+        relaunch(killed=STORY == "surface_fails", initial_state=3, by_unit=True)
+        check("after two such starts the surface with 8 samples stays, and the app still opens by itself",
+              props.get("samples") == 8 and until(lambda: requests, 3000), (requests, props))
+        place(4)
+        advance(121000)
+
+
+surface_black = surface_fails
 
 
 def usb_preconnected_wired():
@@ -5575,7 +5626,8 @@ def remove():
     check("and both display sizes are the unit's own", sizes_right())
     check("the installed app remains intact", open(real(HOME + "app\\" + EXE), "rb").read() == exe)
     check("unrelated files remain intact", open(real(HOME + "data\\out\\programs.txt"), "rb").read() == b"old")
-    check("no recovery markers remain", os.listdir(real(HOME + "data")) == ["out"], os.listdir(real(HOME + "data")))
+    check("no recovery markers remain", sorted(os.listdir(real(HOME + "data"))) == ["out", "surface"], os.listdir(real(HOME + "data")))
+    check("and the surface is known to work", open(real(HOME + "data\\surface"), "rb").read() == b"3")
 
 
 def restorefail():
