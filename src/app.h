@@ -17,6 +17,7 @@ extern const wchar_t *g_data_dir;
 extern void *(*sys_copy)(void *, const void *, size_t);
 
 void sys_init(void);
+int sys_faulted(void);
 void sys_touch_stack(int pages);
 int sys_spawn_thread(DWORD (*fn)(void *), DWORD stack, int prio);
 HANDLE sys_load_dll(const char *name);
@@ -84,6 +85,7 @@ void carplay_set_layout(int full_view, unsigned layout);
 int carplay_covered(void);
 int carplay_camera_over(void);
 int carplay_take_camera_return(void);
+int carplay_moved_by_message(void);
 int carplay_lends(int full_phone);
 int carplay_usb_reconnecting(void);
 int carplay_usb_preventing(void);
@@ -147,6 +149,8 @@ void cluster_wake(void);
 void cluster_emergency_restore(void);
 int cluster_released(void);
 int cluster_shutdown(u32 start);
+
+void dipo_emergency_restore(void);
 
 #ifdef __cplusplus
 }

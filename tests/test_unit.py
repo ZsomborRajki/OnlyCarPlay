@@ -110,6 +110,7 @@ STORIES = [
     "camera_other_app", "camera_in_place", "camera_call", "camera_loan_exit", "camera_loan_exit_idle",
     "camera_loan_exit_word", "camera_loan_exit_unread", "camera_loan_unplug", "camera_loan_unplug_home", "camera_loan_rival", "camera_loan_lost",
     "camera_loan_busy", "camera_loan_key", "camera_loan_start", "camera_loan_kept", "camera_loan_unplug_unread",
+    "message_playing", "message_connecting", "message_waiting", "message_home", "message_left", "message_goes_on", "message_unplug", "message_ends",
     "camera_unheard", "camera_unheard_exit", "camera_replug_home", "camera_leftover", "camera_clock",
     "missingtouch",
     "touchread", "lostthread", "unplugstop", "sessionread", "connectedthread", "newinput",
@@ -122,7 +123,10 @@ STORIES = [
     "decoderretry", "pictureretry", "eventretry", "workretry", "omxretry",
     "refill", "refillhard", "refillsplit", "refillbare", "refillids", "refillexhaust", "refillpermanent", "refillstop", "refillresize",
     "clusterrestoreonce", "clusterrestorefails",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_update_1_5_1", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
+    "cluster_fault", "cluster_fault_throw", "cluster_fault_idle", "cluster_fault_moments", "cluster_fault_exit",
+    "cluster_fault_crash", "cluster_fault_crash_small", "cluster_fault_stuck",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_early", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last", "map_room_ended",
+    "map_update_1_5_1",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
@@ -901,7 +905,10 @@ def on_call(_uc, at, _size, _):
             events[r] = False
             born.append((arg(2), arg(3), r))
             arg(5) and w32(arg(5), 0x500)
-    elif n in ("CeSetThreadPriority", "AddVectoredExceptionHandler"):
+    elif n == "AddVectoredExceptionHandler":
+        Car.on_fault = arg(1)
+        r = 1
+    elif n == "CeSetThreadPriority":
         r = 1
     elif n == "LoadLibraryW":
         dll = wstr(arg(0))
@@ -4925,6 +4932,207 @@ def camera_call():
           now_is("requested", "live", "covered") == (0, 0, 0) and not Car.get(Car.SCREEN + 0x1C), (requests, props))
 
 
+def message(moves=1200, lasts=1600):
+    began = now
+    Car.menu(5)
+    for at, step in sorted(((moves, lambda: place(3)), (lasts, lambda: Car.menu(6))), key=lambda s: s[0]):
+        advance(began + at - now)
+        step()
+
+
+def message_returns(what, plays=True):
+    check("full screen is asked for once after " + what, until(lambda: requests, 3000) and len(requests) == 1 and
+          not props["covered"] and not_black(), (requests, props))
+    place(4)
+    if plays:
+        comes_back(what, 5000, touch=False)
+    else:
+        check("and the app waits for the iPhone again", until(lambda: now_is("requested", "live", "car") == (1, 0, 1), 1000), props)
+
+
+def message_stays(what, ms=9000):
+    advance(ms)
+    check("no return after " + what, not requests and now_is("requested", "live", "launching") == (0, 0, 0) and
+          not Car.stream, (requests, props))
+
+
+def message_reopen():
+    emit("fullScreenAsked()")
+    place(4)
+    requests.clear()
+
+
+def message_playing():
+    kind = STORY.removeprefix("message_")
+    if kind == "playing":
+        connected()
+        live()
+    else:
+        start()
+        place(4)
+        requests.clear()
+    for moves, lasts in ((1300, 1850), (1060, 1870), (1340, 1640), (1340, 1040), (2790, 1395)):
+        what = "a message of %d ms that moved the app after %d ms" % (lasts, moves)
+        advance(1500)
+        if kind == "connecting":
+            Car.unplug()
+            advance(1500)
+            Car.connect()
+        message(moves, lasts)
+        message_returns(what, kind != "waiting")
+        requests.clear()
+        place(3)
+        message_stays("Home that follows the return from " + what)
+        message_reopen()
+        if fails:
+            return
+        advance(3000)
+
+
+message_connecting = message_waiting = message_playing
+
+
+def message_home():
+    global layout
+    connected()
+    live()
+    advance(1500)
+    emit("notifyWillSetWidgetState()")
+    advance(50)
+    Car.menu(5)
+    advance(150)
+    layout = LAYOUTS[3]
+    emit("notifyDidSetWidgetState()")
+    advance(1000)
+    Car.menu(6)
+    message_stays("Home just before a message")
+    message(5000, 1500)
+    message_stays("a message over the tile")
+    place(2)
+    advance(500)
+    Car.menu(5)
+    advance(1500)
+    Car.menu(6)
+    message_stays("a message over the bar")
+    place(3)
+    message_reopen()
+    live()
+    advance(1500)
+    message(3800, 1500)
+    message_stays("Home 2.3 s after a message that left the app alone")
+    Car.unplug()
+    for lasts in range(1500, 1800, 50):
+        message_reopen()
+        advance(1500)
+        message(1100, lasts)
+        check("the app returns", until(lambda: requests, 1000), props)
+        place(4)
+        requests.clear()
+        place(3)
+        message_stays("Home at the very moment of the return (%d ms)" % lasts, 3000)
+
+
+def message_left():
+    connected()
+    live()
+    advance(1500)
+    press(2, 0)
+    advance(1500)
+    message()
+    message_stays("Cancel before the message")
+    message_reopen()
+    live()
+    advance(2000)
+    Car.menu(5)
+    advance(1200)
+    place(3)
+    press(2, 0)
+    advance(300)
+    Car.menu(6)
+    message_stays("Cancel during the message")
+    for state in (2, 7):
+        message_reopen()
+        live()
+        advance(2000)
+        Car.menu(5)
+        advance(1200)
+        place(3)
+        advance(100)
+        place(state)
+        advance(100)
+        Car.menu(2)
+        advance(700)
+        if state == 7:
+            place(3)
+        message_stays("another app opened during the message (layout %d)" % state)
+        Car.menu(6)
+        place(3)
+    message_reopen()
+    live()
+    advance(2000)
+    Car.car_takes(0)
+    advance(2000)
+    message()
+    message_stays("the car icon on the phone before the message")
+
+
+def message_goes_on():
+    global layout
+    connected()
+    live()
+    advance(1500)
+    message(1200, 40000)
+    message_returns("a message of 40 s")
+    requests.clear()
+    for words in ((6, 5), (0,), (1,)):
+        advance(1500)
+        Car.menu(5)
+        advance(1200)
+        place(3)
+        advance(400)
+        for word in words:
+            Car.menu(word)
+            advance(100 if word == 6 else 1500)
+        check("nothing is asked for while the car has the screen", not requests and props["covered"], (requests, props))
+        Car.menu(6)
+        message_returns("a message that is followed by %s" % {6: "another", 0: "the camera", 1: "a call"}[words[0]])
+        requests.clear()
+    advance(1500)
+    Car.menu(5)
+    advance(800)
+    Car.menu(6)
+    advance(300)
+    emit("notifyWillSetWidgetState()")
+    advance(1500)
+    layout = LAYOUTS[3]
+    emit("notifyDidSetWidgetState()")
+    message_returns("a slow move to the home screen that began after the message")
+
+
+def message_unplug():
+    connected()
+    live()
+    advance(1500)
+    Car.menu(5)
+    advance(1200)
+    place(3)
+    if STORY == "message_unplug":
+        Car.unplug()
+    else:
+        Car.ends()
+        advance(3000)
+        check("nothing is asked for without DiPO.exe", not requests and not props["requested"], (requests, props))
+        Car.starts()
+    advance(400)
+    Car.menu(6)
+    message_returns("a message during which CarPlay ended", False)
+    Car.connect()
+    comes_back("the next connection", 9000)
+
+
+message_ends = message_unplug
+
+
 def camera_loan_exit():
     kind = STORY.removeprefix("camera_loan_")
     connected()
@@ -6505,6 +6713,199 @@ def clusterrestoreonce():
 clusterrestorefails = clusterrestoreonce
 
 
+def fault(code=0xC0000005):
+    record = alloc(80)
+    w32(record, code)
+    info = alloc(8)
+    w32(info, record, record)
+    threads.append(Thread(Car.on_fault, (info,), "a thread with an exception"))
+    return threads[-1]
+
+
+def touch_areas():
+    return [struct.unpack_from("<4I", Car.mem, a) for a in (Car.INPUT + 0xC, Car.THREAD + 0xF0)]
+
+
+def all_the_cars():
+    return ((Cluster.regs[0x1B6], Cluster.regs[0x1B7]) == Cluster.CARS and (picture_size(), told()) == (Car.UNIT, Car.UNIT[:4]) and
+            touch_areas() == [(10, 424, 748, 480)] * 2)
+
+
+def cluster_fault():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(3000)
+    check("and taps arrive", tap())
+    areas, asked = touch_areas(), len(Car.asked_phone)
+    for _ in range(2):
+        shown = drawn["n"]
+        fault(0xE06D7363 if STORY == "cluster_fault_throw" else 0xC0000005)
+        advance(20)
+        check("an exception: the car has its display, both sizes and both touch areas", all_the_cars(),
+              (Cluster.regs, picture_size(), told(), touch_areas()))
+        flips_ = len(Cluster.flips)
+        for _ in range(2):
+            tap(300, 700)
+            check("the program's other threads take nothing back at once, and no tap goes astray",
+                  all_the_cars() and len(Cluster.flips) == flips_ and not Car.touches, (len(Cluster.flips) - flips_, told(), Car.touches))
+        check("CarPlay itself never stops", props["live"] == 2 and drawn["n"] - shown > 50, (drawn["n"] - shown, props))
+        check("somebody has dealt with it: the map comes back by itself", map_shown(4000), Cluster.regs)
+        check("and so do the sizes and the touch areas", (picture_size(), told(), touch_areas()) == (Car.OURS, Car.OURS[:4], areas),
+              (picture_size(), told(), touch_areas()))
+        check("taps arrive again, and the iPhone was asked for nothing", tap() and len(Car.asked_phone) == asked and not Map.asks())
+        Map.check_image()
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next iPhone brings its map and the full size", map_shown(6000) and until(lambda: props["live"] == 2, 6000) and
+          Car.size == Car.OURS[:2], (Car.size, props))
+    host_quit()
+    advance(5000)
+    check_clean_exit(2)
+
+
+cluster_fault_throw = cluster_fault
+
+
+def cluster_fault_idle():
+    start()
+    place(4)
+    advance(1500)
+    for state in (4, 3):
+        place(state)
+        advance(1500)
+        check("the next iPhone is to get the full size", picture_size() == Car.OURS, picture_size())
+        fault()
+        advance(1000)
+        check("an exception without an iPhone: the next one gets the car's size", picture_size() == Car.UNIT, picture_size())
+        advance(2000)
+        check("the program goes on: it gets the full size again", picture_size() == Car.OURS and props["size"] == 2, (picture_size(), props))
+    Car.connect()
+    advance(3000)
+    fault()
+    advance(1000)
+    check("an exception while an iPhone waits in the tile", (picture_size(), told()) == (Car.UNIT, Car.UNIT[:4]), (picture_size(), told()))
+    advance(2000)
+    check("the full size again after it", (picture_size(), told()) == (Car.OURS, Car.OURS[:4]), (picture_size(), told()))
+    place(4)
+    live()
+    check("and CarPlay comes with its map", map_shown(4000) and tap())
+
+
+def cluster_fault_moments():
+    connected()
+    live()
+    check("map starts", map_shown())
+
+    def plugged_early():
+        Car.unplug()
+        advance(1500)
+        fault()
+        advance(100)
+        Car.connect()
+        check("an iPhone that comes right then has the car's size", Car.size == Car.UNIT[:2], Car.size)
+        check("and is shown at it", until(lambda: props["live"] == 2 and props["pictureHeight"] == 480, 6000), props)
+        advance(3000)
+        Car.unplug()
+        advance(1500)
+        Car.connect()
+
+    def replaced():
+        fault()
+        advance(100)
+        Car.ends()
+        advance(1500)
+        Car.starts()
+        check("the new DiPO.exe is prepared", until(lambda: picture_size() == Car.OURS, 6000), (picture_size(), props))
+        Car.connect()
+
+    def then(ms, *steps):
+        def run_():
+            fault()
+            advance(ms)
+            for step in steps:
+                step()
+                advance(1000)
+        return run_
+
+    for what, moment in (
+        ("the reversing camera", then(100, lambda: Car.menu(0), lambda: Car.menu(6))),
+        ("the camera, before", then(0, lambda: Car.menu(0), lambda: None, lambda: Car.menu(6))),
+        ("a call", then(100, lambda: Car.menu(1), lambda: Car.menu(3))),
+        ("Home", then(100, lambda: place(3), lambda: place(4))),
+        ("the iPhone unplugged", then(100, Car.unplug, lambda: None, Car.connect)),
+        ("an iPhone plugged in", plugged_early),
+        ("a new DiPO.exe", replaced),
+    ):
+        moment()
+        check("an exception and %s: CarPlay comes back in full" % what,
+              until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 15000), props)
+        check("with the map, the sizes and the touches", map_shown(8000) and until(sizes_right, 3000) and tap(),
+              (Cluster.regs, picture_size(), told(), touch_areas()))
+
+
+def cluster_fault_exit():
+    connected()
+    live()
+    check("map starts", map_shown())
+    fault()
+    advance(100)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+
+
+def cluster_fault_crash():
+    small = STORY == "cluster_fault_crash_small"
+    connected(first_size=not small)
+    live((10, 244, 748, 480) if small else (10, 56, 748, 856))
+    check("the map is there, but for an iPhone from before", map_shown() != small)
+    advance(2000)
+    check("our touch areas are there", (10, 424, 748, 480) not in touch_areas(), touch_areas())
+    before, Car.blocked_write = dict(locks), Car.TOLD + 0x18
+    Car.on_read = lambda a: a == Car.THREAD + 0xF0 and setattr(Car, "blocked_write", None)
+    locks.update(dict.fromkeys(locks, (gui, 1)))
+    check("a crash is dealt with at once, whatever lock another thread holds", resume(fault()) == "ended")
+    locks.update(before)
+    check("a write that did not arrive was done again", not Car.blocked_write)
+    for t in [t for t in threads if not t.foreign]:
+        threads.remove(t)
+    timers.clear()
+    links.clear()
+    check("the program is gone: the car has its display, both sizes and both touch areas", all_the_cars(),
+          (Cluster.regs, picture_size(), told(), touch_areas()))
+    Car.unplug()
+    advance(1000)
+    Car.connect()
+    check("the next iPhone gets the size that the car's own page can show, and no second screen",
+          Car.size == Car.UNIT[:2] and not Map.offered(), (Car.size, Library.told))
+
+
+cluster_fault_crash_small = cluster_fault_crash
+
+
+def cluster_fault_stuck():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    Cluster.pause_flip = True
+    check("the driver display's thread is held up in its write", until(lambda: Cluster.paused, 1000))
+    first = fault()
+    advance(20)
+    second = fault()
+    advance(5)
+    check("a second exception does not wait for the first", first in threads and second not in threads)
+    advance(200)
+    check("and the first waits only for a moment", first not in threads and all_the_cars(),
+          (Cluster.regs, picture_size(), told(), touch_areas()))
+    Cluster.pause_flip = False
+    advance(300)
+    check("the late write is taken back", all_the_cars(), Cluster.regs)
+    check("the map comes back by itself", map_shown(4000) and tap(), Cluster.regs)
+
+
 def slowdecoder():
     connected()
     live()
@@ -8015,6 +8416,40 @@ def map_lost_camera():
     check("which is not taken for an answer: the map is asked for again and comes", map_shown(4000), Library.commands)
 
 
+def map_lost_often():
+    global now
+    connected()
+    live()
+    check("map starts", map_shown())
+    original, asked = Library.send, 0
+
+    def send(kind, data):
+        nonlocal asked
+        key = not kind and data[4] & 31 == 5
+        if not key or Cluster.active() or len(Map.asks()) > asked:
+            original(kind, data)
+        if key:
+            asked = len(Map.asks())
+    Library.send = send
+
+    def back(ms):
+        Map.lose()
+        return until(Cluster.restored, 200) and map_shown(ms)
+    quick = []
+    for _ in range(10):
+        advance(1000)
+        quick.append(back(1000))
+    check("ten losses in a quarter of a minute: the map is back within a second each time", all(quick) and len(Map.asks()) == 10, quick)
+    advance(1000)
+    check("then the iPhone is left alone for a minute", not back(50000) and len(Map.asks()) == 10 and Map.mark("key") is None, Map.asks())
+    check("and the map comes back by itself", map_shown(10000) and len(Map.asks()) == 11, Map.asks())
+    advance(500)
+    Map.check_image()
+    now += 60000
+    advance(1000)
+    check("a loss a minute later is asked for at once", back(1000) and len(Map.asks()) == 12, Map.asks())
+
+
 def map_overrun():
     connected()
     live()
@@ -8187,12 +8622,80 @@ def map_late():
     check("a map that falls ever further behind gives the display back", until(Cluster.restored, 30000))
     Map.slow, before = 0, Map.reads
     advance(5000)
-    check("it is neither drawn, decoded nor asked for on this connection", Cluster.restored() and Map.reads == before and
+    check("it is neither drawn, decoded nor asked for while it rests", Cluster.restored() and Map.reads == before and
           not Map.asks() and props["live"] == 2, (Map.reads - before, Map.asks(), props))
+    check("and comes back by itself, from a whole picture", map_shown(6000) and len(Map.asks()) == 1, Map.asks())
+    advance(500)
+    Map.check_image()
     Car.unplug()
     advance(1500)
     Car.connect()
     check("the next connection has it again", Map.offered() and map_shown(6000))
+
+
+def map_behind():
+    Decoder.delay = 300
+    gone = until(Cluster.restored, 1500)
+    Decoder.delay = 0
+    return gone
+
+
+def map_rests():
+    global now
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(3500)
+
+    def rests(seconds):
+        global now
+        gone, asks, reads = map_behind(), len(Map.asks()), Map.reads
+        advance(3000)
+        now += seconds * 1000 - 4000
+        advance(500)
+        still = Cluster.restored() and (len(Map.asks()), Map.reads) == (asks, reads)
+        return gone and still and map_shown(1500) and len(Map.asks()) == asks + 1 and Map.reads - reads < 10
+    held = [rests(seconds) for seconds in (10, 20, 40, 80, 160, 320, 320)]
+    check("each time the centre falls behind again the map rests twice as long, five minutes at most", all(held), held)
+    now += 320000
+    advance(1000)
+    check("after five minutes without trouble it begins with ten seconds again", map_shown() and rests(10))
+    map_behind()
+    asks, reads = len(Map.asks()), Map.reads
+    advance(19000)
+    Decoder.delay = 300
+    advance(1500)
+    Decoder.delay = 0
+    advance(3000)
+    check("a centre that is behind at the end of a rest prolongs it", Cluster.restored() and (len(Map.asks()), Map.reads) == (asks, reads),
+          (Map.asks(), Map.reads - reads))
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("the next connection does not wait for its end", map_shown(6000))
+    advance(3500)
+    check("and begins with ten seconds", rests(10))
+    map_behind()
+    host_quit()
+    advance(3000)
+    check_clean_exit(freed=2)
+
+
+def map_rests_deaf():
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(3500)
+    Library.answers = "nothing"
+    Map.lose()
+    advance(8000)
+    check("a deaf iPhone is asked three times", len(Map.asks()) == 3 and Cluster.restored(), Map.asks())
+    Decoder.delay = 300
+    advance(1500)
+    Decoder.delay = 0
+    advance(15000)
+    check("and no more after the centre fell behind", len(Map.asks()) == 3, Map.asks())
+    check("a whole picture that it sends by itself brings the map back", map_shown(20000) and len(Map.asks()) == 3, Map.asks())
 
 
 def map_leftover():
@@ -8573,8 +9076,9 @@ def map_load():
     advance(1000)
     Decoder.delay = 0
     advance(3000)
-    check("the map stays away on the same connection, which goes on", Cluster.restored() and not Map.asks()
+    check("the map stays away for now, and its stream goes on", Cluster.restored() and not Map.asks()
           and u32(Map.word("put")) > reads)
+    check("and comes back by itself, from a whole picture", map_shown(8000) and len(Map.asks()) == 1 and props["live"] == 2, Map.asks())
     Car.unplug()
     advance(1500)
     Car.connect()
