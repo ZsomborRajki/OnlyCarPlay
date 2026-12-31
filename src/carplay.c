@@ -24,7 +24,8 @@ enum {
   USB_FACTORY_MS = 1500,
   ADAPTER_BACK_MS = 1000,
   CAMERA_CLEAR_MS = 500,
-  CAMERA_RETURN_MS = 5000
+  CAMERA_RETURN_MS = 5000,
+  MESSAGE_MS = 2000
 };
 
 static volatile int wanted, in_full, active, ending, draining, phone_left;
@@ -35,7 +36,7 @@ enum { CAMERA_NONE, CAMERA_ON, CAMERA_OVER, CAMERA_TAKEN };
 static volatile int camera_back;
 static dipo_state camera_source;
 static volatile int camera_selected;
-static volatile u32 camera_at;
+static volatile u32 camera_at, message_at;
 static int shown;
 enum { USB_OFF, USB_EARLY, USB_ASKED, USB_GAP, USB_PROMPT, USB_LOADING, USB_ADOPTING };
 static volatile int usb_phase;
@@ -167,6 +168,11 @@ int carplay_take_camera_return(void)
   camera_at = GetTickCount();
   __sync_bool_compare_and_swap(&camera_back, CAMERA_OVER, back ? CAMERA_TAKEN : CAMERA_NONE);
   return back;
+}
+
+int carplay_moved_by_message(void)
+{
+  return !phone_left && GetTickCount() - message_at < MESSAGE_MS;
 }
 
 static void try_later(void)
@@ -983,6 +989,8 @@ static DWORD carplay_worker(void *unused)
       if ((!active || carplay_busy) && carplay_link > 0 && !ending && !carplay_fault()) offer_sizes();
       if (adapter) hold_adapter(now);
       if (camera_back || shown || wanted || retry_ms) track_camera(now);
+      u32 at = message_at;
+      if (layout_changing ? now - at < MESSAGE_MS : dipo_st.status == SAID_POPUP) __sync_bool_compare_and_swap(&message_at, at, now);
       if (view) ring_on_poll(active, dipo_st.stream);
       if (active && gl_view_context_ready()) dipo_track_connect(now, usb_phase == USB_PROMPT || usb_phase == USB_EARLY);
     }
@@ -1035,6 +1043,7 @@ void carplay_set_layout(int full_view, unsigned layout)
   if (full_view || layout == 2 || layout == 3) factory_until = 0;
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
   if (!full_view) wanted = phone_left = retry_ms = 0;
+  else if (!in_full) message_at = 0;
   app_layout = layout;
   in_full = full_view;
   ring_wake();
