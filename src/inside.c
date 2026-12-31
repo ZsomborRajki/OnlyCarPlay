@@ -346,13 +346,19 @@ static void keep(inside *p, u32 n)
   p->settings_bytes = n;
 }
 
+static int close_socket(inside *p, volatile u32 *from)
+{
+  u32 is = __atomic_exchange_n(from, (u32)NO_SOCKET, __ATOMIC_ACQ_REL);
+  if (is != (u32)NO_SOCKET) DO(CLOSE_SOCKET, is);
+  return is != (u32)NO_SOCKET;
+}
+
 u32 inside_reader(inside *p)
 {
   u32 no = 0, shown = 0;
   DO(IOCTL, p->listener, FIONBIO, &no);
   p->conn = DO(ACCEPT, p->listener, 0, 0);
-  DO(CLOSE_SOCKET, p->listener);
-  p->listener = NO_SOCKET;
+  if (!close_socket(p, &p->listener)) close_socket(p, &p->conn);
   if (p->conn == (u32)NO_SOCKET) return 0;
   DO(IOCTL, p->conn, FIONBIO, &no);
   p->start = p->put;
@@ -370,8 +376,7 @@ u32 inside_reader(inside *p)
     BARRIER();
     p->put = at + sizeof record + ((record[0] + 3) & ~3u);
   }
-  DO(CLOSE_SOCKET, p->conn);
-  p->conn = NO_SOCKET;
+  close_socket(p, &p->conn);
   p->is.ended++;
   return 0;
 }
@@ -379,8 +384,8 @@ u32 inside_reader(inside *p)
 static int still_reading(inside *p)
 {
   if (!p->thread) return 0;
-  if (p->listener != (u32)NO_SOCKET) DO(CLOSE_SOCKET, p->listener);
-  if (p->conn != (u32)NO_SOCKET) DO(CLOSE_SOCKET, p->conn);
+  close_socket(p, &p->listener);
+  close_socket(p, &p->conn);
   if (DO(WAIT, p->thread, 2000)) return 1;
   DO(CLOSE, p->thread);
   p->thread = 0;
@@ -408,8 +413,7 @@ static int open_stream(inside *p, u32 session, u32 stream)
   if (LIB(LISTEN, *(volatile u16 *)(session + SESSION_FAMILY), 1, 6, 0, &p->port, RECEIVE_BUFFER, &p->listener)) return 0;
   p->thread = DO(CREATE_THREAD, 0, READER_STACK, p->thunk[HOOK_READER], p, 0, 0);
   if (p->thread) return 1;
-  DO(CLOSE_SOCKET, p->listener);
-  p->listener = NO_SOCKET;
+  close_socket(p, &p->listener);
   return 0;
 }
 
