@@ -256,10 +256,10 @@ static void sort_fields(field *f, u32 n)
 
 static int read_fields(const field *f, u32 n)
 {
-  static u32 buf[256];
+  static u32 buf[1024];
   for (u32 i = 0, next; i < n; i = next) {
     u32 end = f[i].at + 4 * f[i].count;
-    for (next = i + 1; next < n && f[next].at - end < 256 && f[next].at + 4 * f[next].count - f[i].at <= sizeof buf; next++)
+    for (next = i + 1; next < n && f[next].at + 4 * f[next].count - f[i].at <= sizeof buf; next++)
       end = f[next].at + 4 * f[next].count;
     if (!peek(&app, f[i].at, buf, end - f[i].at)) return 0;
     for (u32 k = i; k < next; k++) {
@@ -389,7 +389,7 @@ static void look_app(u32 now)
 {
   static u32 arrived, keys, flips, flip_at, flowing;
   static int known;
-  u8 flag;
+  u8 flags[SHELL_VISIBLE - SHELL_CHANGING + 1];
   if (app.state != OURS || !read_fields(STATE_FIELDS, COUNT(STATE_FIELDS))) {
     if (app.state == OURS) drop(&app);
     known = 0;
@@ -421,8 +421,10 @@ static void look_app(u32 now)
   note(S_link, (int)in.carplay_link[0], now);
   note(S_live, (int)in.carplay_live[0], now);
   note(S_layout, (int)in.app_layout[0], now);
-  if (peek(&app, in.active_shell[0] + SHELL_CHANGING, &flag, 1)) note(S_changing, flag, now);
-  if (peek(&app, in.active_shell[0] + SHELL_VISIBLE, &flag, 1)) note(S_visible, flag, now);
+  if (peek(&app, in.active_shell[0] + SHELL_CHANGING, flags, sizeof flags)) {
+    note(S_changing, flags[0], now);
+    note(S_visible, flags[SHELL_VISIBLE - SHELL_CHANGING], now);
+  }
   note(S_usb, (int)in.usb_phase[0], now);
   note(S_camera, (int)in.camera_back[0], now);
   note(S_covered, (int)in.carplay_busy[0], now);
