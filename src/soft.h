@@ -4,4 +4,3 @@ typedef struct { const unsigned char *y, *u, *v; int row, uv_row, w, h; } soft_p
 int soft_open(void);
 int soft_decode(const unsigned char *p, int n, soft_picture *out);
 void soft_close(void);
-const char *soft_said(void);
