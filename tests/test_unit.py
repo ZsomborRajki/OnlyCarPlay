@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from frame_trace import FrameTrace
-from work_profile import WorkProfile
+from work_profile import Functions, WorkProfile
 
 OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
 
@@ -122,7 +122,7 @@ STORIES = [
     "slowdecoder", "combinedexit", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
-    "clusterbounds", "clustershortmap", "clusterbadquery",
+    "memory", "clusterbounds", "clustershortmap", "clusterbadquery",
     "cluster", "cluster8", "clusterrepair", "factory_repair", "factory_repair_late", "factory_repair_dtd",
     "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
     "backlog", "backlog_wrap", "backlog_splitcfg", "backlog_nokey", "backlog_boundary",
@@ -191,7 +191,7 @@ if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTER
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_MODE_THUMB, UC_PROT_ALL, UC_PROT_NONE
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE, UC_MODE_THUMB, UC_PROT_ALL, UC_PROT_NONE
 from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1].removesuffix("_mapped"), "-v" in sys.argv
@@ -8390,6 +8390,29 @@ def cluster8():
     live()
     advance(600)
     check("the cluster's size is not asked for again", len(cluster_kind_reads) == reads and not Cluster.opened_dtd, reads)
+
+
+def memory():
+    def works(name, to, value, n, wanted):
+        touched.clear()
+        uc.mem_write(room, before)
+        return (call(at[name], room + to, value, n) == room + to
+                and uc.mem_read(room, size) == before[:to] + wanted + before[to + n:]
+                and all(room + to <= a and a + k <= room + to + n if access == UC_MEM_WRITE else
+                        value <= a and a + k <= value + n for access, a, k in touched))
+
+    start()
+    program, touched, size, lengths = Functions(), [], 1024, (*range(67), 127, 128, 129, 320)
+    at = {program(a).split()[0]: a | 1 for a in program.loops}
+    room, before = alloc(size), bytes(i * 167 + i // 256 & 0xFF for i in range(size))
+    uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, lambda _uc, access, a, n, _value, _: touched.append((access, a, n)),
+                begin=room, end=room + size - 1)
+    check("memory is filled for every length and alignment",
+          all(works("memset", 32 + d, 0x1A5, n, b"\xA5" * n) for n in lengths for d in range(16)))
+    check("copied for every length and alignment",
+          all(works("memcpy", 32 + d, room + 512 + s, n, before[512 + s:512 + s + n]) for n in lengths for d in range(8) for s in range(8)))
+    check("and moved over itself in both directions",
+          all(works("memmove", 64 + d, room + 64, n, before[64:64 + n]) for n in lengths for d in range(-20, 21)))
 
 
 def clusterbounds():
