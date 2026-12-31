@@ -58,7 +58,8 @@ STORIES = [
     "touchhistory",
     "library",
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
-    "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half", "pinch_exit", "pinch_replaced",
+    "pinch_stock", "pinch_other", "pinch_no_room", "pinch_no_write", "pinch_half",
+    "setup_read", "setup_write", "setup_room", "setup_hook", "setup_left", "setup_ended", "setup_never", "setup_relaunch", "pinch_exit", "pinch_replaced",
     "pinch_update_1_3_0", "pinch_update_1_3_0_ended", "pinch_update_1_4_0", "pinch_update_1_4_0_ended", "faster", "clock", "swipes", "broken", "early", "early_bar", "early_tile", "early_camera", "early_again", "early_adapter", "early_rival", "early_other", "early_init", "early_init_full", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
@@ -1000,7 +1001,7 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory" and Library.LIB <= arg(1):
         work["looks"] += 1
         assert files[arg(0)] == "DiPO.exe"
-        if Car.lives and Library.there and arg(1) + arg(3) <= Library.END:
+        if Car.lives and Library.there and arg(1) + arg(3) <= Library.END and not (Library.hides and Library.hides(arg(1))):
             uc.mem_write(arg(2), bytes(uc.mem_read(arg(1), arg(3))))
             if arg(3) > 64 and arg(1) >= Library.ROOM + 0x10000:
                 Map.reads += 1
@@ -1970,7 +1971,7 @@ class Library:
         "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller",
     }
     there = listens = False
-    refuses = None
+    refuses = hides = None
     room_at, room, rooms, maps = ROOM, 1, 0, 0
     at, names, word = {}, {}, {}
     things, count = {}, 0
@@ -9521,7 +9522,9 @@ def pinch_stock():
 
 
 def pinch_other():
+    reads = []
     Library.begin(known=STORY != "pinch_other")
+    Library.hides = lambda a: a == Library.LIB + 0x10D4 and reads.append(now)
     if STORY == "pinch_no_room":
         Library.room = 0
     elif STORY == "pinch_no_write":
@@ -9534,7 +9537,8 @@ def pinch_other():
     check("the library answers for itself", copy == Library.LIB + Library.at["copy"], hex(copy))
     if STORY != "pinch_half":
         check("nothing of it is changed", u32(Library.SERVER + 0x24) == Library.LIB + Library.at["session"])
-    check("it was tried once", Library.rooms == (STORY != "pinch_other"), Library.rooms)
+    check("no block is taken twice", 1 < Library.rooms < 8 if STORY == "pinch_no_room" else Library.rooms == (STORY != "pinch_other"),
+          Library.rooms)
     Car.unplug()
     advance(1500)
     said = library_phone()
@@ -9542,9 +9546,85 @@ def pinch_other():
     check("and has its one finger as ever", tap() and [len(r) for r in Library.reports] == [5, 5], Library.reports)
     got = gesture([(300 - 3 * i, 500) for i in range(30)], [(400, 520)] * 26)
     check("also while there are two", len(got) == 30 and {len(r) for r in Library.reports} == {5} and not got[-1][0][0], got[-2:])
+    check("another library is read once", STORY != "pinch_other" or len(reads) == 1, reads)
 
 
 pinch_no_room = pinch_no_write = pinch_half = pinch_other
+
+
+def setup():
+    Library.begin()
+    Map.on, failed = True, []
+    before = lambda: None
+
+    def once(at, then=lambda: None):
+        return lambda a: a == at and not failed and (failed.append(a), then())
+
+    if STORY == "setup_read":
+        Library.hides = once(Library.LIB + 0x16F4)
+    elif STORY == "setup_write":
+        Library.refuses = once(Library.ROOM)
+    elif STORY == "setup_room":
+        Library.room = 0
+    elif STORY == "setup_hook":
+        before, Library.refuses = lambda: leftover("1.4.0", False), once(Library.SERVER + 0x24)
+    elif STORY == "setup_ended":
+        Library.refuses = once(Library.ROOM, lambda: (Car.ends(), Car.starts()))
+    start(before=before)
+    if STORY == "setup_room":
+        check("no room is given at first", Library.rooms and not Library.hooked())
+        Library.room = 1
+        Library.rooms = 0
+    elif STORY == "setup_left":
+        check("the hooks are set", until(Library.hooked, 1000))
+        w32(Library.SERVER + 0x1C, Library.LIB + Library.at["copy"])
+        relaunch(killed=True)
+    else:
+        check("one call fails", until(lambda: failed, 1000))
+    place(4)
+    check("it is made good without a hand", until(Library.hooked, 5000) and until(lambda: now_is("car", "size") == (1, 2), 1000),
+          (hex(u32(Library.SERVER + 0x1C)), hex(u32(Library.SERVER + 0x24)), props))
+    check("with one block", Library.rooms == 1 + (STORY == "setup_ended"), Library.rooms)
+    advance(600)
+    Car.connect()
+    live()
+    advance(300)
+    Library.forget()
+    check("the iPhone hears of two fingers", hid_fields(Library.told["screen"]) == [ONE_FINGER, ONE_FINGER])
+    check("and they arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+    check("and its map is on the driver display", map_shown(6000))
+
+
+setup_read = setup_write = setup_room = setup_hook = setup_left = setup_ended = setup
+
+
+def setup_never():
+    tries = []
+    Library.begin()
+    Library.hides = lambda a: a == Library.LIB + 0x74DF0 and not tries.append(now)
+    connected()
+    live()
+    advance(60000)
+    gaps = [b - a for a, b in zip(tries, tries[1:])]
+    check("a read that always fails is tried ever less often", 8 < len(tries) < 13 and min(gaps) > 190 and gaps[-1] > 12000, gaps)
+    check("nothing is written, and CarPlay plays", not Library.rooms and not Library.hooked() and tap(), (Library.rooms, props))
+    Library.hides = None
+    check("it is made good once it can be read", until(Library.hooked, 14000))
+
+
+def setup_relaunch():
+    library_on()
+    library_phone()
+    check("two fingers arrive", len(gesture(*APART)) == 50 and not stale(), stale()[:3])
+    failed = []
+    Library.hides = lambda a: a == Library.LIB + 0x16F4 and not failed and not failed.append(a)
+    place(3)
+    advance(1500)
+    relaunch(killed=True)
+    place(4)
+    live()
+    advance(1000)
+    check("one read fails in the new start, and two fingers arrive again", failed and len(gesture(*APART)) == 50 and not stale(), stale()[:3])
 
 
 def pinch_exit():
