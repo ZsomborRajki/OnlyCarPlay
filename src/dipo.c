@@ -152,15 +152,6 @@ void dipo_release_owner(void)
   }
 }
 
-int dipo_is_alive(void)
-{
-  int alive;
-  sys_lock_enter(&dipo_lock);
-  alive = dipo_proc != 0;
-  sys_lock_leave(&dipo_lock);
-  return alive;
-}
-
 int dipo_wait_mutex(HANDLE h, DWORD ms)
 {
   DWORD r = WaitForSingleObject(h, ms);
@@ -299,7 +290,7 @@ int dipo_attach(void)
     dipo_forget();
     ring_forget();
   }
-  if (dipo_is_alive()) return CARPLAY_LINK_READY;
+  if (dipo_proc) return CARPLAY_LINK_READY;
   dipo_pid = pid;
   HANDLE h = candidate;
   candidate = 0;
