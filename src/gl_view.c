@@ -77,7 +77,7 @@ static struct {
   int (*client_wait_sync)(void *, void *, int, u64);
 } egl_api;
 
-static sys_lock view_lock, draw_lock;
+static sys_lock draw_lock;
 static int vx, vy, vw, vh;
 static int gl_inited, gl_closed, gl_visible;
 static _Atomic int gl_ready;
@@ -127,7 +127,6 @@ static int load_egl(void)
 
 int gl_view_init(void)
 {
-  sys_lock_init(&view_lock);
   sys_lock_init(&draw_lock);
   HANDLE dll = sys_load_dll("libGLESv2.dll");
   if (!dll) return 0;
@@ -210,7 +209,6 @@ void gl_view_invalidate(void)
 
 void gl_view_place(int x, int y, int w, int h)
 {
-  sys_lock_enter(&view_lock);
   if (w <= 0 || h <= 0 || x != vx || y != vy || w != vw || h != vh) {
     if (gl_view_state > 0) gl_view_state = 0;
   }
@@ -218,7 +216,6 @@ void gl_view_place(int x, int y, int w, int h)
   vy = y;
   vw = w;
   vh = h;
-  sys_lock_leave(&view_lock);
 }
 
 static const char direct_vert_src[] =
@@ -494,7 +491,7 @@ static int service_direct_release_locked(void)
 
 static void draw_locked(void)
 {
-  int x, y, w, h, fw = 0, fh = 0;
+  int x = vx, y = vy, w = vw, h = vh, fw = 0, fh = 0;
   decoder_image image;
   if (!gl_ready && egl_api.get_context()) {
     static const char es3[] = "OpenGL ES 3.";
@@ -506,9 +503,6 @@ static void draw_locked(void)
   }
   if (service_direct_release_locked()) return;
   poll_direct_fences_locked();
-  sys_lock_enter(&view_lock);
-  x = vx; y = vy; w = vw; h = vh;
-  sys_lock_leave(&view_lock);
   if (gl_ready <= 0 || gl_view_state < 0) return;
   if (w <= 0 || h <= 0) {
     warmup_program();
