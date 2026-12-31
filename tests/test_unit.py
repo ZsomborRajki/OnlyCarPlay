@@ -55,7 +55,7 @@ STORIES = [
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
     "gone", "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
-    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
+    "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "touchorder",
@@ -10563,6 +10563,13 @@ def reconnect_small():
         place(3)
         advance(3000)
         place(4)
+    Car.connect = lead
+    Library.calls.clear()
+    relaunch()
+    place(4)
+    ends()
+    begins()
+    full_again()
 
 
 def reconnect_page():
@@ -10593,6 +10600,28 @@ def reconnect_new_dipo():
     ends(20000)
     begins()
     full_again()
+
+
+def reconnect_exception():
+    connected()
+    Library.runs()
+    live()
+    advance(3000)
+    fault()
+    advance(300)
+    if STORY == "reconnect_crash":
+        killed()
+        links.clear()
+    else:
+        host_quit()
+        advance(4000)
+    relaunch(killed=STORY == "reconnect_crash")
+    place(4)
+    advance(20000)
+    check("a session that has the full size is not ended after an exception", not Library.calls and props["live"] == 2, (Library.calls, props))
+
+
+reconnect_crash = reconnect_exception
 
 
 def reconnect_unplug():

@@ -89,10 +89,11 @@ int reconnect_due(u32 now)
 void reconnect_poll(u32 now)
 {
   u32 step, session = dipo_st.session;
+  int full = carplay_size == 2;
   if (session <= 1) tried = 0;
   if (session <= 2) marked = 0;
-  else if (session == 4 && !marked && carplay_size == 2 && into_at)
-    marked = dipo_write_u32(INSIDE(into_at, full_session), dipo_u32(dipo_st.client + CLIENT_SESSION));
+  else if (session == 4 && carplay_size && full != marked && into_at &&
+           dipo_write_u32(INSIDE(into_at, full_session), full ? dipo_u32(dipo_st.client + CLIENT_SESSION) : 0)) marked = full;
   if (reconnect_runs != RECONNECT_ACTS) {
     if (session == 3 || session == 4) {
       if (reconnect_runs) tried = 1;
