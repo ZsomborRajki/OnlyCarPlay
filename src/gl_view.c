@@ -29,7 +29,8 @@ enum {
   EGL_CONDITION_SATISFIED_KHR = 0x30F6,
   EGL_NONE = 0x3038,
   PIXMAP_BGRA8888 = 2,
-  DIRECT_RELEASE_WAIT_MS = 1000
+  DIRECT_RELEASE_POKES = 20,
+  DIRECT_RELEASE_POKE_MS = 50
 };
 
 #define GL_FUNCS(X) \
@@ -138,8 +139,8 @@ int gl_view_init(void)
 #undef CHECK_GL
   if (!complete) return 0;
   ev_direct_released = CreateEventW(0, 1, 0, 0);
-  gl_inited = 1;
-  return 1;
+  gl_inited = ev_direct_released != 0;
+  return gl_inited;
 }
 
 int gl_view_context_ready(void)
@@ -188,7 +189,7 @@ void gl_view_invalidate(void)
   memset(&direct_prog, 0, sizeof direct_prog);
   destroy_direct_cache();
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
-  if (ev_direct_released) SetEvent(ev_direct_released);
+  SetEvent(ev_direct_released);
   decoder_release_gl(!direct_release_failed, -2);
   sys_lock_leave(&draw_lock);
 }
@@ -443,7 +444,7 @@ static int service_direct_release_locked(void)
   release_direct_cache_gl();
   if (gl_view_state < 0) gl_ready = -1;
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
-  if (ev_direct_released) SetEvent(ev_direct_released);
+  SetEvent(ev_direct_released);
   return 1;
 }
 
@@ -547,38 +548,22 @@ int gl_view_release_direct(void)
 {
   if (!gl_inited) return 1;
   sys_lock_enter(&draw_lock);
-  int failed = direct_release_failed;
-  int any = direct_cache_count > 0 || __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE) != 0;
-  if (any && !failed) {
-    if (ev_direct_released) ResetEvent(ev_direct_released);
+  int waiting = direct_cache_count && !direct_release_failed;
+  if (waiting) {
+    ResetEvent(ev_direct_released);
     __atomic_store_n(&direct_release_req, 1, __ATOMIC_RELEASE);
   }
   sys_lock_leave(&draw_lock);
-  if (failed) return 0;
-  if (!any) return 1;
-  u32 start = GetTickCount(), last_poke = start - 50u;
-  for (;;) {
-    if (!__atomic_load_n(&direct_release_req, __ATOMIC_ACQUIRE)) break;
-    u32 now = GetTickCount();
-    if (now - start >= DIRECT_RELEASE_WAIT_MS) break;
-    if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE) &&
-        __atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE) &&
-        now - last_poke >= 50u) {
-      last_poke = now;
-      shell_on_frame();
-    }
-    u32 rem = DIRECT_RELEASE_WAIT_MS - (now - start);
-    u32 step = rem < 20u ? rem : 20u;
-    if (ev_direct_released) WaitForSingleObject(ev_direct_released, step);
-    else Sleep(step);
+  for (int i = 0; waiting && i < DIRECT_RELEASE_POKES; i++) {
+    if (!__atomic_load_n(&gl_closed, __ATOMIC_ACQUIRE) && __atomic_load_n(&gl_visible, __ATOMIC_ACQUIRE)) shell_on_frame();
+    waiting = WaitForSingleObject(ev_direct_released, DIRECT_RELEASE_POKE_MS) != 0;
   }
   sys_lock_enter(&draw_lock);
-  int still_any = direct_cache_count > 0 || __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE) != 0;
-  int still_failed = direct_release_failed;
   __atomic_store_n(&direct_release_req, 0, __ATOMIC_RELEASE);
-  if (still_any) direct_release_failed = 1;
+  if (direct_cache_count) direct_release_failed = 1;
+  int ok = !direct_release_failed;
   sys_lock_leave(&draw_lock);
-  return !still_any && !still_failed;
+  return ok;
 }
 
 void gl_view_shutdown(void)
