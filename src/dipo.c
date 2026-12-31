@@ -61,7 +61,7 @@ static BOOL (*fn_read_mem)(HANDLE, const void *, void *, DWORD, DWORD *);
 static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
 
 static volatile ipc_queue *ipc_q;
-static HANDLE ipc_mutex, ipc_event, ipc_wake;
+static HANDLE ipc_map, ipc_mutex, ipc_event, ipc_wake;
 static u32 ipc_last_arg, ipc_news_at;
 static u32 connect_read_input, connect_word, connect_stage, connect_stage_at;
 static u32 connect_screen, connect_input, connect_client, connect_wait_ms;
@@ -386,7 +386,14 @@ static void finish_start(int reconciled)
 void dipo_forget(void)
 {
   loan_word = NO_LOAN;
-  __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
+  if (ipc_q) {
+    UnmapViewOfFile((const void *)ipc_q);
+    ipc_q = 0;
+    CloseHandle(ipc_map);
+    CloseHandle(ipc_mutex);
+    CloseHandle(ipc_event);
+    CloseHandle(ipc_wake);
+  }
   pending_start.screen = unanswered_start = 0;
   ipc_last_arg = ipc_news_at = 0;
   dipo_clear_connect();
@@ -439,7 +446,8 @@ static int connect_ipc(void)
   ipc_wake = wake_h;
   ipc_mutex = lock_h;
   ipc_event = ev_h;
-  __atomic_store_n(&ipc_q, q, __ATOMIC_RELEASE);
+  ipc_map = q_map;
+  ipc_q = q;
   ipc_last_arg = q->data[1];
   ipc_news_at = 0;
   return 1;

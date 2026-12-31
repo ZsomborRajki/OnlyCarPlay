@@ -53,7 +53,7 @@ STORIES = [
     "autolaunch_silent_hide", "autolaunch_slow_transition", "autolaunch_slow_expand",
     "autolaunch", "autolaunch_full", "autolaunch_reopen", "autolaunch_expand", "autolaunch_timeout",
     "show", "audio", "loan", "collapse", "small", "menu", "jam", "silent", "nothing",
-    "gone", "gone_full", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
+    "gone", "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "touchorder",
     "touchhistory",
     "library",
@@ -394,7 +394,7 @@ def call(fn, *args):
 
 
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
-owned_mutexes = {}
+owned_mutexes, views = {}, []
 owner_handoffs = []
 process_scans = []
 work = dict.fromkeys(("wakes", "calls", "gl", "copied", "looks", "redraws", "code"), 0)
@@ -744,11 +744,12 @@ def on_call(_uc, at, _size, _):
         last_error = 183 if files[r] in Car.shared else 0
     elif n == "MapViewOfFile":
         r = Car.shared[files[arg(0)]]
+        views.append(r)
         if STORY == "usb_early_race" and files[arg(0)] == "DIPOQUEUEMEM":
             Car.opening_ring = True
             return pause("ring preparation", now + 100, then=lambda: r)
     elif n == "UnmapViewOfFile":
-        assert arg(0) in Car.shared.values()
+        views.remove(arg(0))
         r = 1
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
@@ -2644,6 +2645,7 @@ def relaunch(killed=False, **how):
     exiting = 0
     for h in [h for h, f in files.items() if f != "thread"]:
         del files[h]
+    views.clear()
     if Decoder.use:
         soon_done.clear()
         pending.clear()
@@ -5371,6 +5373,23 @@ def gone():
 
 
 gone_full = gone
+
+
+def gone_often():
+    def opened():
+        return Counter([f for f in files.values() if "UI_FUNCDB" in str(f) or "EVHANDLER" in str(f)] +
+                       ["view of the queue"] * views.count(Car.QUEUE))
+    connected()
+    live()
+    playing = opened()
+    check("the menu's queue is open once", len(playing) == 5 and set(playing.values()) == {1}, playing)
+    for time in ("first", "second", "third"):
+        Car.ends()
+        advance(3000)
+        check("the %s DiPO.exe ends: its queue is let go" % time, not opened(), opened())
+        Car.starts()
+        comes_back("the %s end of DiPO.exe" % time, 9000, plug=True)
+        check("and the queue of the new one is open once", opened() == playing, opened())
 
 
 def gone_refused():
