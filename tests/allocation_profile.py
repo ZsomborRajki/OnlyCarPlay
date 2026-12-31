@@ -12,14 +12,10 @@ class AllocationProfile:
 
     @staticmethod
     def local_kind(size):
-        if size == 0x70800 + 8192:
-            return "ring"
-        if size and size % 65536 == 0:
-            return "queue"
-        return "other"
+        return "queue" if size and size % 65536 == 0 else "other"
 
     def reject_local(self, size):
-        if self.fail_local != self.local_kind(size):
+        if self.fail_local != size:
             return False
         self.fail_local = None
         return True
@@ -46,7 +42,7 @@ class AllocationProfile:
         if name == "LocalAlloc" and result:
             self.add(self.local_kind(arg(1)), result, arg(1))
         elif name == "LocalFree":
-            key, = [k for k in self.live if k[0] in ("ring", "queue", "other") and k[1] == arg(0)]
+            key, = [k for k in self.live if k[0] in ("queue", "other") and k[1] == arg(0)]
             del self.live[key]
         elif name == "omx.allocate" and not result:
             self.add(("input", "output")[arg(2)], read(arg(1)), arg(4))
