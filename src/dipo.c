@@ -61,7 +61,7 @@ static BOOL (*fn_read_mem)(HANDLE, const void *, void *, DWORD, DWORD *);
 static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
 
 static volatile ipc_queue *ipc_q;
-static HANDLE ipc_mutex, ipc_event, ipc_wake;
+static HANDLE ipc_map, ipc_mutex, ipc_event, ipc_wake;
 static u32 ipc_last_arg, ipc_news_at;
 static u32 connect_read_input, connect_word, connect_stage, connect_stage_at;
 static u32 connect_screen, connect_input, connect_client, connect_wait_ms;
@@ -150,15 +150,6 @@ void dipo_release_owner(void)
     CloseHandle(owner_mutex);
     owner_mutex = 0;
   }
-}
-
-int dipo_is_alive(void)
-{
-  int alive;
-  sys_lock_enter(&dipo_lock);
-  alive = dipo_proc != 0;
-  sys_lock_leave(&dipo_lock);
-  return alive;
 }
 
 int dipo_wait_mutex(HANDLE h, DWORD ms)
@@ -299,7 +290,7 @@ int dipo_attach(void)
     dipo_forget();
     ring_forget();
   }
-  if (dipo_is_alive()) return CARPLAY_LINK_READY;
+  if (dipo_proc) return CARPLAY_LINK_READY;
   dipo_pid = pid;
   HANDLE h = candidate;
   candidate = 0;
@@ -395,7 +386,14 @@ static void finish_start(int reconciled)
 void dipo_forget(void)
 {
   loan_word = NO_LOAN;
-  __atomic_store_n(&ipc_q, 0, __ATOMIC_RELEASE);
+  if (ipc_q) {
+    UnmapViewOfFile((const void *)ipc_q);
+    ipc_q = 0;
+    CloseHandle(ipc_map);
+    CloseHandle(ipc_mutex);
+    CloseHandle(ipc_event);
+    CloseHandle(ipc_wake);
+  }
   pending_start.screen = unanswered_start = 0;
   ipc_last_arg = ipc_news_at = 0;
   dipo_clear_connect();
@@ -423,38 +421,33 @@ static int connect_ipc(void)
   if (slot >= 0) wake_h = CreateEventW(0, 0, 0, (const wchar_t *)(tbl + 0x1488 + 128 * slot));
   UnmapViewOfFile(tbl - 4);
   CloseHandle(list_map);
-  if (slot < 0 || !wake_h) {
-    if (wake_h) CloseHandle(wake_h);
-    return 0;
+  volatile ipc_queue *q = 0;
+  HANDLE lock_h = 0, ev_h = 0;
+  if (wake_h) {
+    wsprintfW(w, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", slot);
+    q = dipo_open_shared(w, &q_map);
   }
-  wsprintfW(w, L"UI_FUNCDB_QUEUE_FUNCTION_%02d", slot);
-  volatile ipc_queue *q = dipo_open_shared(w, &q_map);
-  if (!q) {
-    CloseHandle(wake_h);
-    return 0;
+  if (q && q->room == IPC_ROOM) {
+    wsprintfW(w, L"UI_FUNCDB_QUEUE_SYNC_FUNCTION_%02d", slot);
+    lock_h = CreateMutexW(0, 0, w);
+    wsprintfW(w, L"UI_FUNCDB_SERVER_FUNCWAIT_%02d", slot);
+    ev_h = CreateEventW(0, 0, 0, w);
   }
-  if (q->room != IPC_ROOM) {
-    UnmapViewOfFile((const void *)q);
-    CloseHandle(q_map);
-    CloseHandle(wake_h);
-    return 0;
-  }
-  wsprintfW(w, L"UI_FUNCDB_QUEUE_SYNC_FUNCTION_%02d", slot);
-  HANDLE lock_h = CreateMutexW(0, 0, w);
-  wsprintfW(w, L"UI_FUNCDB_SERVER_FUNCWAIT_%02d", slot);
-  HANDLE ev_h = CreateEventW(0, 0, 0, w);
   if (!lock_h || !ev_h) {
     if (lock_h) CloseHandle(lock_h);
     if (ev_h) CloseHandle(ev_h);
-    UnmapViewOfFile((const void *)q);
-    CloseHandle(q_map);
-    CloseHandle(wake_h);
+    if (q) {
+      UnmapViewOfFile((const void *)q);
+      CloseHandle(q_map);
+    }
+    if (wake_h) CloseHandle(wake_h);
     return 0;
   }
   ipc_wake = wake_h;
   ipc_mutex = lock_h;
   ipc_event = ev_h;
-  __atomic_store_n(&ipc_q, q, __ATOMIC_RELEASE);
+  ipc_map = q_map;
+  ipc_q = q;
   ipc_last_arg = q->data[1];
   ipc_news_at = 0;
   return 1;
@@ -483,35 +476,23 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 put = ipc_q->put, st = ipc_q->state;
     Sleep(5);
     if (st != IPC_FREE || ipc_q->state != IPC_FREE || ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
-    if (!allow() || dipo_u32(DIPO_STATUS) != expected || (staged && !allow())) {
-      ReleaseMutex(ipc_mutex);
-      return 0;
-    }
+    int go = allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
     int ours = ipc_q->state == IPC_FREE && ipc_q->put == put;
-    if (factory) {
-      if (!ours || !factory_ready(factory, SAID_CARPLAY) || !allow() ||
-          !dipo_write_u32(DIPO_STATUS, SAID_OTHER)) {
-        ReleaseMutex(ipc_mutex);
-        return 0;
-      }
-      *staged = 1;
-      if (!factory_ready(factory, SAID_OTHER) || !allow()) {
-        ReleaseMutex(ipc_mutex);
-        return 0;
+    if (go && factory) {
+      go = ours && factory_ready(factory, SAID_CARPLAY) && allow() && dipo_write_u32(DIPO_STATUS, SAID_OTHER);
+      if (go) {
+        *staged = 1;
+        go = factory_ready(factory, SAID_OTHER) && allow();
       }
     }
-    if (ours) {
-      if (staged && expected != SAID_CARPLAY) {
-        if (!dipo_write_u32(DIPO_STATUS, SAID_CARPLAY)) {
-          ReleaseMutex(ipc_mutex);
-          return 0;
-        }
+    if (go && ours && staged && expected != SAID_CARPLAY) {
+      go = dipo_write_u32(DIPO_STATUS, SAID_CARPLAY);
+      if (go) {
         *staged = 1;
-        if (!allow()) {
-          ReleaseMutex(ipc_mutex);
-          return 0;
-        }
+        go = allow();
       }
+    }
+    if (go && ours) {
       ipc_q->got = 0;
       ipc_q->data[0] = 0;
       ipc_q->data[1] = status;
@@ -523,6 +504,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
       SetEvent(ipc_wake);
     }
     ReleaseMutex(ipc_mutex);
+    if (!go) return 0;
     if (!ours) continue;
     u32 t = GetTickCount();
     while (ipc_q->state < 3 && GetTickCount() - t < 2000) Sleep(1);
@@ -782,7 +764,10 @@ int dipo_poll(int refused, int recheck)
   }
   carplay_busy = !dipo_status_available(dipo_st.status) || dipo_pending_echo || handoff_screen;
   __sync_synchronize();
-  if (dipo_st.session <= 1) unanswered_start = 0;
+  if (dipo_st.session <= 1) {
+    unanswered_start = 0;
+    touch_forget = 1;
+  }
   if (pending_start.confirmed && !unanswered_start && dipo_st.status != SAID_CARPLAY) pending_start.screen = 0;
   int phone = dipo_st.session == 3 || dipo_st.session == 4;
   carplay_link = refused ? CARPLAY_LINK_CLOSED : phone ? CARPLAY_LINK_PHONE : dipo_st.client ? CARPLAY_LINK_READY : CARPLAY_LINK_NONE;

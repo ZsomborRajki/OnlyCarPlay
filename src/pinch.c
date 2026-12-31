@@ -4,12 +4,11 @@
 #include "pinch.h"
 
 static u32 noted[4];
-static int looked, on, placed;
+static int on, placed;
 
 void pinch_poll(u32 now)
 {
-  if (carplay_link <= 0 || (dipo_st.session == 4 && looked)) return;
-  looked = 1;
+  if (carplay_link <= 0 || (dipo_st.session == 4 && on)) return;
   if (into_ready(now) && !on) on = dipo_write_u32(INSIDE(into_at, placed), 0) && dipo_write_u32(INSIDE(into_at, pinch), 1);
 }
 
@@ -29,5 +28,5 @@ void pinch_close(void)
 {
   pinch_place(0);
   if (on) dipo_write_u32(INSIDE(into_at, pinch), 0);
-  on = looked = placed = 0;
+  on = placed = 0;
 }
