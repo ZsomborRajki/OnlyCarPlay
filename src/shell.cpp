@@ -222,7 +222,7 @@ public:
 
   void onFull()
   {
-    if (!sysui || changing || carplay_busy) return;
+    if (changing || carplay_busy) return;
     syncLayout();
     if (changing || carplay_busy) return;
     if (last.layoutState != 3 || !window_visible || carplay_link <= 0 || carplay_stopping()) return;
@@ -295,7 +295,7 @@ private:
   };
   bool fullView() const
   {
-    return sysui && last.layoutState == 4 &&
+    return last.layoutState == 4 &&
            last.x == FULL_X && last.y == FULL_Y &&
            last.width == FULL_W && last.height == FULL_H;
   }
@@ -453,7 +453,7 @@ private:
 
   void syncLayout(bool did = false)
   {
-    if (!sysui || changing) return;
+    if (changing) return;
     SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
     int desc = l.layoutState == 2 ? 1 : 2;
     if (described != desc) {
@@ -627,7 +627,8 @@ static bool load_ivi(void)
 
 Shell *shell_create(QQuickView *view, bool by_unit)
 {
-  QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
+  if (!load_ivi()) return 0;
+  QIVIBuiltInSystemUI *sysui = new (ihu_alloc(1024)) QIVIBuiltInSystemUI();
   shell_meta.d.superdata = qobject_meta_import;
   wsprintfW(start_marker, L"%sstart-try", g_data_dir);
   DWORD n = 0;
@@ -643,13 +644,11 @@ Shell *shell_create(QQuickView *view, bool by_unit)
   ok &= gl_view_init() &&
         connect_sig(view->object(), "2sceneGraphInvalidated()", s, "1onInvalidated()", Qt::DirectConnection) &&
         connect_sig(view->object(), "2afterRendering()", s, "1onDraw()", Qt::DirectConnection);
-  if (sysui) {
-    ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
-    ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
-    sysui->requestGetStartUpInformation();
-    sysui->requestSwitchImageOperationOnTile(true);
-  }
-  return (sysui && ok) ? s : 0;
+  ok &= connect_sig(sysui->object(), "2notifyWillSetWidgetState()", s, "1onWill()");
+  ok &= connect_sig(sysui->object(), "2notifyDidSetWidgetState()", s, "1onDid()");
+  sysui->requestGetStartUpInformation();
+  sysui->requestSwitchImageOperationOnTile(true);
+  return ok ? s : 0;
 }
 
 bool shell_attach_qml(Shell *shell)
