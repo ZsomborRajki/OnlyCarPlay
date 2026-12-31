@@ -48,7 +48,6 @@ If CarPlay cannot be recovered, the app may relaunch itself. It never reboots th
 
 ```sh
 python3 -m venv build/tools && build/tools/bin/pip install -r requirements-dev.txt
-git submodule update --init
 build/tools/bin/python build.py
 for t in unit page package map_rows speed speed_checks meter; do build/tools/bin/python tests/test_$t.py || break; done
 ```

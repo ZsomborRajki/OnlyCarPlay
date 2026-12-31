@@ -15,8 +15,8 @@ from ihu import manifest, toolchain
 HERE = Path(__file__).resolve().parent
 SDK = HERE / "ihu" / "openihu"
 SRC = HERE / "src"
-CORE = HERE / "third_party" / "carplay-core"
-FFMPEG = CORE / "third_party" / "ffmpeg"
+THIRD_PARTY = HERE / "third_party"
+FFMPEG = THIRD_PARTY / "ffmpeg"
 APP = HERE / "app"
 ICON_SRC = HERE / "assets" / "icon.png"
 OUT = HERE / "build" / "iplayview"
@@ -51,22 +51,17 @@ ONLY_8_BIT = ("h264qpel.c", "h264dsp.c", "h264pred.c")
 
 
 def map_decoder(tc):
-    soft = CORE / "h264"
-    if not (soft / "decoder.h").exists():
-        sys.exit("Run git submodule update --init first")
     sources = sorted(p for glob in ("lib*/*.c", "lib*/arm/*.[cS]") for p in FFMPEG.glob(glob)
                      if not p.name.endswith("_template.c") and p.name not in ("neon.S", "asm.S"))
-    sources += [soft / "decoder.c", soft / "back.S"]
-    flags = tc.cflags + ["-I", soft, "-I", soft / "libc", "-I", FFMPEG, "-I", CORE / "ihu" / "libc", "-w", "-std=c11",
+    sources += [SRC / "soft.c", SRC / "soft_back.S"]
+    flags = tc.cflags + ["-I", SRC / "ffmpeg", "-I", SRC / "ffmpeg" / "libc", "-I", FFMPEG, "-w", "-std=c11",
                          "-fno-math-errno", "-DHAVE_AV_CONFIG_H", "-mfpu=neon", "-ffile-prefix-map=%s=." % HERE]
     objdir = OUT / "map"
     objdir.mkdir(parents=True, exist_ok=True)
 
     def compile_one(src):
-        obj = objdir / ("-".join(src.relative_to(CORE).parts) + ".o")
-        extra = ["-include", SRC / "map_errno.h"] if src.suffix == ".c" else []
-        if src.name in ONLY_8_BIT:
-            extra += ["-Dswitch(x)=switch(only_##x)", "-Donly_bit_depth=8", "-Donly_codec_id=AV_CODEC_ID_H264"]
+        obj = objdir / ("-".join(src.relative_to(HERE).parts) + ".o")
+        extra = ["-Dswitch(x)=switch(only_##x)", "-Donly_bit_depth=8", "-Donly_codec_id=AV_CODEC_ID_H264"] if src.name in ONLY_8_BIT else []
         subprocess.run(tc.cc + flags + extra + ["-c", "-o", obj, src], check=True)
         return str(obj)
 
@@ -81,7 +76,6 @@ def build_binary():
     tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
     tc.cxx_imports("qt", SRC / "qt.imports")
     flags = tc.cflags + [
-        "-I", CORE / "h264",
         "-Wall", "-Wextra", "-Wframe-larger-than=3900",
         "-ffile-prefix-map=%s=." % HERE,
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
@@ -131,7 +125,7 @@ def package():
     shutil.copy(HERE / "LICENSE", licenses / "GPL-2.0.txt")
     shutil.copy(SDK / "LICENSE", licenses / "openihu.txt")
     shutil.copy(HERE / "NOTICE.txt", licenses / "NOTICE.txt")
-    shutil.copy(CORE / "NOTICE.txt", licenses / "CarPlay-Core.txt")
+    shutil.copy(THIRD_PARTY / "CarPlay-Core.txt", licenses)
     shutil.copy(FFMPEG / "COPYING.LGPLv2.1", licenses / "ffmpeg-COPYING.LGPLv2.1")
     shutil.copy(FFMPEG / "CREDITS", licenses / "ffmpeg-CREDITS")
     manifest.write_manifest(CONF, PKG / "ManifestFile.ini")
@@ -217,7 +211,7 @@ def build_meter(letters):
     tc = toolchain.Ihu(str(SDK), str(METER))
     tc.cflags += ["-ffunction-sections", "-fdata-sections"]
     tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
-    flags = tc.cflags + ["-I", CORE / "h264", "-I", CORE / "core", "-Wall", "-Wextra", "-Wframe-larger-than=3900",
+    flags = tc.cflags + ["-Wall", "-Wextra", "-Wframe-larger-than=3900",
                          "-ffile-prefix-map=%s=." % HERE, '-DAPP_NAME=""', '-DAPP_VERSION=""', '-DAPP_ID=""']
     meter_header(tc, flags, str(OUT / CONF["ViewProcess"]), letters)
     subprocess.run(tc.cc + flags + ["-c", "-o", METER / "meter.o", SRC / "meter.c"], check=True)
