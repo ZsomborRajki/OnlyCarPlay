@@ -154,11 +154,7 @@ void dipo_release_owner(void)
 
 int dipo_is_alive(void)
 {
-  int alive;
-  sys_lock_enter(&dipo_lock);
-  alive = dipo_proc != 0;
-  sys_lock_leave(&dipo_lock);
-  return alive;
+  return dipo_process() != 0;
 }
 
 int dipo_wait_mutex(HANDLE h, DWORD ms)
