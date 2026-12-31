@@ -73,7 +73,7 @@ static u32 buf_phys[2], car_phys[2];
 
 static volatile int owning, writing_regs, stopping;
 static int surfaces_in_use;
-static volatile int dev_state, worker_started, worker_done;
+static volatile int dev_state, worker_done;
 static int held, playback, repair_pending, buf_idx, try_marked, own_marked;
 static u32 frame_count, last_flip;
 
@@ -289,8 +289,7 @@ int cluster_released(void)
 
 static void wait_cluster(u32 ms)
 {
-  if (worker_event) WaitForSingleObject(worker_event, ms);
-  else Sleep(ms);
+  WaitForSingleObject(worker_event, ms);
 }
 
 static void wait_repair_retry(void)
@@ -570,11 +569,9 @@ void cluster_init(void)
   playback = map_init() && !held;
   if (!repair_pending && !playback) return;
   worker_event = CreateEventW(0, 0, 0, 0);
-  if (worker_event && sys_spawn_thread(cluster_thread, 512 * 1024, 253)) worker_started = 1;
-  else {
-    if (worker_event) CloseHandle(worker_event);
-    worker_event = 0;
-  }
+  if (!worker_event || sys_spawn_thread(cluster_thread, 512 * 1024, 253)) return;
+  CloseHandle(worker_event);
+  worker_event = 0;
 }
 
 int cluster_shutdown(u32 start)
@@ -582,8 +579,8 @@ int cluster_shutdown(u32 start)
   stopping = 1;
   __sync_synchronize();
   cluster_wake();
-  while (worker_started && !worker_done && GetTickCount() - start < 4000) Sleep(20);
-  if (worker_started && !worker_done) {
+  while (worker_event && !worker_done && GetTickCount() - start < 4000) Sleep(20);
+  if (worker_event && !worker_done) {
     cluster_emergency_restore();
     return 0;
   }
