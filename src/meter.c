@@ -44,8 +44,8 @@ static const char *const MODE_NAMES[MODES] = { "no app", "waiting", "hidden", "h
 
 #define MEMBER(type, name, args, dll, symbol) type (*name) args;
 static struct { SYSTEM(MEMBER) } os;
-#define ENTRY(type, name, args, dll, symbol) { (void **)&os.name, dll, symbol },
-static const struct { void **at; const char *dll, *symbol; } SYSTEM_NAMES[] = { SYSTEM(ENTRY) };
+#define ENTRY(type, name, args, dll, symbol) { (void **)&os.name, L"" dll, L"" symbol, symbol },
+static const struct { void **at; const wchar_t *dll, *symbol; const char *name; } SYSTEM_NAMES[] = { SYSTEM(ENTRY) };
 
 #define STATES(X) \
   X(clock) X(app) X(dipo) X(link) X(live) X(layout) X(visible) X(changing) X(usb) X(camera) X(covered) X(wanted) X(active) X(failed) \
@@ -110,12 +110,11 @@ static u32 smaller(u32 a, u32 b) { return a < b ? a : b; }
 
 static int is_steady(u32 now) { return now - mode_since >= STEADY_MS; }
 
-static int ascii(char *to, const wchar_t *from)
+static void ascii(char *to, const wchar_t *from)
 {
   int n = 0;
   for (; n < NAME - 1 && from[n]; n++) to[n] = from[n] > ' ' && from[n] < 127 ? (char)from[n] : '?';
   to[n] = 0;
-  return n;
 }
 
 static int same_name(const wchar_t *a, const wchar_t *b)
@@ -130,13 +129,8 @@ static int same_name(const wchar_t *a, const wchar_t *b)
 static void find_system(void)
 {
   for (u32 i = 0; i < COUNT(SYSTEM_NAMES); i++) {
-    wchar_t dll[32], symbol[40];
-    u32 k = 0;
-    do dll[k] = (wchar_t)SYSTEM_NAMES[i].dll[k]; while (SYSTEM_NAMES[i].dll[k++]);
-    k = 0;
-    do symbol[k] = (wchar_t)SYSTEM_NAMES[i].symbol[k]; while (SYSTEM_NAMES[i].symbol[k++]);
-    HANDLE h = LoadLibraryW(dll);
-    *SYSTEM_NAMES[i].at = h ? GetProcAddressW(h, symbol) : 0;
+    HANDLE h = LoadLibraryW(SYSTEM_NAMES[i].dll);
+    *SYSTEM_NAMES[i].at = h ? GetProcAddressW(h, SYSTEM_NAMES[i].symbol) : 0;
   }
 }
 
@@ -256,10 +250,10 @@ static void sort_fields(field *f, u32 n)
 
 static int read_fields(const field *f, u32 n)
 {
-  static u32 buf[256];
+  static u32 buf[1024];
   for (u32 i = 0, next; i < n; i = next) {
     u32 end = f[i].at + 4 * f[i].count;
-    for (next = i + 1; next < n && f[next].at - end < 256 && f[next].at + 4 * f[next].count - f[i].at <= sizeof buf; next++)
+    for (next = i + 1; next < n && f[next].at + 4 * f[next].count - f[i].at <= sizeof buf; next++)
       end = f[next].at + 4 * f[next].count;
     if (!peek(&app, f[i].at, buf, end - f[i].at)) return 0;
     for (u32 k = i; k < next; k++) {
@@ -281,7 +275,7 @@ static u32 mean(const spread *s) { return s->n ? s->sum / s->n : 0; }
 
 static u32 share_of(const spread *s, u32 percent)
 {
-  u32 want = s->n / 100 * percent + s->n % 100 * percent / 100, had = 0, i = 0;
+  u32 want = s->n * percent / 100, had = 0, i = 0;
   while (i < BINS - 1 && (had += s->bin[i]) <= want) i++;
   return i < BINS - 1 ? i : s->most;
 }
@@ -389,7 +383,7 @@ static void look_app(u32 now)
 {
   static u32 arrived, keys, flips, flip_at, flowing;
   static int known;
-  u8 flag;
+  u8 flags[SHELL_VISIBLE - SHELL_CHANGING + 1];
   if (app.state != OURS || !read_fields(STATE_FIELDS, COUNT(STATE_FIELDS))) {
     if (app.state == OURS) drop(&app);
     known = 0;
@@ -421,8 +415,10 @@ static void look_app(u32 now)
   note(S_link, (int)in.carplay_link[0], now);
   note(S_live, (int)in.carplay_live[0], now);
   note(S_layout, (int)in.app_layout[0], now);
-  if (peek(&app, in.active_shell[0] + SHELL_CHANGING, &flag, 1)) note(S_changing, flag, now);
-  if (peek(&app, in.active_shell[0] + SHELL_VISIBLE, &flag, 1)) note(S_visible, flag, now);
+  if (peek(&app, in.active_shell[0] + SHELL_CHANGING, flags, sizeof flags)) {
+    note(S_changing, flags[0], now);
+    note(S_visible, flags[SHELL_VISIBLE - SHELL_CHANGING], now);
+  }
   note(S_usb, (int)in.usb_phase[0], now);
   note(S_camera, (int)in.camera_back[0], now);
   note(S_covered, (int)in.carplay_busy[0], now);
@@ -485,7 +481,6 @@ static void look_menu(u32 client, u32 now)
   }
   if (queue) note(S_menu, (int)(queue->data[0] ? 100 + queue->data[0] : queue->data[1]), now);
 }
-
 
 static void look_inside(u32 client, u32 now)
 {
@@ -873,6 +868,12 @@ static void number(u32 v, int width, int tenths)
   put(t + n);
 }
 
+static void number_signed(int v)
+{
+  if (v < 0) put("-");
+  number((u32)(v < 0 ? -v : v), 0, 0);
+}
+
 static void two(u32 v)
 {
   if (v < 10) put("0");
@@ -894,16 +895,14 @@ static void line(const char *name, u32 v)
   number(v, 0, 0);
 }
 
-static u32 rate10(u32 n, u32 ms) { return ms < 10000 || n < 400000 ? n * 10000 / ms : n / (ms / 10000); }
-
-static u32 per_mille(u32 part, u32 all) { return !all ? 0 : part > 4000000 ? part / (all / 1000 ? all / 1000 : 1) : part * 1000 / all; }
+static u32 share(u32 part, u32 times, u32 all) { return all ? (u32)((double)part * times / all) : 0; }
 
 static void put_spread(const char *name, const spread *s)
 {
   if (!s->n) return;
   put("  ");
   put_wide(name, 20);
-  number(s->sum > 400000000u ? s->sum / s->n * 10 : s->sum * 10 / s->n, 7, 1);
+  number(share(s->sum, 10, s->n), 7, 1);
   number(share_of(s, 50), 6, 0);
   number(share_of(s, 95), 6, 0);
   number(share_of(s, 99), 6, 0);
@@ -925,21 +924,21 @@ static void put_pace(int m)
   if (m >= FULL) {
     number(p->arrived, 0, 0);
     put(" (");
-    number(rate10(p->arrived, p->ms), 0, 1);
+    number(share(p->arrived, 10000, p->ms), 0, 1);
     line("/s), decoded ", p->decoded);
     line(", shown ", p->shown);
     put(" (");
-    number(rate10(p->shown, p->ms), 0, 1);
+    number(share(p->shown, 10000, p->ms), 0, 1);
     line("/s), decoded but never shown ", p->skipped);
     put(" (");
-    number(per_mille(p->skipped, p->skipped + p->shown), 0, 1);
+    number(share(p->skipped, 1000, p->skipped + p->shown), 0, 1);
     line("%), drawn again ", p->redrawn);
     line(", key pictures ", p->keys);
     put("\r\n  map pictures ");
   }
   number(p->flips, 0, 0);
   put(" (");
-  number(rate10(p->flips, p->ms), 0, 1);
+  number(share(p->flips, 10000, p->ms), 0, 1);
   put("/s)\r\n");
   if (p->came.n || p->flip.n) put("  ms                     mean   half   95%   99%  most\r\n");
   put_spread("between arrivals", &p->came);
@@ -958,9 +957,9 @@ static void put_pace(int m)
     put("    ");
     put_wide(STEP[i].name, 10);
     number(n, 8, 0);
-    number(per_mille(n, p->gap.n), 7, 1);
+    number(share(n, 1000, p->gap.n), 7, 1);
     put("% ");
-    for (u32 bar = per_mille(n, p->gap.n) / 25; bar; bar--) put("#");
+    for (u32 bar = share(n, 1000, p->gap.n) / 25; bar; bar--) put("#");
     put("\r\n");
   }
   line("  gaps of 3 refreshes and more: from the phone ", p->source[FROM_PHONE]);
@@ -971,13 +970,12 @@ static void put_pace(int m)
 
 static u32 row_share(const cost *r, int m)
 {
-  u32 units = r->units[m], ms = units > ~0u / 64 ? units / 625 * 64 : units * 64 / 625;
-  return per_mille(ms, paces[m].swept);
+  return share(share(r->units[m], 64, 625), 1000, paces[m].swept);
 }
 
-static void put_share(int m, u32 share)
+static void put_share(int m, u32 part)
 {
-  if (paces[m].swept) number(share, 9, 1);
+  if (paces[m].swept) number(part, 9, 1);
   else put("        -");
 }
 
@@ -1012,7 +1010,7 @@ static void put_costs(void)
   for (u32 i = 0; i < smaller(cores, CORES) && os.idle; i++) {
     line("  core ", i);
     put(" idle                               ");
-    for (int m = 0; m < MODES; m++) put_share(m, per_mille(paces[m].idle[i], paces[m].swept));
+    for (int m = 0; m < MODES; m++) put_share(m, share(paces[m].idle[i], 1000, paces[m].swept));
     put("\r\n");
   }
   for (int single = 1; single >= 0; single--) {
@@ -1066,7 +1064,7 @@ static void put_spots(int m)
     if (best == SPOTS) break;
     limit = spots[best].weight;
     last = best;
-    number(per_mille(limit, all), 7, 1);
+    number(share(limit, 1000, all), 7, 1);
     put("%  ");
     put_place(spots[best].where);
     if (spots[best].where >= IN_LIBRARY && spots[best].from < IN_LIBRARY) {
@@ -1080,11 +1078,8 @@ static void put_spots(int m)
 static void put_time(u32 ms_of_day)
 {
   u32 t = ms_of_day % 86400000u;
-  two(t / 3600000);
-  put(":");
-  two(t / 60000 % 60);
-  put(":");
-  two(t / 1000 % 60);
+  if (t < 36000000) put("0");
+  span(t);
   put(t % 1000 < 100 ? t % 1000 < 10 ? ".00" : ".0" : ".");
   number(t % 1000, 0, 0);
 }
@@ -1147,13 +1142,12 @@ static void put_events(void)
     at = e.at;
     put(" ");
     put(STATE_NAMES[e.what]);
+    put(" ");
     if (known[e.what] && e.what != S_gap) {
-      put(was[e.what] < 0 ? " -" : " ");
-      number((u32)(was[e.what] < 0 ? -was[e.what] : was[e.what]), 0, 0);
+      number_signed(was[e.what]);
       put(">");
-    } else put(" ");
-    if (e.value < 0) put("-");
-    number((u32)(e.value < 0 ? -e.value : e.value), 0, 0);
+    }
+    number_signed(e.value);
     known[e.what] = 1;
     was[e.what] = e.value;
   }
@@ -1213,7 +1207,7 @@ static void report(void)
   for (u32 i = 0; i < COUNT(SYSTEM_NAMES); i++) {
     if (*SYSTEM_NAMES[i].at) continue;
     put(" ");
-    put(SYSTEM_NAMES[i].symbol);
+    put(SYSTEM_NAMES[i].name);
     missing++;
   }
   put(missing ? "\r\n" : " nothing is missing\r\n");
