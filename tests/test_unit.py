@@ -57,7 +57,7 @@ STORIES = [
     "gone_full", "gone_often", "gone_refused", "stale", "other", "closed", "refused", "back", "busy", "leave", "own",
     "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
-    "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_key", "reconnect_led", "reconnect_dipo",
+    "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "touchorder",
     "touchhistory",
     "library",
@@ -124,7 +124,7 @@ STORIES = [
     "clusterrestoreonce", "clusterrestorefails",
     "cluster_fault", "cluster_fault_throw", "cluster_fault_idle", "cluster_fault_moments", "cluster_fault_exit",
     "cluster_fault_crash", "cluster_fault_crash_small", "cluster_fault_stuck",
-    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last",
+    "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_left_refused", "map_left_killed", "map_left_version", "map_left_unnoted", "map_left_foreign", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last",
     "map_update_1_5_1",
     "map_race", "map_cadence", "map_order", "map_load",
     "slowdecoder", "decodertimeout",
@@ -1643,6 +1643,7 @@ class Car:
         if Library.there:
             uc.mem_write(Library.ROOM, bytes(Library.END - Library.ROOM))
             Library.room_at = Library.ROOM
+            w32(Library.LIB + Library.at["left"], 0)
             Library.server()
 
     def phone(): return Car.get(Car.SESSION) in (3, 4)
@@ -1990,7 +1991,7 @@ class Library:
     KNOB = b"a knob"
     STREAMS = {"streams": [{"type": 110}, {"type": 111, "streamConnectionID": 0x1122334455667788}]}
     NOT_CODE = {
-        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller",
+        "client", "asked", "asks", "answers", "own_screen", "dict_keys", "dict_values", "list_values", "setup_from", "setup_caller", "left",
     }
     there = listens = False
     refuses = hides = None
@@ -2060,7 +2061,7 @@ class Library:
 
     @classmethod
     def may_write(cls, a, size):
-        return a >= cls.ROOM or (a, size) in ((cls.SERVER + 0x1C, 4), (cls.SERVER + 0x24, 4))
+        return a >= cls.ROOM or (a, size) in ((cls.SERVER + 0x1C, 4), (cls.SERVER + 0x24, 4), (cls.LIB + cls.at["left"], 4))
 
     @classmethod
     def look(cls, a, size):
@@ -8293,15 +8294,64 @@ def map_restart():
         advance(1500)
         Car.connect()
         check("the next iPhone brings its map", Map.offered() and map_shown(6000))
-        return
-    check("a new start finds the stream, asks for a whole picture and shows the map",
-          map_shown(8000) and len(Map.asks()) == 1, (props, Library.commands))
-    advance(500)
-    Map.check_image()
+    else:
+        check("a new start finds the stream, asks for a whole picture and shows the map",
+              map_shown(8000) and len(Map.asks()) == 1, (props, Library.commands))
+        advance(500)
+        Map.check_image()
     check("nothing is put into DiPO.exe a second time", (Library.rooms, Library.maps) == rooms, (rooms, Library.rooms, Library.maps))
 
 
 map_restart_killed = map_restart_stale = map_restart
+
+
+def map_left():
+    failed, starts, taken = [], 1, 1
+    connected()
+    live()
+    check("map starts", map_shown())
+    advance(1000)
+    word = Library.LIB + Library.at["left"]
+    block = u32(word)
+    if STORY == "map_left_version":
+        w32(block, u32(block) - 1)
+        starts, taken = 2, 2
+    elif STORY == "map_left_unnoted":
+        w32(word, 0)
+        relaunch()
+        place(4)
+        advance(1500)
+    elif STORY == "map_left_foreign":
+        w32(word, 7)
+        taken = 2
+    for _ in range(starts):
+        if STORY == "map_left_killed":
+            killed()
+        else:
+            host_quit()
+            advance(4000)
+        Car.unplug()
+        advance(2000)
+        Car.connect()
+        advance(1000)
+        if STORY == "map_left_refused":
+            Library.refuses = lambda a: block <= a < block + 0x1000 and not failed and not failed.append(a)
+        relaunch(killed=STORY == "map_left_killed")
+        place(4)
+        advance(3000)
+        if STORY == "map_left_killed":
+            Library.info()
+            check("an iPhone that came while the app was closed is not told of a second screen later", not u32(Map.word("on")) and not Map.offered())
+        Car.unplug()
+        advance(1500)
+        Car.connect()
+        check("the next iPhone brings its map", Map.offered() and map_shown(8000), (Library.told, props))
+    check("no more is taken in DiPO.exe than it has to be", (Library.rooms, Library.maps) == (taken, taken), (Library.rooms, Library.maps))
+    check("the word leads to the block, or is not touched", u32(word) == (7 if STORY == "map_left_foreign" else u32(u32(Library.SERVER + 0x1C) + 8)))
+    check("the write was refused", bool(failed) == (STORY == "map_left_refused"), failed)
+
+
+map_left_refused = map_left_killed = map_left_version = map_left_unnoted = map_left_foreign = map_left
 
 
 def map_sockets():
@@ -10557,7 +10607,8 @@ def reconnect_reopened():
     advance(2000)
     host_quit()
     advance(3000)
-    Library.SESSION += 0x80
+    if STORY == "reconnect_reopened":
+        Library.SESSION += 0x80
     Library.runs(0)
     Library.plug()
     advance(3000)
@@ -10568,6 +10619,9 @@ def reconnect_reopened():
     ends()
     begins()
     full_again()
+
+
+reconnect_same_place = reconnect_reopened
 
 
 def reconnect_key():

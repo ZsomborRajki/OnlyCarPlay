@@ -139,17 +139,23 @@ static u32 write_block(void)
 
 static void install(void)
 {
-  u32 hook[3], thunk[4], head[3] = {0}, server = server_now(hook);
+  u32 hook[3], thunk[4], head[3] = {0}, left, is, server = server_now(hook);
   if (!server) return;
   if (failures < 7) failures++;
   if (!dipo_read(hook[2], thunk, sizeof thunk) ||
       (thunk[0] == LOAD_IP && !dipo_read(thunk[2], head, sizeof head))) return;
   int ours = head[0] >> 8 == INSIDE_MAGIC >> 8;
   lib = ours ? head[2] : hook[2] - LIB_SESSION;
-  if (!known()) return;
+  if (!known() || !dipo_read(lib + LIB_LEFT, &left, sizeof left)) return;
+  is = left ? dipo_u32(left) : 0;
   if (head[0] == INSIDE_MAGIC) into_at = thunk[2];
-  else if (!ours || retire(thunk[2], head, server)) into_at = write_block();
-  if (into_at) attach();
+  else if (!ours || retire(thunk[2], head, server)) {
+    if (is != INSIDE_MAGIC) into_at = write_block();
+    else if (dipo_write_u32(INSIDE(left, on), 0) && dipo_write_u32(INSIDE(left, full_session), 0)) into_at = left;
+  }
+  if (!into_at) return;
+  if (into_at != left && (!left || is >> 8 == INSIDE_MAGIC >> 8)) dipo_write_u32(lib + LIB_LEFT, into_at);
+  attach();
 }
 
 u32 into_room(u32 bytes)
