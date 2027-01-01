@@ -325,11 +325,11 @@ static void poll_direct_fences_locked(void)
 {
   u32 mask = __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE);
   if (!mask) return;
-  u32 done = 0, live = 0;
+  u32 done = 0, live = 0, wait_ns = __builtin_popcount(mask) > 2 ? 2000000 : 0;
   for (int i = 0; mask; i++, mask >>= 1) {
     if (!(mask & 1u)) continue;
     direct_slot *slot = &direct_cache[i];
-    int st = egl_api.client_wait_sync(slot->display, slot->sync, 0, 0, 0, 0);
+    int st = egl_api.client_wait_sync(slot->display, slot->sync, 0, wait_ns, 0, 0);
     if (st == EGL_CONDITION_SATISFIED_KHR && egl_api.destroy_sync(slot->display, slot->sync)) {
       slot->sync = 0;
       done |= 1u << (unsigned)i;

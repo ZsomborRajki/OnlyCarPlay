@@ -180,7 +180,7 @@ DIRECT_STORIES = [
     "direct_small",
     "direct_no_sampler", "direct_no_finish", "direct_no_display", "direct_display_loss", "direct_context",
     "direct_hidden", "direct_hidden_stalled", "direct_delayed_return",
-    "direct_stuck_return", "direct_delayed_swap",
+    "direct_stuck_return", "direct_delayed_swap", "direct_waited_for",
     "direct_first_sync_failure", "direct_wait_failure",
     "direct_destroy_sync_once", "direct_destroy_sync_stuck",
     "direct_sync_failure", "direct_delayed_release",
@@ -1459,7 +1459,7 @@ def on_call(_uc, at, _size, _):
     elif n == "eglClientWaitSyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
         Direct.longest_wait = max(Direct.longest_wait, arg(3) | arg(4) << 32)
-        r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
+        r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) and (arg(3) or STORY != "direct_waited_for") else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
         if Direct.destroy_sync_failures:
@@ -14147,6 +14147,17 @@ def direct_delayed_swap():
     host_quit()
     advance(3000)
     check_clean_exit()
+
+
+def direct_waited_for():
+    connected()
+    live()
+    advance(1000)
+    before = Direct.direct_draws
+    advance(3000)
+    check("a driver that only says that the GPU is done while it is waited for does not stop the picture",
+          Direct.direct_draws - before > 170 and not Decoder.freed and not Direct.overwrite_errors, (Direct.direct_draws - before, Decoder.freed))
+    check("and a look at all eight waits for no longer than a picture takes", 0 < 8 * Direct.longest_wait <= 16000000, Direct.longest_wait)
 
 
 def direct_first_sync_failure():
