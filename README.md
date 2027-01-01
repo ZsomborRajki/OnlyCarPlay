@@ -18,7 +18,7 @@ Not affiliated with Volvo Cars or Apple.
 | CarPlay returns after the reversing camera | Yes |
 | The iPhone's map on the 12-inch driver display | Cable only |
 | Title and artist of the song under that map | Cable only |
-| Camera icon in CarPlay that opens the car's camera | Yes, with a 360° camera |
+| Camera icon in CarPlay that opens the car's camera | Cable and wireless adapter, with a 360° camera |
 | CarPlay returns after calls and messages of the car | Not confirmed yet |
 
 Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0.
