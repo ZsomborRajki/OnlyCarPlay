@@ -2,7 +2,6 @@
 #include "dipo.h"
 #include "inside.h"
 #include "into.h"
-#include "camera.h"
 
 enum {
   SERVER_COPY = 0x1C,
@@ -62,6 +61,8 @@ static const inside FIRST = {
   .image_data = "imageData",
   .prerendered = "prerendered",
   .label = "Camera",
+  .module = L"Camera",
+  .event = L"ActivateStatus",
   .icon_bytes = ICON_BYTES,
   .icon = {
 #embed "../assets/camera.png"
@@ -125,7 +126,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 static u32 write_block(void)
 {
   void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader,
-                                     inside_button, (void (*)(void))inside_again, inside_tap, (void (*)(void))inside_camera };
+                                     inside_button, (void (*)(void))inside_again, inside_tap };
   u32 from = (u32)inside_begin & ~1u, code = ((u32)inside_end & ~1u) - from;
   u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = room ? room : (room = into_room(bytes));
   HANDLE core = sys_load_dll("coredll.dll"), net = sys_load_dll("ws2.dll");
@@ -137,7 +138,6 @@ static u32 write_block(void)
     memcpy(mine + data, (const void *)from, code);
     p->input = DIPO_INPUT;
     p->lib = lib;
-    camera_steps(p->step);
     for (int i = 0; i < HOOKS; i++) {
       p->thunk[i][0] = LOAD_IP;
       p->thunk[i][1] = LOAD_PC;

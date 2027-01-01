@@ -58,8 +58,7 @@ STORIES = [
     "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
-    "icon_key", "icon_key_wide", "icon_next", "icon_nothing", "icon_unknown", "icon_closed", "icon_elsewhere",
-    "icon_late", "icon_reversed", "icon_address", "icon_stuck",
+    "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
     "touchorder",
     "touchhistory",
     "library",
@@ -852,8 +851,6 @@ def on_call(_uc, at, _size, _):
         files[arg(0)].write(data)
         w32(arg(3), len(data))
         r = 1
-    elif n == "SetFilePointer":
-        r = files[arg(0)].seek(arg(1))
     elif n == "GetFileSize":
         f = files[arg(0)]
         if f.writable():
@@ -1035,10 +1032,6 @@ def on_call(_uc, at, _size, _):
         r = Library.CALLS[n]()
         if r is None:
             return
-    elif n == "ReadProcessMemory" and STUBS <= arg(1) < STUBS + 0xF000:
-        uc.mem_write(arg(2), bytes(arg(3)) if STORY == "icon_elsewhere" else bytes(uc.mem_read(arg(1), arg(3))))
-        w32(arg(4), arg(3))
-        r = 1
     elif n == "ReadProcessMemory" and Library.LIB <= arg(1):
         work["looks"] += 1
         assert files[arg(0)] == "DiPO.exe"
@@ -1145,13 +1138,13 @@ def on_call(_uc, at, _size, _):
         assert Car.interface, "IPILib without its object"
         assert arg(0) == 1, "only single-finger touches should be sent"
         Car.name_finger(arg(0), u32(arg(1)), arg(2))
-    elif n.startswith(("?NotifyRmtCtlEvent@", "?NotifyCameraActivationEvent@")):
-        assert Car.interface and current.foreign, "only DiPO.exe asks for the camera"
-        Library.wishes.append((n[1:].split("@")[0], arg(0)))
-        if Library.wishes[-1] == Library.camera:
-            soon_done.append((now + Library.camera_ms, lambda: Car.menu(0)))
-        if Library.sticks:
-            return pause("Sleep", now + Library.sticks)
+    elif n == "??1NString@@UAA@XZ":
+        del Arbiter.names[arg(0)]
+    elif n.startswith("?PostChartEventInt@UI_ServiceUtility@"):
+        assert current.foreign, "only DiPO.exe tells the car's menu"
+        Library.posts.append((Arbiter.names[arg(0) + 8], Arbiter.names[arg(1)], arg(2), arg(3)))
+        if Library.opens:
+            soon_done.append((now + 400, lambda: Car.menu(0)))
     elif n == "OMX_Deinit" and Decoder.fail_once("deinit"):
         r = 1
     elif n == "OMX_FreeHandle" and Decoder.fail_once("release"):
@@ -1609,6 +1602,9 @@ class Car:
             total = ((total ^ c.get(off)) * 0x01000193) & 0xFFFFFFFF
         c.put(0x38000 - 4, total ^ (c.SUM * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "other" else 1)
         c.put(c.AWAY, 1, 6)
+        for a, name in ((0xC18A4, "??1NString@@UAA@XZ"), (0xC1948, "??0NString@@QAA@PB_W@Z"),
+                        (0xC1B20, "?PostChartEventInt@UI_ServiceUtility@@QAAXABVNString@@HW4UI_FUNCDB_EVENTTYPE@@@Z")):
+            c.put(a, stub(name))
         c.put(c.SCREEN + 0x58, 6)
         c.put(c.CLIENT_PTR, c.CLIENT)
         c.put(c.SESSION, 1)
@@ -2047,7 +2043,7 @@ class Library:
     answers = "map"
     ended = 0
     keys, calls = [], []
-    wishes, camera, camera_ms, sticks = [], None, 400, 0
+    posts, opens = [], True
     comes, ends_in, session = True, 300, 4
 
     class Data(bytes):
@@ -11553,25 +11549,6 @@ def reconnect_dipo():
     check("the next one is as after a start of the car", until(lambda: now_is("live", "pictureHeight") == (2, 856), 9000) and len(Library.calls) == 1, props)
 
 
-def car_keys(keys, wide=False):
-    at, unit = 12 + 982201 * 4, 1 if wide else 2
-    names, texts = at + 0x2000, at + 0x4000
-    count = len(keys)
-    words = count if wide else (count + 1) // 2
-    rows = at + 12 + 4 * (words + 1)
-    out = bytearray(texts + 0x1000)
-    struct.pack_into("<3I", out, 0, (0xE001 if wide else 1) << 16, names, texts)
-    struct.pack_into("<3I", out, at, 0x20000 | (1 if wide else 4), count << 16 | 1, (2 if wide else 6) << 28)
-    for i, (number, name) in enumerate(keys):
-        code = i * 8 // unit
-        struct.pack_into("<I" if wide else "<H", out, at + 12 + (4 * i if wide else 4 * (i // 2) + (0 if i & 1 else 2)), code)
-        struct.pack_into("<I", out, rows + 4 * i, i * 16 if wide else i * 16 << 16)
-        out[names + 8 * i:names + 8 * i + len(number)] = number.encode()
-        text = name.encode("utf-16le")
-        out[texts + 64 * i:texts + 64 * i + len(text)] = text
-    put("\\windows\\initDB.dat", bytes(out))
-
-
 def icon_there():
     library_on()
     library_phone()
@@ -11579,142 +11556,73 @@ def icon_there():
     check("the iPhone is told of one icon with its name", Library.told["oemIconVisible"] is True and Library.told["oemIconLabel"] == "Camera" and
           (icon["widthPixels"], icon["heightPixels"], icon["prerendered"]) == (120, 120, True), Library.told)
     check("and gets its picture whole", bytes(icon["imageData"]) == (Path(__file__).parents[1] / "assets" / "camera.png").read_bytes())
-    Library.wishes.clear()
+
+
+OPEN = ("Camera", "ActivateStatus", 2, 0)
 
 
 def camera_holds():
     return Car.get(Car.SCREEN + 0x58) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("covered") == 1
 
 
-def icon_opens(*wishes):
+def posted(what, count):
+    check(what, Library.posts == [OPEN] * count and not Arbiter.names, (Library.posts, Arbiter.names))
+    Library.posts.clear()
+
+
+def icon_opens():
     check("the car's own way out of CarPlay is not taken", Library.tap_icon() == [])
-    check("the camera is over CarPlay", until(camera_holds, 12000), (Library.wishes, props))
-    advance(4000)
-    check("by these calls and no other, and it stays", Library.wishes == list(wishes) and camera_holds(), Library.wishes)
-    Library.wishes.clear()
+    check("the camera is over CarPlay", until(camera_holds, 5000), (Library.posts, props))
+    advance(6000)
+    posted("the car's menu is asked once for its camera page", 1)
+    check("and it stays", camera_holds(), props)
     Car.menu(6)
     check("CarPlay is back after it, on the full screen", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
     advance(1000)
 
 
-KEYS = [("48", "power"), ("272", "p_fwd"), ("19", "cancel"), ("61", "p_camera"), ("7", "talk"), ("61", "Camera")]
-PRESSED = ("NotifyRmtCtlEvent", 61), ("NotifyRmtCtlEvent", 0)
-ACTIVATED, TAKEN_BACK = ("NotifyCameraActivationEvent", 1), ("NotifyCameraActivationEvent", 0)
-
-
-def icon_key():
-    car_keys(KEYS, STORY == "icon_key_wide")
-    Library.camera = PRESSED[0]
+def icon():
     icon_there()
-    icon_opens(*PRESSED)
-    icon_opens(*PRESSED)
-
-
-icon_key_wide = icon_key
-
-
-def icon_next():
-    car_keys(KEYS)
-    Library.camera = ACTIVATED
-    icon_there()
-    icon_opens(*PRESSED, ACTIVATED)
-    icon_opens(ACTIVATED)
-    Library.camera = PRESSED[0]
-    icon_opens(ACTIVATED, TAKEN_BACK, *PRESSED)
-    icon_opens(*PRESSED)
-
-
-def icon_late():
-    car_keys(KEYS)
-    Library.camera, Library.camera_ms = PRESSED[0], 5400
-    icon_there()
-    for i in range(3):
-        Library.wishes.clear()
-        Library.tap_icon()
-        check("the camera opens late, each time", until(camera_holds, 14000) and Library.wishes.count(PRESSED[0]) == 1, (i, Library.wishes))
-        advance(3000)
-        Car.menu(6)
-        until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000)
-        advance(1000)
-
-
-def icon_reversed():
-    car_keys(KEYS)
-    icon_there()
-    Library.tap_icon()
-    advance(5000)
-    Car.menu(0)
-    advance(3000)
-    check("the reversing camera comes at the second call", Library.wishes == [*PRESSED, ACTIVATED], Library.wishes)
-    Library.wishes.clear()
-    Car.menu(6)
-    until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000)
-    advance(1000)
-    Library.camera = PRESSED[0]
-    icon_opens(ACTIVATED, TAKEN_BACK, *PRESSED)
+    icon_opens()
+    icon_opens()
 
 
 def icon_address():
-    Library.camera = ACTIVATED
     icon_there()
     check("a request for a video goes where the car sends it", [w[0] for w in Library.tap_icon("videoplayback:")] == ["request_ui"])
     advance(3000)
-    check("and does not open the camera", Library.wishes == [] and props.get("covered") != 1, Library.wishes)
-    check("an empty address is the icon's", Library.tap_icon("") == [] and until(camera_holds, 5000), Library.wishes)
+    posted("and does not open the camera", 0)
+    check("an empty address is the icon's", Library.tap_icon("") == [] and until(camera_holds, 5000), Library.posts)
 
 
-def icon_stuck():
-    car_keys(KEYS)
+def icon_twice():
+    Library.opens = False
     icon_there()
-    Library.sticks = 100000
-    Library.tap_icon()
-    advance(29000)
-    Library.tap_icon()
-    advance(500)
-    check("the car's call does not return, and a tap waits for it", Library.wishes == [PRESSED[0]], Library.wishes)
-    Library.sticks, Library.camera = 0, PRESSED[0]
+    for _ in range(3):
+        check("no tap takes the car's own way", Library.tap_icon() == [])
+        advance(500)
+    posted("quick taps ask once", 1)
     advance(1000)
-    Library.wishes.clear()
-    icon_opens(*PRESSED)
-    advance(75000)
-    check("the first tap goes no further when its call returns at last", Library.wishes == [PRESSED[1]] and props["live"] == 2, (Library.wishes, props))
+    Library.tap_icon()
+    posted("and a later one asks again", 1)
 
 
 def icon_nothing():
+    Library.opens = False
     icon_there()
-    for _ in range(2):
-        Library.tap_icon()
-        advance(500)
-        check("a second tap meanwhile changes nothing", Library.tap_icon() == [] and Library.wishes == [ACTIVATED], Library.wishes)
-        advance(8500)
-        check("the call is tried once and taken back", Library.wishes == [ACTIVATED, TAKEN_BACK], Library.wishes)
-        check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
-        Library.wishes.clear()
+    Library.tap_icon()
+    advance(9000)
+    posted("the menu does not answer: nothing more is asked", 1)
+    check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
     Library.tap_icon()
     advance(500)
     Car.menu(0)
     advance(5000)
-    check("the reversing camera comes meanwhile: nothing more is asked", Library.wishes == [ACTIVATED], Library.wishes)
-    Library.wishes.clear()
-    Library.tap_icon()
-    advance(5000)
-    check("nor while it is there, and it stays", Library.wishes == [] and camera_holds(), Library.wishes)
-
-
-def icon_unknown():
-    car_keys(KEYS)
-    path = Path(real("\\windows\\initDB.dat"))
-    whole = path.read_bytes()
-    at = 12 + 982201 * 4
-    path.write_bytes(whole[:at + 30])
-    icon_there()
-    Library.tap_icon()
-    advance(9000)
-    check("a file that is cut off names no key", Library.wishes == [ACTIVATED, TAKEN_BACK], Library.wishes)
+    posted("the reversing camera comes meanwhile", 1)
+    check("and it stays", camera_holds(), props)
 
 
 def icon_closed():
-    Library.camera = ACTIVATED
     icon_there()
     host_quit()
     advance(4000)
@@ -11723,14 +11631,8 @@ def icon_closed():
     advance(1500)
     Library.tap_icon()
     advance(3000)
-    check("in the car's own CarPlay the icon works on while the iPhone stays", Library.wishes == [ACTIVATED] and Car.get(Car.STATUS) == 0, Library.wishes)
-
-
-def icon_elsewhere():
-    library_on()
-    library_phone()
-    check("the car's functions are not where they should be: no icon, and the car's own way stays",
-          "oemIcons" not in Library.told and "oemIconVisible" not in Library.told and [w[0] for w in Library.tap_icon()] == ["request_ui"], Library.told)
+    posted("in the car's own CarPlay the icon works on while the iPhone stays", 1)
+    check("and the camera is there", Car.get(Car.STATUS) == 0)
 
 
 def leftover(version, killed):
@@ -14584,15 +14486,13 @@ def reconnect_meter():
 
 
 def camera_meter():
-    car_keys(KEYS)
-    Library.camera = ACTIVATED
     icon_there()
     unit = with_meter()
     advance(1500)
     Library.tap_icon()
-    advance(9000)
+    advance(5000)
     timeline = meter_report(unit).split("timeline")[1]
-    for name, steps in (("taps", "0>1"), ("tried", "0>61 61>1 1>0"), ("owner", "3>2")):
+    for name, steps in (("taps", "0>1"), ("owner", "3>2")):
         got = " ".join(re.findall(rf" {name} (\S+)", timeline))
         check(f"the timeline has {name} {steps}", steps in got, got)
     beside.quit = True

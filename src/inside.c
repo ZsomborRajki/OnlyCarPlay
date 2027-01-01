@@ -7,6 +7,7 @@
 #define KEY(name) (p->lib + KEY_##name)
 #define LIB(name, ...) (((u32 (*)())PLACE(name))(__VA_ARGS__))
 #define DO(name, ...) (((u32 (*)())p->does[DO_##name])(__VA_ARGS__))
+#define CAR(name, ...) (((u32 (*)())value(p, DIPO_##name, 0))(__VA_ARGS__))
 #define WORD(at) (*(volatile u32 *)(at))
 #define FIONBIO 0x8004667Eu
 #define BARRIER() __asm__ volatile("dmb ish" ::: "memory")
@@ -46,7 +47,6 @@ enum {
 };
 
 enum { CLIENT_SCREEN = 0x30, SCREEN_REPORT = 0x3C, SCREEN_SESSION = 0x40 };
-enum { SHOWN_OWNER = 0x1C, SHOWN_WORD = 0x58 };
 enum { SESSION_REQUEST_UI = 0x3C, SESSION_SETUP = 0x48, SESSION_FAMILY = 0x94, SESSION_KEY = 0x11C, SESSION_PAIRED = 0x310 };
 enum { INPUT_THREAD = 8, THREAD_TOUCHES = 0x100 };
 enum { KEPT_LR = 12, KEPT_STACK = 13 };
@@ -65,8 +65,8 @@ enum {
 };
 
 enum { NO_MEANING = 4, PHONE_AWAITED = 2, SETTINGS_SIZES = 0x60, FULL_MM = 153, STOCK_MM = 86 };
-enum { ALREADY_THERE = 183, NOT_YET = 258 };
-enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000, CAMERA_MS = 4000, TAP_MS = 30000 };
+enum { ALREADY_THERE = 183, NOT_YET = 258, CAMERA_ON = 2 };
+enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000, TAP_MS = 2000 };
 
 typedef struct { u32 finger, time, down, x, y; } touch;
 
@@ -229,7 +229,7 @@ HOOK(inside_info)
   if (r[1] == PLACE(ASKED) && kept[FROM] == PLACE(ASKS)) {
     if (kept[CALLER] == PLACE(ANSWERS)) two_fingers(p, WORD(kept[CONNECTION] + 8), kept[ANSWER]);
     if (p->on) second_screen(p, kept[ANSWER]);
-    if (p->step[0].call) camera_icon(p, kept[ANSWER]);
+    camera_icon(p, kept[ANSWER]);
   }
   return PLACE(COPY);
 }
@@ -303,7 +303,7 @@ HOOK(inside_session)
   p->fingers = FINGERS_UNKNOWN;
   p->second = 0;
   if (p->room && WORD(r[1] + SESSION_SETUP) == PLACE(SETUP)) WORD(r[1] + SESSION_SETUP) = (u32)p->thunk[HOOK_SETUP];
-  if (p->step[0].call && WORD(r[1] + SESSION_REQUEST_UI) == PLACE(REQUEST_UI)) WORD(r[1] + SESSION_REQUEST_UI) = (u32)p->thunk[HOOK_TAP];
+  if (WORD(r[1] + SESSION_REQUEST_UI) == PLACE(REQUEST_UI)) WORD(r[1] + SESSION_REQUEST_UI) = (u32)p->thunk[HOOK_TAP];
   return 0;
 }
 
@@ -526,44 +526,17 @@ HOOK(inside_button)
   return 0;
 }
 
-static u32 shown(inside *p, u32 what)
-{
-  return value(p, value(p, DIPO_SCREEN, 0) + what, SAID_OTHER);
-}
-
-u32 inside_camera(inside *p)
-{
-  u32 mine = p->tapping, first = p->works, i = first;
-  do {
-    const camera_step *step = p->step + i;
-    u32 (*call)() = (u32 (*)())step->call, t;
-    if (shown(p, SHOWN_OWNER) != OWNER_PHONE) break;
-    p->tried = step->with;
-    p->answered = call(step->with);
-    if (step->hold) {
-      DO(SLEEP, step->hold);
-      call(0);
-    }
-    for (t = DO(TICKS); shown(p, SHOWN_OWNER) == OWNER_PHONE && DO(TICKS) - t < CAMERA_MS;) DO(SLEEP, 50);
-    if (shown(p, SHOWN_OWNER) != OWNER_PHONE && shown(p, SHOWN_WORD) == SAID_CAMERA) p->works = i;
-    else if (!step->hold) call(0);
-    if (!p->step[++i].call) i = 0;
-  } while (i != first && DO(TICKS) - mine < TAP_MS);
-  p->tried = 0;
-  BARRIER();
-  if (p->tapping == mine) p->tapping = 0;
-  return 0;
-}
-
 HOOK(inside_tap)
 {
-  u32 now = DO(TICKS) | 1, was = p->tapping;
+  u32 now = DO(TICKS) | 1, was = p->tapped, service[4] = {0}, event[2];
   p->taps++;
   if (LIB(TEXT_LENGTH, r[1])) return PLACE(REQUEST_UI);
   if (was && now - was < TAP_MS) return 0;
-  p->tapping = now;
-  u32 thread = DO(CREATE_THREAD, 0, 0, p->thunk[HOOK_CAMERA], p, 0, 0);
-  if (thread) DO(CLOSE, thread);
-  else p->tapping = 0;
+  p->tapped = now;
+  CAR(TEXT_NEW, service + 2, p->module);
+  CAR(TEXT_NEW, event, p->event);
+  CAR(POST_NUMBER, service, event, CAMERA_ON, 0);
+  CAR(TEXT_END, event);
+  CAR(TEXT_END, service + 2);
   return 0;
 }

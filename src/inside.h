@@ -4,7 +4,7 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D84,
+  INSIDE_MAGIC = 0x50414D87,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
   INSIDE_SETTINGS = 512
@@ -66,7 +66,7 @@ enum {
   LIB_LEFT = 0xA2FFC
 };
 
-enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOK_TAP, HOOK_CAMERA, HOOKS };
+enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOK_TAP, HOOKS };
 
 enum {
   DO_CREATE_THREAD,
@@ -98,11 +98,10 @@ enum {
 };
 
 enum { AGAIN_ASKED_MS = 1000 };
-enum { ICON_SIDE = 120, ICON_ROOM = 8192, CAMERA_STEPS = 4 };
+enum { ICON_SIDE = 120, ICON_ROOM = 8192 };
 enum { CLIENT_SESSION = 4, CLIENT_SETTINGS = 0x3C, CLIENT_ENDED = 0x50, CLIENT_STATE = 0x68, CLIENT_RUNS = 2 };
 
 typedef struct { u32 infos, came, ended; } inside_counters;
-typedef struct { u32 call, with, hold; } camera_step;
 
 typedef struct {
   u32 magic, input, lib;
@@ -126,12 +125,12 @@ typedef struct {
   struct { u8 number, down; u16 x, y; } report[2];
   u32 session, thread, port, sealed;
   volatile u32 again, again_at, again_client, full_session;
-  volatile u32 tapping, taps, tried, answered, works;
+  volatile u32 tapped, taps;
   volatile u32 listener, conn;
   u32 aes[16], chacha[72], head[32];
   u8 key[32], iv[16], nonce[8];
-  camera_step step[CAMERA_STEPS + 1];
   char image_data[12], prerendered[12], label[8];
+  wchar_t module[8], event[16];
   u32 icon_bytes;
   u8 icon[ICON_ROOM];
 } inside;
@@ -145,5 +144,4 @@ u32 inside_reader(inside *p);
 void inside_button(void);
 u32 inside_again(inside *p);
 void inside_tap(void);
-u32 inside_camera(inside *p);
 void inside_end(void);
