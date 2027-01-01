@@ -229,7 +229,7 @@ HOOK(inside_info)
   if (r[1] == PLACE(ASKED) && kept[FROM] == PLACE(ASKS)) {
     if (kept[CALLER] == PLACE(ANSWERS)) two_fingers(p, WORD(kept[CONNECTION] + 8), kept[ANSWER]);
     if (p->on) second_screen(p, kept[ANSWER]);
-    camera_icon(p, kept[ANSWER]);
+    if (p->pinch) camera_icon(p, kept[ANSWER]);
   }
   return PLACE(COPY);
 }

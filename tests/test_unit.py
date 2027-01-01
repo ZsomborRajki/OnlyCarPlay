@@ -60,7 +60,7 @@ STORIES = [
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
     "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_piece",
-    "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late",
+    "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_no_mark", "menu_arrived", "menu_replaced", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late", "menu_starting", "menu_closing",
     "touchorder",
     "touchhistory",
     "library",
@@ -792,7 +792,7 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if STORY == "resumed_read_only" and name.endswith("start-try"):
+                if STORY == "resumed_read_only" and name.endswith("start-try") or STORY == "menu_no_mark" and name.endswith("menu.try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
@@ -1023,7 +1023,7 @@ def on_call(_uc, at, _size, _):
         r = files[arg(0)] != Menu.ENDED and Menu.reached(n[0] == "W", arg(1), arg(2), arg(3))
         w32(arg(4), arg(3) * r)
     elif n in ("VirtualAllocEx", "FlushInstructionCache") and files.get(arg(0)) in ("HMIManager.exe", Menu.ENDED):
-        r = Menu.allocate(arg(2), arg(3), arg(4)) if n[0] == "V" else 1
+        r = Menu.allocate(arg(2), arg(3), arg(4)) if n[0] == "V" else Menu.flushed.append((arg(1), arg(2))) or 1
     elif n in Menu.CALLS:
         r = Menu.CALLS[n]()
     elif n == "OpenProcess":
@@ -2518,10 +2518,10 @@ class Menu:
     NUMBER, READS, SAYS, BUTTON = 0x28A9B58, 0x28A9B48, 0x28A9A44, 0x3DCECC
     HANDLER, AFTER, ENDS, OTHER = 0x11D2580, 0x11D25A0, 0x11D30A8, 0x11D2000
     SUMS = {0x11D2414: (101, 0x3B84F0A8), ENDS: (24, 0xE9F4A4E9), BUTTON: (120, 0x8291BCA3), 0x3DDC84: (120, 0x5AC0F8A7)}
-    CARS, STRANGE = stub("the number of an event"), 0x2D000009
+    CARS, STRANGE, UNBOUND = stub("the number of an event"), 0x2D000009, 0x289F1A2
     SIZE, rooms, page, camera, number = 128, 0, 5, 1, 0
-    opens, has_room, lost = True, True, ()
-    looks, written, did = 0, [], []
+    slot, opens, has_room, lost = CARS, True, True, {}
+    looks, looked_at, written, flushed, did = 0, 0, [], [], []
 
     @classmethod
     def begin(cls):
@@ -2540,7 +2540,7 @@ class Menu:
 
     @classmethod
     def starts(cls):
-        w32(cls.NUMBER, cls.CARS)
+        w32(cls.NUMBER, cls.slot)
 
     @classmethod
     def ends(cls):
@@ -2554,20 +2554,22 @@ class Menu:
     @classmethod
     def reached(cls, writes, a, mine, n):
         assert not current.foreign and current is not gui or exiting
+        assert any(o and o[0] is current for o in locks.values()), "the menu is touched without the lock"
         room = cls.ROOM <= a < a + n <= cls.ROOM + cls.SIZE * cls.rooms
         if writes:
             assert room or (a, n) == (cls.NUMBER, 4), "it writes to %x of the menu" % a
-            if a in cls.lost:
-                return cls.lost[a]
-            cls.written.append(a)
-            uc.mem_write(a, bytes(uc.mem_read(mine, n)))
-            return 1
-        cls.looks += 1
+            said, arrives = cls.lost.get(a, (1, 1))
+            if arrives:
+                assert room or u32(mine) == cls.CARS or (u32(mine) - 9, cls.SIZE) in cls.flushed, "led to code that may not be in memory yet"
+                cls.written.append(a)
+                uc.mem_write(a, bytes(uc.mem_read(mine, n)))
+            return said
+        cls.looks, cls.looked_at = cls.looks + 1, now
         if a in cls.SUMS:
             assert n == 4 * cls.SUMS[a][0]
             uc.mem_write(mine, adds_up(*cls.SUMS[a]))
             return 1
-        if a == cls.STRANGE - 9:
+        if a in (cls.STRANGE - 9, cls.UNBOUND - 9):
             uc.mem_write(mine, bytes(n))
             return 1
         assert room or (a, n) == (cls.NUMBER, 4), "%x of the menu is read, %d bytes" % (a, n)
@@ -11783,6 +11785,8 @@ def icon_closed():
     advance(3000)
     posted("in the car's own CarPlay the menu does not know the icon", 1, [])
     check("and CarPlay plays on", Car.get(Car.STATUS) == 3, Car.get(Car.STATUS))
+    Library.connect()
+    check("the next iPhone is told of no icon", "screen" in Library.told and "oemIcons" not in Library.told, list(Library.told))
 
 
 def icon_dead(what):
@@ -11830,16 +11834,17 @@ def menu_other_handler():
     at = list(Menu.SUMS)[("menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view").index(STORY)]
     Menu.SUMS[at] = Menu.SUMS[at][0], Menu.SUMS[at][1] ^ 1
     icon_dead("another menu program: the icon does nothing")
+    advance(6000)
     looks = Menu.looks
     advance(60000)
-    check("nothing is written to it, and it is not looked at again", not Menu.written and not Menu.rooms and Menu.looks == looks, (Menu.written, Menu.looks - looks))
+    check("nothing is written to it, and after a second look it is left alone", not Menu.written and not Menu.rooms and Menu.looks == looks, (Menu.written, Menu.looks - looks))
 
 
 menu_other_end = menu_other_button = menu_other_view = menu_other_handler
 
 
 def menu_other_piece():
-    Menu.starts = classmethod(lambda cls: w32(cls.NUMBER, cls.STRANGE))
+    Menu.slot = Menu.STRANGE
     Library.begin()
     start()
     place(4)
@@ -11852,15 +11857,41 @@ def menu_other_piece():
 
 def menu_lost_piece():
     Menu.has_room = STORY != "menu_no_room"
-    at = Menu.NUMBER if STORY == "menu_lost_lead" else Menu.ROOM
-    Menu.lost = {at: 1}
+    if STORY == "menu_lost_piece":
+        Menu.lost = {Menu.ROOM + n * Menu.SIZE: (1, 0) for n in range(2)}
+    if STORY == "menu_lost_lead":
+        Menu.lost = {Menu.NUMBER: (1, 0)}
     icon_dead("the piece does not get into the menu: the icon does nothing")
+    advance(60000)
     check("and the menu is as it was", not Menu.led() and Menu.NUMBER not in Menu.written, Menu.written)
     Menu.camera_says(1)
     camera_comes()
 
 
-menu_lost_lead = menu_no_room = menu_lost_piece
+menu_lost_lead = menu_no_room = menu_no_mark = menu_lost_piece
+
+
+def menu_arrived():
+    Menu.lost = {Menu.NUMBER: (0, 1)}
+    icon_there()
+    check("the pointer is said to be refused, but it arrived", Menu.led() and Menu.rooms == 1)
+    Menu.lost = {}
+    host_quit()
+    advance(4000)
+    check("the app ends: the menu is its own again", exit_state.get("rc") == 0 and not Menu.led(), exit_state)
+    Menu.lost = {Menu.NUMBER: (0, 1)}
+    relaunch()
+    place(4)
+    advance(23000)
+    check("the second look finds it in place", Menu.led() and Menu.rooms == 2 and not os.path.exists(real(HOME + "data\\menu.try")), Menu.rooms)
+
+
+def menu_replaced():
+    icon_there()
+    w32(Menu.NUMBER, Menu.STRANGE)
+    host_quit()
+    advance(4000)
+    check("somebody else leads the menu since: that stays at the end", exit_state.get("rc") == 0 and u32(Menu.NUMBER) == Menu.STRANGE, exit_state)
 
 
 def menu_restart():
@@ -11906,8 +11937,10 @@ def menu_ends():
     running.append("HMIManager.exe")
     advance(6000)
     check("the next one is led too", Menu.led() and Menu.rooms == 2, Menu.written)
+    check("and nothing of the last one is held", Menu.ENDED not in files.values())
     icon_opens()
     Menu.ends()
+    advance(1000)
     host_quit()
     advance(4000)
     check("the app ends while the menu is away", exit_state.get("rc") == 0, exit_state)
@@ -11929,6 +11962,13 @@ def menu_breaks():
     check("also after the next start", not Menu.led() and Menu.rooms == 3, Menu.rooms)
     Menu.camera_says(1)
     check("and reverse gear opens the camera", Menu.did == ["opens it itself"], Menu.did)
+    mark = Path(real(HOME + "data\\menu.try"))
+    was = mark.read_bytes()
+    check("the count is of this version", was[:1] == b"3" and len(was) > 5, was)
+    mark.write_bytes(was[:1] + was[1:-1].swapcase().translate(bytes.maketrans(b"0123456789", b"1234567890")) + was[-1:])
+    relaunch()
+    place(4)
+    check("another version tries again", until(Menu.led, 3000) and mark.read_bytes()[:1] == b"1", mark.read_bytes())
 
 
 def menu_late():
@@ -11939,6 +11979,41 @@ def menu_late():
     running.append("HMIManager.exe")
     advance(6000)
     icon_opens()
+
+
+def menu_starting():
+    icon_there()
+    advance(11000)
+    Menu.ends()
+    w32(Menu.NUMBER, Menu.UNBOUND)
+    advance(7000)
+    running.append("HMIManager.exe")
+    check("the next menu is seen while it still starts", until(lambda: "HMIManager.exe" in files.values(), 6000) and Menu.rooms == 1)
+    advance(300)
+    Menu.starts()
+    check("a second look leads it", until(Menu.led, 11000) and Menu.rooms == 2, Menu.written)
+    icon_opens()
+    advance(5000)
+    check("and it runs well with it", not os.path.exists(real(HOME + "data\\menu.try")))
+
+
+def menu_closing():
+    Library.begin()
+    Menu.slot = Menu.UNBOUND
+    for early in (10, 5, 2):
+        looks = Menu.looks
+        if early == 10:
+            start()
+        else:
+            Menu.starts()
+            relaunch()
+        place(4)
+        check("the menu still starts", until(lambda: Menu.looks > looks, 3000) and not Menu.written)
+        advance(Menu.looked_at + 10000 - early - now)
+        w32(Menu.NUMBER, Menu.CARS)
+        host_quit()
+        advance(4000)
+        check("the app ends %d ms before the second look: the menu is its own" % early, exit_state.get("rc") == 0 and not Menu.led(), (exit_state, Menu.written))
 
 
 def leftover(version, killed):
@@ -12558,6 +12633,7 @@ def other():
     advance(3000)
     check("another DiPO.exe is not touched and never asks full screen", now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and not requests, (props, Car.written, requests))
     check("nor is anything put into its library", not Library.rooms and u32(Library.SERVER + 0x1C) == Library.LIB + Library.at["copy"])
+    check("nor into the car's menu", not Menu.looks and not Menu.led(), Menu.looks)
 
 
 def closed():
@@ -13883,6 +13959,7 @@ def rival_mutex():
     check("existing CarPlayCoreOwner mutex reports rival without touching DiPO.exe",
           now_is("car", "size", "live") == (-3, 0, 0) and not Car.written and not Car.says and not requests,
           (props, Car.written, Car.says, requests))
+    check("nor is the car's menu touched", not Menu.looks and not Menu.led(), Menu.looks)
     refs = list(files.values()).count("coredll.dll")
     advance(9000)
     check("mutex retries keep the rival blocked without accumulating coredll references",

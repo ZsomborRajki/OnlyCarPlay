@@ -6,8 +6,6 @@
 enum {
   SERVER_COPY = 0x1C,
   SERVER_SESSION = 0x24,
-  MAGIC_1_7_1 = 0x50414D83,
-  MAGIC_1_5_1 = 0x50414D82,
   MAGIC_1_5 = 0x50414D81,
   ON_1_5 = 16,
   MAGIC_1_4 = 0x50414D39,
@@ -116,7 +114,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 {
   static const u32 NONE[3];
   u32 mail = block + head[1] - 64, is[2];
-  if ((head[0] == MAGIC_1_5 || head[0] == MAGIC_1_5_1 || head[0] == MAGIC_1_7_1) && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
+  if (head[0] >= MAGIC_1_5 && !dipo_write(block + ON_1_5, NONE, sizeof NONE)) return 0;
   if (head[0] == MAGIC_1_4 &&
       (!dipo_write_u32(block + PLACED_1_4, 0) || !dipo_read(mail, is, sizeof is) ||
        (is[0] == MAILBOX_1_3 && !dipo_write_u32(mail + 4, 0)))) return 0;
@@ -169,6 +167,7 @@ static void install(void)
     else if (dipo_write_u32(INSIDE(left, on), 0) && dipo_write_u32(INSIDE(left, full_session), 0)) into_at = left;
   }
   if (!into_at) return;
+  menu_begin();
   if (into_at != left && (!left || is >> 8 == INSIDE_MAGIC >> 8)) dipo_write_u32(lib + LIB_LEFT, into_at);
   attach();
 }
