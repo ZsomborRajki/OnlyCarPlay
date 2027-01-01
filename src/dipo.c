@@ -477,7 +477,7 @@ static int is_taken(u32 word)
 
 int dipo_cover_last(void)
 {
-  return ipc_words_stay && ipc.q && !(ipc.q->data[0] & 0xFFFF) && is_taken(ipc.q->data[1]);
+  return ipc_words_stay && ipc.q && ipc.q->data[0] >> 16 && !(ipc.q->data[0] & 0xFFFF) && is_taken(ipc.q->data[1]);
 }
 
 static void hand_over(const u32 *words, u32 n)
@@ -538,7 +538,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 put = ipc.q->put, st = ipc.q->state;
     Sleep(5);
     if (st != IPC_FREE || ipc.q->state != IPC_FREE || ipc.q->put != put || !dipo_wait_mutex(ipc.mutex, 200)) continue;
-    int go = allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
+    int go = !dipo_cover_last() && allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
     int ours = ipc.q->state == IPC_FREE && ipc.q->put == put;
     if (go && factory) {
       go = ours && factory_ready(factory, SAID_CARPLAY) && allow() && dipo_write_u32(DIPO_STATUS, SAID_OTHER);
@@ -998,7 +998,7 @@ int dipo_wait_status(u32 target)
     u32 st = 0;
     if (!dipo_read(DIPO_STATUS, &st, 4) || !dipo_status_available(st)) {
       pending_echo_at = GetTickCount();
-      dipo_pending_echo = (int)target;
+      dipo_pending_echo = ipc.q->data[1] == st ? 0 : (int)target;
       carplay_busy = 1;
       return 0;
     }

@@ -77,6 +77,7 @@ STORIES = [
     "pendingresetinputunplug", "pendingresetgap",
     "pendingresetunplug", "steadyreleased", "steadychanged",
     "pendingoverlap", "pendingexhausted", "steadyprevious",
+    "unheard_home", "unheard_full", "unheard_zero", "crossing_home", "crossing_full",
     "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "homerace", "unplugthread", "abandoned", "slowexit",
     "call_left", "call_left_asked", "call_left_rival", "call_left_ended", "call_left_unknown", "call_slow",
@@ -7932,6 +7933,78 @@ def latecamera():
 
 
 latehome = queuedcamera = queuedhomereturn = queuedaudioreturn = latecamera
+
+
+def unheard():
+    connected()
+    live()
+    advance(3000)
+    Car.busy = now + 100
+    Car.menu(0)
+    place(3, 0) if STORY == "unheard_home" else Car.stop()
+    advance(5000)
+    check("a camera that DiPO.exe has yet to hear of is not overruled by our own word",
+          Car.says == [3] and Car.word() == 0 and props["covered"] == 1 and not props["pictureHeight"], (Car.says, Car.word(), props))
+    Car.menu(6)
+    after_cover()
+
+
+unheard_home = unheard_full = unheard
+
+
+def unheard_zero():
+    connected()
+    live()
+    advance(3000)
+    Car.waits = False
+    w32(Car.QUEUE + 20, 0, 0)
+    host_quit()
+    advance(200)
+    w32(Car.QUEUE + 20, 0x8000)
+    advance(3000)
+    check("an answer of 0 in the queue is not the camera, and the car has its screen back", Car.says == [3, 6], Car.says)
+    check_clean_exit()
+
+
+def crossing():
+    connected()
+    live()
+    advance(3000)
+    Car.slow = 20
+    seen = []
+
+    def word(v):
+        Car.waits = False
+        w32(Car.QUEUE + 20, 0x1E0000, v)
+        Car.event(lambda: (w32(Car.QUEUE + 20, 0x8000), Car.said(v)))
+
+    def camera():
+        if 6 not in Car.says or u32(Car.QUEUE + 16) or Car.locked:
+            soon_done.append((now + 1, camera))
+            return
+        seen.append(now)
+        word(0)
+
+    camera()
+    place(3, 0) if STORY == "crossing_home" else Car.stop()
+    check("the camera comes right after our own word", until(lambda: seen and props.get("covered") == 1, 3000), (Car.says, props))
+    advance(1500)
+    check("and keeps the screen", props["covered"] == 1 and not props["pictureHeight"] and Car.says == [3, 6], (Car.says, props))
+    word(6)
+    after_cover()
+
+
+crossing_home = crossing_full = crossing
+
+
+def after_cover():
+    check("the page is free after the camera", until(lambda: not props["covered"], 3000), (Car.says, props))
+    if layout[-1] == 3:
+        emit("fullScreenAsked()")
+        until(lambda: requests, 3000)
+        if requests:
+            place(4)
+    check("CarPlay comes back", until(lambda: props["live"] == 2 and props["pictureHeight"] and Car.stream, 20000), (Car.says, props))
 
 
 def guardretry():
