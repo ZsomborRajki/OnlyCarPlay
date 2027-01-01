@@ -10535,11 +10535,11 @@ def backlog_nokey():
     live()
     advance(120)
     Decoder.delay = 80
-    advance(1500)
+    advance(3500)
     n_slow = len(Decoder.given)
     check("slow decoder with no new keyframe never skips reference P-frames",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 30,
+          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 131,
           (n_slow, len(Car.sent), Car.says, Car.lost))
     Decoder.delay = 0
     advance(1200)
@@ -12897,9 +12897,13 @@ def popupunread():
           until(lambda: props.get("covered") == 1 and props.get("live") == 3, 250), props)
     Decoder.delay = 5000
     Decoder.ready = now + 5000
+    for i in range(100):
+        unit = b"\x21" + bytes([i + 1]) * 600
+        assert not Car.write(bytes(8), struct.pack(">I", len(unit)) + unit)
+        Car.sent.append(b"\0\0\0\1" + unit)
     advance(700)
     check("decoder queue filled and unread records remain in ring during popup",
-          len(Car.sent) > len(Decoder.given) + 28, (len(Car.sent), len(Decoder.given)))
+          len(Car.sent) > len(Decoder.given) + 131, (len(Car.sent), len(Decoder.given)))
     orig_write = Car.write
     Car.write = lambda *_: 20
     frozen_sent = len(Car.sent)

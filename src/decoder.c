@@ -580,8 +580,7 @@ static DWORD decoder_thread(void *unused)
       sys_lock_enter(&dec_lock);
       if (seen_gen == gen_asked) {
         if (accepted_unsorted) unsorted_input = 1;
-        if (q_out + 1 != q_in) q_out++;
-        else q_out = q_in = 0;
+        if (++q_out == q_in) q_out = q_in = 0;
       }
       int more = q_out != q_in || rejected_outputs;
       sys_lock_leave(&dec_lock);
