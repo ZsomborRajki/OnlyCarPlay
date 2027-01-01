@@ -124,7 +124,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 static u32 write_block(void)
 {
   void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader,
-                                     inside_button, (void (*)(void))inside_again, inside_tap };
+                                     inside_button, (void (*)(void))inside_again, inside_tap, inside_wait };
   u32 from = (u32)inside_begin & ~1u, code = ((u32)inside_end & ~1u) - from;
   u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = room ? room : (room = into_room(bytes));
   HANDLE core = sys_load_dll("coredll.dll"), net = sys_load_dll("ws2.dll");
@@ -136,6 +136,7 @@ static u32 write_block(void)
     memcpy(mine + data, (const void *)from, code);
     p->input = DIPO_INPUT;
     p->lib = lib;
+    ok = (p->waits = dipo_u32(DIPO_WAIT)) != 0;
     for (int i = 0; i < HOOKS; i++) {
       p->thunk[i][0] = LOAD_IP;
       p->thunk[i][1] = LOAD_PC;
@@ -152,7 +153,7 @@ static u32 write_block(void)
 
 static void install(void)
 {
-  u32 hook[3], thunk[4], head[3] = {0}, left, is, server = server_now(hook);
+  u32 hook[3], thunk[4], head[3] = {0}, left, is, cars, server = server_now(hook);
   if (!server) return;
   if (failures < 7) failures++;
   if (!dipo_read(hook[2], thunk, sizeof thunk) ||
@@ -170,6 +171,8 @@ static void install(void)
   menu_begin();
   if (into_at != left && (!left || is >> 8 == INSIDE_MAGIC >> 8)) dipo_write_u32(lib + LIB_LEFT, into_at);
   attach();
+  cars = dipo_u32(DIPO_WAIT);
+  if (cars && cars == dipo_u32(INSIDE(into_at, waits))) dipo_write_u32(DIPO_WAIT, INSIDE(into_at, thunk[HOOK_WAIT]));
 }
 
 u32 into_room(u32 bytes)
