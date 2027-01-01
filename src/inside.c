@@ -54,6 +54,7 @@ enum { KEPT_LR = 12, KEPT_STACK = 13 };
 enum { FINGERS_UNKNOWN, FINGERS_ONE, FINGERS_TWO };
 enum { SEALED_AES = 1, SEALED_CHACHA };
 enum { PICTURE, SETTINGS };
+enum { NO_ICON = 2, NO_MAP = 4 };
 
 enum {
   MAP_STREAM = 111,
@@ -230,8 +231,8 @@ HOOK(inside_info)
   const u32 *kept = r + KEPT_STACK + 0x58 / 4;
   if (r[1] == PLACE(ASKED) && kept[FROM] == PLACE(ASKS)) {
     if (kept[CALLER] == PLACE(ANSWERS)) two_fingers(p, WORD(kept[CONNECTION] + 8), kept[ANSWER]);
-    if (p->on) second_screen(p, kept[ANSWER]);
-    if (p->pinch) camera_icon(p, kept[ANSWER]);
+    if (p->on && p->refusals < NO_MAP) second_screen(p, kept[ANSWER]);
+    if (p->pinch && p->refusals < NO_ICON) camera_icon(p, kept[ANSWER]);
   }
   return PLACE(COPY);
 }
@@ -304,6 +305,8 @@ HOOK(inside_session)
   p->client_session = r[1];
   p->fingers = FINGERS_UNKNOWN;
   p->second = 0;
+  p->refusals = p->unstarted ? p->refusals + 1 : p->refusals & ~1u;
+  p->unstarted = 1;
   if (p->room && WORD(r[1] + SESSION_SETUP) == PLACE(SETUP)) WORD(r[1] + SESSION_SETUP) = (u32)p->thunk[HOOK_SETUP];
   if (WORD(r[1] + SESSION_REQUEST_UI) == PLACE(REQUEST_UI)) WORD(r[1] + SESSION_REQUEST_UI) = (u32)p->thunk[HOOK_TAP];
   return 0;
@@ -448,7 +451,7 @@ HOOK(inside_setup)
   enum { REQUEST = 9, CALLER = 8, ANSWER = 13 };
   const u32 *kept = r + KEPT_STACK + 0x8C / 4;
   u32 answer = kept[ANSWER], streams;
-  if (r[KEPT_LR] != PLACE(SETUP_FROM) || kept[CALLER] != PLACE(SETUP_CALLER) || !p->on || !answer) return PLACE(SETUP);
+  if (r[KEPT_LR] != PLACE(SETUP_FROM) || kept[CALLER] != PLACE(SETUP_CALLER) || !p->on || p->refusals >= NO_MAP || !answer) return PLACE(SETUP);
   streams = list_in(p, r[REQUEST], KEY(STREAMS));
   if (!streams) {
     u32 key = text(p, p->enabled_features);

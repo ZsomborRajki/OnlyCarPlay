@@ -4,7 +4,7 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D8B,
+  INSIDE_MAGIC = 0x50414D8C,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
   INSIDE_SETTINGS = 512,
@@ -127,6 +127,7 @@ typedef struct {
   u32 session, thread, port, sealed;
   volatile u32 again, again_at, again_client, full_session;
   volatile u32 tapped, taps;
+  volatile u32 refusals, unstarted;
   volatile u32 listener, conn;
   u32 aes[16], chacha[72], head[32];
   u8 key[32], iv[16], nonce[8];
