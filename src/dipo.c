@@ -83,12 +83,12 @@ int dipo_write_process(HANDLE process, u32 addr, const void *src, u32 n)
   return fn_write_mem(process, (void *)addr, src, n, &put) && put == n;
 }
 
-int dipo_code_is(HANDLE process, u32 at, u32 words, u32 is)
+u32 dipo_code_sum(HANDLE process, u32 at, u32 words)
 {
   u32 sum = 0x811C9DC5u, code[120];
   if (!dipo_read_process(process, at, code, 4 * words)) return 0;
   for (u32 i = 0; i < words; i++) sum = (sum ^ code[i]) * 0x01000193u;
-  return sum == is;
+  return sum;
 }
 
 int dipo_read(u32 addr, void *dst, u32 n)

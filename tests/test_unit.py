@@ -11920,6 +11920,7 @@ def camera_comes():
 
 def menu_passes():
     icon_there()
+    check("the page says nothing about a menu that is known", props["unknownMenu"] == 0, props)
     check("every other part of the menu reads its numbers as before", all(Menu.other_reads(n) == n for n in (0, 1, 7, 0xFFFFFFFF, ASK_CAMERA)))
     Menu.camera_says(2)
     Menu.camera_says(0)
@@ -11948,6 +11949,7 @@ def menu_other_handler():
     at = list(Menu.SUMS)[("menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view").index(STORY)]
     Menu.SUMS[at] = Menu.SUMS[at][0], Menu.SUMS[at][1] ^ 1
     icon_dead("another menu program: the icon does nothing")
+    check("and the page is told which one it is", props["unknownMenu"] & 0xFFFFFFFF == Menu.SUMS[at][1], props)
     advance(6000)
     looks = Menu.looks
     advance(60000)
