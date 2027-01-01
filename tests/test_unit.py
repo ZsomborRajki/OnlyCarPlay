@@ -60,7 +60,9 @@ STORIES = [
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "sound_missed", "sound_answered", "sound_radio", "sound_other_waits", "sound_unplug", "sound_closed", "sound_refused", "sound_restart", "sound_new_dipo", "sound_update",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
-    "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_first", "menu_other_piece", "menu_unseen",
+    "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_page", "menu_other_says", "menu_other_first", "menu_other_piece", "menu_unseen",
+    "menu_unread_page", "menu_unread_chart", "menu_unread_opens", "menu_unread_says", "menu_unread_number",
+    "menu_2021", "menu_2021_reversing", "menu_2021_killed", "menu_2021_other_button", "menu_2021_other_page",
     "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_no_mark", "menu_arrived", "menu_replaced", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late", "menu_starting", "menu_closing",
     "touchorder",
     "touchhistory",
@@ -2525,9 +2527,15 @@ def adds_up(count, to):
 
 class Menu:
     ID, ROOM, ENDED, THIS, EVENT = 0x06B40012, 0x2C000000, "an HMIManager.exe that has ended", 0x1D2A0000, 0x1D2B0000
-    NUMBER, READS, SAYS, BUTTON = 0x28A9B58, 0x28A9B48, 0x28A9A44, 0x3DCECC
-    HANDLER, AFTER, ENDS, OTHER = 0x11D2580, 0x11D25A0, 0x11D30A8, 0x11D2000
-    SUMS = {0x11D2414: (101, 0x3B84F0A8), ENDS: (24, 0xE9F4A4E9), BUTTON: (120, 0x8291BCA3), 0x3DDC84: (120, 0x5AC0F8A7)}
+    NUMBER, READS, SAYS, BUTTON, VIEW, WHOLE, AFTER, ENDS, PAGE, PAGES, CHART, OPENS, HANDLER_SUM, BUTTON_SUM = (
+        0x28F8B58, 0x28F8B48, 0x28F8A2C, 0x3F5FB8, 0x3F6D70, 0x11FFAF8, 0x11FFC84, 0x120078C, 0x20B3034, 0x20B3010, 0x209280C, 0x2318054, 0x15B36CE5, 0x4F0180C9
+    ) if STORY.startswith("menu_2021") else (
+        0x28A9B58, 0x28A9B48, 0x28A9A44, 0x3DCECC, 0x3DDC84, 0x11D2414, 0x11D25A0, 0x11D30A8, 0x2070454, 0x2070430, 0x205979C, 0x22D3844, 0x3B84F0A8, 0x8291BCA3)
+    HANDLER, OTHER = AFTER - 0x20, WHOLE & ~0xFFF
+    SUMS = {WHOLE: (101, HANDLER_SUM), ENDS: (24, 0xE9F4A4E9), BUTTON: (120, BUTTON_SUM), VIEW: (120, 0x5AC0F8A7),
+            WHOLE + 0x280: (7, 0x4B897F12), WHOLE + 0x714: (11, 0xF52B8D9D)}
+    TABLE = {WHOLE + 0x330: (PAGE, PAGES, READS), WHOLE + 0x12C0: (CHART,), WHOLE + 0x1344: (OPENS,), WHOLE + 0x12C8: (SAYS,), WHOLE + 0x348: (NUMBER,)}
+    unknown = 0
     CARS, STRANGE, UNBOUND = stub("the number of an event"), 0x2D000009, 0x289F1A2
     SIZE, rooms, page, camera, number = 128, 0, 5, 1, 0
     slot, opens, has_room, lost = CARS, True, True, {}
@@ -2576,8 +2584,17 @@ class Menu:
                 uc.mem_write(a, bytes(uc.mem_read(mine, n)))
             return said
         cls.looks, cls.looked_at = cls.looks + 1, now
+        assert not cls.unknown or not u32(cls.unknown), "the page is told of an unknown menu while it is still looked at"
         if a in cls.unread:
             return 0
+        if a in cls.TABLE:
+            assert n == 4 * len(cls.TABLE[a])
+            w32(mine, *cls.TABLE[a])
+            return 1
+        if a in (0x11D2414, 0x11FFAF8) and a != cls.WHOLE:
+            assert n == 404
+            uc.mem_write(mine, bytes(n))
+            return 1
         if a in cls.SUMS:
             assert n == 4 * cls.SUMS[a][0]
             uc.mem_write(mine, adds_up(*cls.SUMS[a]))
@@ -2624,11 +2641,11 @@ class Menu:
         return Menu.number
 
     def number_of_menu():
-        assert current.foreign and (arg(0), arg(1), arg(2)) == (Menu.THIS, 0x2070454, 0x2070430)
+        assert current.foreign and (arg(0), arg(1), arg(2)) == (Menu.THIS, Menu.PAGE, Menu.PAGES)
         return Menu.page
 
     def tells_parts():
-        assert current.foreign and (arg(0), arg(1)) == (0x205979C, 0x22D3844)
+        assert current.foreign and (arg(0), arg(1)) == (Menu.CHART, Menu.OPENS)
         Menu.did.append("tells its parts")
         return 1
 
@@ -12172,6 +12189,14 @@ def menu_passes():
         icon_opens()
 
 
+def menu_2021():
+    Menu.unknown = int(re.search(r"\s+menu_unknown\s+([0-9a-f]+)\s", (OUT / (EXE + ".map")).read_text())[1], 16)
+    menu_passes()
+    host_quit()
+    advance(4000)
+    check("the app ends: the menu is its own again", exit_state.get("rc") == 0 and not Menu.led(), exit_state)
+
+
 def menu_reversing():
     icon_there()
     Library.tap_icon()
@@ -12185,17 +12210,27 @@ def menu_reversing():
 
 def menu_other_handler():
     Menu.SUMS = dict(Menu.SUMS)
-    at = list(Menu.SUMS)[("menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view").index(STORY)]
+    at = list(Menu.SUMS)[("handler", "end", "button", "view", "page", "says").index(STORY.split("_")[-1])]
     Menu.SUMS[at] = Menu.SUMS[at][0], Menu.SUMS[at][1] ^ 1
     icon_dead("another menu program: the icon does nothing")
-    check("and the page is told which one it is", props["unknownMenu"] & 0xFFFFFFFF == Menu.SUMS[at][1], props)
+    check("and the page is told which one it is", props["unknownMenu"] & 0xFFFFFFFF == (0x811C9DC5 * pow(0x01000193, 101, 1 << 32) & 0xFFFFFFFF if "2021" in STORY else Menu.SUMS[at][1]), props)
     advance(6000)
     looks = Menu.looks
     advance(60000)
     check("nothing is written to it, and after a second look it is left alone", not Menu.written and not Menu.rooms and Menu.looks == looks, (Menu.written, Menu.looks - looks))
 
 
-menu_other_end = menu_other_button = menu_other_view = menu_other_handler
+menu_other_end = menu_other_button = menu_other_view = menu_other_page = menu_other_says = menu_2021_other_button = menu_2021_other_page = menu_other_handler
+
+
+def menu_unread_page():
+    Menu.unread = (list(Menu.TABLE)[("page", "chart", "opens", "says", "number").index(STORY.split("_")[-1])],)
+    icon_dead("an address of the menu cannot be read: the icon does nothing")
+    advance(20000)
+    check("and nothing is written to the menu", not Menu.written and not Menu.rooms, Menu.written)
+
+
+menu_unread_chart = menu_unread_opens = menu_unread_says = menu_unread_number = menu_unread_page
 
 
 def menu_other_first():
@@ -12297,6 +12332,9 @@ def menu_killed():
     host_quit()
     advance(4000)
     check("and taken out at the end", exit_state.get("rc") == 0 and not Menu.led(), exit_state)
+
+
+menu_2021_reversing, menu_2021_killed = menu_reversing, menu_killed
 
 
 def menu_ends():
