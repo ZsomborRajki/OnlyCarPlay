@@ -1,26 +1,36 @@
 {
   "format": 1,
-  "name": "iPlayView",
+  "name": "OnlyCarPlay",
   "discoverable": true,
   "apps": [
     {
       "id": "0x000000E5",
-      "name": "iPlayView",
-      "version": "1.7.1",
-      "versionCode": 21,
+      "name": "OnlyCarPlay",
+      "version": "1.8.0",
+      "versionCode": 34,
       "summary": "Full-screen Apple CarPlay for Sensus IHU 3.2.",
       "author": "ZsomborRajki",
       "ihu": [
         "3.2"
       ],
-      "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.7.1/iPlayView_v1.7.1.vbf",
-      "size": 395764,
-      "sha256": "e006e1b2cc531389f52f0bccd0dab4a6e57ef049ca5d0b55b3490bda48f808a3",
+      "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.8.0/OnlyCarPlay_v1.8.0.vbf",
+      "size": 409576,
+      "sha256": "2e7dd3df9f9c736a4a7f96b26b3c0a885e9e056aa3db7061cf3ee843b0a24450",
       "versions": [
+        {
+          "version": "1.7.1",
+          "versionCode": 21,
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.7.1/iPlayView_v1.7.1.vbf",
+          "size": 395764,
+          "sha256": "e006e1b2cc531389f52f0bccd0dab4a6e57ef049ca5d0b55b3490bda48f808a3",
+          "ihu": [
+            "3.2"
+          ]
+        },
         {
           "version": "1.7.0",
           "versionCode": 20,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.7.0/iPlayView_v1.7.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.7.0/iPlayView_v1.7.0.vbf",
           "size": 395157,
           "sha256": "3333f7c10eeabff50e046cf3d523ce90c6cefbb5a37315cac4c2def7dc0ba9e1",
           "ihu": [
@@ -30,7 +40,7 @@
         {
           "version": "1.6.0",
           "versionCode": 19,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.6.0/iPlayView_v1.6.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.6.0/iPlayView_v1.6.0.vbf",
           "size": 395699,
           "sha256": "f67e5212fa0d88ab530faba0c85c0ea2ba52747f356807a201c1a2ba4ccc910f",
           "ihu": [
@@ -40,7 +50,7 @@
         {
           "version": "1.5.1",
           "versionCode": 18,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.5.1/iPlayView_v1.5.1.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.5.1/iPlayView_v1.5.1.vbf",
           "size": 392346,
           "sha256": "e0ab0cd9f69c6fb5a4e05d4f38a3cb8f643ba6bcc087afd20d595442adb66275",
           "ihu": [
@@ -50,7 +60,7 @@
         {
           "version": "1.5.0",
           "versionCode": 17,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.5.0/iPlayView_v1.5.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.5.0/iPlayView_v1.5.0.vbf",
           "size": 392852,
           "sha256": "4a0e0b0d77c33a2aea4adc9c8023c8903b5d8f35d6d1df06f8d30cc38125c24d",
           "ihu": [
@@ -60,7 +70,7 @@
         {
           "version": "1.4.0",
           "versionCode": 16,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.4.0/iPlayView_v1.4.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.4.0/iPlayView_v1.4.0.vbf",
           "size": 399075,
           "sha256": "aa57b05d585961f921fadf57f3d35c76fc238e860d8b29c82ecf513a2e270c1a",
           "ihu": [
@@ -70,7 +80,7 @@
         {
           "version": "1.3.0",
           "versionCode": 15,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.3.0/iPlayView_v1.3.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.3.0/iPlayView_v1.3.0.vbf",
           "size": 606963,
           "sha256": "65cbe755523e2ac5257a8a3629edcb619c4fda747eb1964fe168b193da81c0c6",
           "ihu": [
@@ -80,7 +90,7 @@
         {
           "version": "1.2.6",
           "versionCode": 14,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.6/iPlayView_v1.2.6.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.2.6/iPlayView_v1.2.6.vbf",
           "size": 121377,
           "sha256": "1ab02c986e3f81a33d832b3171220723f26f2011cbeb2a697ca15d04ca0a3db1",
           "ihu": [
@@ -90,7 +100,7 @@
         {
           "version": "1.2.5",
           "versionCode": 13,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.5/iPlayView_v1.2.5.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.2.5/iPlayView_v1.2.5.vbf",
           "size": 112601,
           "sha256": "1dc0cb818dac10e4dfae40c8fa52aebd67998eea0760cf0ae5bb35737e4c735b",
           "ihu": [
@@ -100,7 +110,7 @@
         {
           "version": "1.2.4",
           "versionCode": 12,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.4/iPlayView_v1.2.4.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.2.4/iPlayView_v1.2.4.vbf",
           "size": 111671,
           "sha256": "d5d57e81e352f7a11671a9b16c732e6c57255fbb92e53e377a5f4987d5cafa40",
           "ihu": [
@@ -110,7 +120,7 @@
         {
           "version": "1.2.3",
           "versionCode": 11,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.3/iPlayView_v1.2.3.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.2.3/iPlayView_v1.2.3.vbf",
           "size": 111969,
           "sha256": "0213a2de0a8b0209a253f11279d7245f8602d27a17b21e33af7de52f6ee4dcff",
           "ihu": [
@@ -120,7 +130,7 @@
         {
           "version": "1.2.0",
           "versionCode": 10,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.2.0/iPlayView_v1.2.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.2.0/iPlayView_v1.2.0.vbf",
           "size": 110990,
           "sha256": "03a8287792f39dc837db5083582c31a136b132546c5a7e03bb40cd1368a49c0a",
           "ihu": [
@@ -130,7 +140,7 @@
         {
           "version": "1.1.1",
           "versionCode": 9,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.1.1/iPlayView_v1.1.1.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.1.1/iPlayView_v1.1.1.vbf",
           "size": 112763,
           "sha256": "10ef3e045b967ce362768680ac43d0dd9630ed8a63e979541862cd43e734a823",
           "ihu": [
@@ -140,7 +150,7 @@
         {
           "version": "1.1.0",
           "versionCode": 8,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.1.0/iPlayView_v1.1.0.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.1.0/iPlayView_v1.1.0.vbf",
           "size": 112399,
           "sha256": "6240574f20a3bde18327e18bdb6994acfe3516251301c003987cda6a46679642",
           "ihu": [
@@ -150,7 +160,7 @@
         {
           "version": "1.0.6",
           "versionCode": 7,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.6/iPlayView_v1.0.6.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.0.6/iPlayView_v1.0.6.vbf",
           "size": 90721,
           "sha256": "7458d988010925de5ec32b259da666203b133e98e1007ba4e981ebcd2817abf5",
           "ihu": [
@@ -160,7 +170,7 @@
         {
           "version": "1.0.5",
           "versionCode": 6,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.5/iPlayView_v1.0.5.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.0.5/iPlayView_v1.0.5.vbf",
           "size": 86590,
           "sha256": "e1d754212324701168fc4e40630473a0069fb89e0d148ba62a83953beb163707",
           "ihu": [
@@ -170,7 +180,7 @@
         {
           "version": "1.0.4",
           "versionCode": 5,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.4/iPlayView_v1.0.4.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.0.4/iPlayView_v1.0.4.vbf",
           "size": 86701,
           "sha256": "b064e8353436df4c078035d8af761d673faa4b654d0d8af00a04b2fb6761a06a",
           "ihu": [
@@ -180,7 +190,7 @@
         {
           "version": "1.0.3",
           "versionCode": 4,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.3/iPlayView_v1.0.3.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.0.3/iPlayView_v1.0.3.vbf",
           "size": 84156,
           "sha256": "95da51652cdaf2f988d1f54a8ccb11c860e989679ea374d06e4b45212fea29ff",
           "ihu": [
@@ -190,7 +200,7 @@
         {
           "version": "1.0.2",
           "versionCode": 3,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.2/iPlayView_v1.0.2.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.0.2/iPlayView_v1.0.2.vbf",
           "size": 80224,
           "sha256": "763ad4b360a835fe6eeaa3a7c95fd91d29afda5a85567d40f022bc086ee328b6",
           "ihu": [
@@ -200,7 +210,7 @@
         {
           "version": "1.0.1",
           "versionCode": 2,
-          "url": "https://github.com/ZsomborRajki/iPlayView/releases/download/v1.0.1/iPlayView_v1.0.1.vbf",
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.0.1/iPlayView_v1.0.1.vbf",
           "size": 79408,
           "sha256": "f4da6426e11d34c8d90245814e22a654f74b7d0b06436279c6779f7faeb131ba",
           "ihu": [
