@@ -495,6 +495,7 @@ static void play(void)
       else if (dev_state != DEV_PERMANENT_FAIL) {
         if (!rest || now - since >= MOST_REST_MS) rest = REST_MS;
         else if (rest < MOST_REST_MS) rest *= 2;
+        while (!stopping && __atomic_load_n(&map_stream, __ATOMIC_ACQUIRE) == stream && song_poll(0, GetTickCount())) Sleep(50);
         wait_cluster(stream ? rest : INFINITE);
         since = GetTickCount();
       }
@@ -520,6 +521,7 @@ static void play(void)
       pending = 0;
     } else if (pending && now - last_flip >= MIN_FLIP_MS && (dev_state == DEV_ACTIVE || start_surface(token, now)))
       pending = !submit_frame(&frame, token);
+    song_poll(dev_state == DEV_ACTIVE && !sys_faulted(), now);
     u32 shown_for = now - last_flip;
     if (got == MAP_EMPTY)
       wait_cluster(shown_for < MIN_FLIP_MS ? MIN_FLIP_MS - shown_for : now - came < 1000 ? MAP_POLL_MS : 100);
@@ -555,6 +557,8 @@ static DWORD cluster_thread(void *unused)
     CloseHandle(dtd_handle);
     dtd_handle = 0;
   }
+  u32 t = GetTickCount();
+  for (int more; (more = song_poll(0, GetTickCount())) && (!stopping || GetTickCount() - t < (more == SONG_ASKED ? 2600 : 1500));) Sleep(50);
   worker_done = 1;
   return 0;
 }
@@ -567,7 +571,7 @@ void cluster_init(void)
   path_try(w);
   held = ihu_file_exists(w);
   playback = map_init() && !held;
-  if (!repair_pending && !playback) return;
+  if (!song_init() && !repair_pending && !playback) return;
   worker_event = CreateEventW(0, 0, 0, 0);
   if (!worker_event || sys_spawn_thread(cluster_thread, 512 * 1024, 253)) return;
   CloseHandle(worker_event);

@@ -9,10 +9,6 @@ enum {
   DIPO_SCREENS_OFFSET = 0xA24FC,
   OWNER_STREAM_STOP_MS = 500,
   FRAME_RATE = 60,
-  IPC_ROOM = 0x10400,
-  IPC_FREE = 0,
-  IPC_CALLED = 1,
-  IPC_DONE = 4,
   NO_LOAN = 99
 };
 
@@ -23,10 +19,6 @@ typedef struct {
   wchar_t exe[260];
   DWORD base, key;
 } proc_entry;
-
-typedef struct {
-  u32 bytes, room, put, got, state, data[4];
-} ipc_queue;
 
 typedef struct {
   u32 addr;
@@ -60,8 +52,7 @@ static HANDLE (*fn_open_proc)(DWORD, BOOL, DWORD);
 static BOOL (*fn_read_mem)(HANDLE, const void *, void *, DWORD, DWORD *);
 static BOOL (*fn_write_mem)(HANDLE, void *, const void *, DWORD, DWORD *);
 
-static volatile ipc_queue *ipc_q;
-static HANDLE ipc_map, ipc_mutex, ipc_event, ipc_wake;
+static ipc_link ipc;
 static u32 ipc_last_arg, ipc_news_at;
 static u32 connect_read_input, connect_word, connect_stage, connect_stage_at;
 static u32 connect_screen, connect_input, connect_client, connect_wait_ms;
@@ -80,7 +71,7 @@ int dipo_status_available(u32 s)
   return s == SAID_MEDIA || s == SAID_CARPLAY || s == SAID_OTHER;
 }
 
-static int read_process(HANDLE process, u32 addr, void *dst, u32 n)
+int dipo_read_process(HANDLE process, u32 addr, void *dst, u32 n)
 {
   DWORD got = 0;
   return fn_read_mem(process, (const void *)addr, dst, n, &got) && got == n;
@@ -89,7 +80,7 @@ static int read_process(HANDLE process, u32 addr, void *dst, u32 n)
 int dipo_read(u32 addr, void *dst, u32 n)
 {
   sys_lock_enter(&dipo_lock);
-  int ok = dipo_proc && read_process(dipo_proc, addr, dst, n);
+  int ok = dipo_proc && dipo_read_process(dipo_proc, addr, dst, n);
   sys_lock_leave(&dipo_lock);
   return ok;
 }
@@ -178,12 +169,11 @@ static int wname_eq_ci(const wchar_t *a, const wchar_t *b)
   return !a[i] && !b[i];
 }
 
-static u32 find_dipo_pid(int *rival_out)
+static u32 find_program(const wchar_t *target, int *rival_out)
 {
   static HANDLE (*snap)(DWORD, DWORD);
   static BOOL (*snap_close)(HANDLE), (*proc_first)(HANDLE, void *), (*proc_next)(HANDLE, void *);
-  static proc_entry entry;
-  static const wchar_t target[] = L"dipo.exe";
+  proc_entry entry;
   static const wchar_t rival_exe[] = L"lysview.exe";
   *rival_out = 0;
   if (!snap) {
@@ -210,6 +200,17 @@ static u32 find_dipo_pid(int *rival_out)
   return pid;
 }
 
+static u32 find_dipo_pid(int *rival_out)
+{
+  return find_program(L"dipo.exe", rival_out);
+}
+
+HANDLE dipo_open_program(const wchar_t *exe, u32 *pid)
+{
+  int rival;
+  return (*pid = find_program(exe, &rival)) ? fn_open_proc(0, 0, *pid) : 0;
+}
+
 static int acquire_owner_mutex(void)
 {
   if (owner_mutex) return 1;
@@ -233,7 +234,7 @@ static int verify_code(HANDLE process)
   static u32 chunk[1024];
   u32 sum = 0x811C9DC5u, seen = 0;
   for (u32 addr = DIPO_CODE; addr < DIPO_CODE + DIPO_CODE_LEN; addr += sizeof chunk) {
-    if (!read_process(process, addr, chunk, sizeof chunk)) return CARPLAY_LINK_CLOSED;
+    if (!dipo_read_process(process, addr, chunk, sizeof chunk)) return CARPLAY_LINK_CLOSED;
     for (int i = 0; i < 1024; i++) {
       sum = (sum ^ chunk[i]) * 0x01000193u;
       for (int k = 0; k < PLACES; k++) seen |= (u32)(chunk[i] == places[k]) << k;
@@ -271,7 +272,7 @@ int dipo_discover(void)
     dipo_pid = pid;
   }
   u32 session;
-  if (!read_process(candidate, DIPO_SESSION, &session, 4)) {
+  if (!dipo_read_process(candidate, DIPO_SESSION, &session, 4)) {
     dipo_close();
     return CARPLAY_LINK_NONE;
   }
@@ -319,8 +320,8 @@ int dipo_full_phone(void)
 
 int dipo_ipc_news(u32 now)
 {
-  if (!ipc_q) return 0;
-  u32 arg = ipc_q->data[1];
+  if (!ipc.q) return 0;
+  u32 arg = ipc.q->data[1];
   if (arg != ipc_last_arg) {
     ipc_last_arg = arg;
     ipc_news_at = now | 1u;
@@ -386,13 +387,13 @@ static void finish_start(int reconciled)
 void dipo_forget(void)
 {
   loan_word = NO_LOAN;
-  if (ipc_q) {
-    UnmapViewOfFile((const void *)ipc_q);
-    ipc_q = 0;
-    CloseHandle(ipc_map);
-    CloseHandle(ipc_mutex);
-    CloseHandle(ipc_event);
-    CloseHandle(ipc_wake);
+  if (ipc.q) {
+    UnmapViewOfFile((const void *)ipc.q);
+    ipc.q = 0;
+    CloseHandle(ipc.map);
+    CloseHandle(ipc.mutex);
+    CloseHandle(ipc.event);
+    CloseHandle(ipc.wake);
   }
   pending_start.screen = unanswered_start = 0;
   ipc_last_arg = ipc_news_at = 0;
@@ -407,16 +408,16 @@ void dipo_forget(void)
   dipo_close();
 }
 
-static int connect_ipc(void)
+int dipo_open_queue(u32 pid, ipc_link *to)
 {
-  static wchar_t w[80];
+  wchar_t w[80];
   HANDLE list_map = 0, q_map = 0, wake_h = 0;
   const u8 *tbl = dipo_open_shared(L"UI_FUNCDB_SHAREDINFO_MEMORY", &list_map);
   if (!tbl) return 0;
   tbl += 4;
   int count = *(const int *)(tbl + 0x80), slot = -1;
   for (int i = 0; i < count && i < 40; i++) {
-    if (*(const u32 *)(tbl + 0x2888 + 4 * i) == dipo_pid) slot = i;
+    if (*(const u32 *)(tbl + 0x2888 + 4 * i) == pid) slot = i;
   }
   if (slot >= 0) wake_h = CreateEventW(0, 0, 0, (const wchar_t *)(tbl + 0x1488 + 128 * slot));
   UnmapViewOfFile(tbl - 4);
@@ -443,12 +444,14 @@ static int connect_ipc(void)
     if (wake_h) CloseHandle(wake_h);
     return 0;
   }
-  ipc_wake = wake_h;
-  ipc_mutex = lock_h;
-  ipc_event = ev_h;
-  ipc_map = q_map;
-  ipc_q = q;
-  ipc_last_arg = q->data[1];
+  *to = (ipc_link){ q, q_map, lock_h, ev_h, wake_h };
+  return 1;
+}
+
+static int connect_ipc(void)
+{
+  if (!dipo_open_queue(dipo_pid, &ipc)) return 0;
+  ipc_last_arg = ipc.q->data[1];
   ipc_news_at = 0;
   return 1;
 }
@@ -462,33 +465,33 @@ static int is_taken(u32 word)
 
 int dipo_cover_last(void)
 {
-  return ipc_words_stay && ipc_q && !(ipc_q->data[0] & 0xFFFF) && is_taken(ipc_q->data[1]);
+  return ipc_words_stay && ipc.q && !(ipc.q->data[0] & 0xFFFF) && is_taken(ipc.q->data[1]);
 }
 
 static void hand_over(const u32 *words, u32 n)
 {
-  ipc_q->got = 0;
-  for (u32 i = 0; i < n; i++) ipc_q->data[i] = words[i];
+  ipc.q->got = 0;
+  for (u32 i = 0; i < n; i++) ipc.q->data[i] = words[i];
   ipc_last_arg = words[1];
-  ipc_q->put = 4 * n;
+  ipc.q->put = 4 * n;
   __sync_synchronize();
-  ipc_q->state = IPC_CALLED;
-  SetEvent(ipc_event);
-  SetEvent(ipc_wake);
+  ipc.q->state = IPC_CALLED;
+  SetEvent(ipc.event);
+  SetEvent(ipc.wake);
 }
 
 static u32 wait_answer(void)
 {
-  for (u32 t = GetTickCount(); ipc_q->state < 3 && GetTickCount() - t < 2000;) Sleep(1);
-  return ipc_q->state;
+  for (u32 t = GetTickCount(); ipc.q->state < 3 && GetTickCount() - t < 2000;) Sleep(1);
+  return ipc.q->state;
 }
 
 static int free_queue(void)
 {
-  if (!dipo_wait_mutex(ipc_mutex, 1000)) return 0;
-  ipc_q->state = IPC_FREE;
-  ReleaseMutex(ipc_mutex);
-  SetEvent(ipc_event);
+  if (!dipo_wait_mutex(ipc.mutex, 1000)) return 0;
+  ipc.q->state = IPC_FREE;
+  ReleaseMutex(ipc.mutex);
+  SetEvent(ipc.event);
   return 1;
 }
 
@@ -496,15 +499,15 @@ static int may_end_loan(void) { return !dipo_cover_last(); }
 
 static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *staged, const dipo_state *factory)
 {
-  if (!ipc_q && !connect_ipc()) return 0;
+  if (!ipc.q && !connect_ipc()) return 0;
   u32 started = GetTickCount();
   for (int i = 0; i < 100; i++) {
     if (GetTickCount() - started > 1000 || !allow() || dipo_u32(DIPO_STATUS) != expected) return 0;
-    u32 put = ipc_q->put, st = ipc_q->state;
+    u32 put = ipc.q->put, st = ipc.q->state;
     Sleep(5);
-    if (st != IPC_FREE || ipc_q->state != IPC_FREE || ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
+    if (st != IPC_FREE || ipc.q->state != IPC_FREE || ipc.q->put != put || !dipo_wait_mutex(ipc.mutex, 200)) continue;
     int go = allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
-    int ours = ipc_q->state == IPC_FREE && ipc_q->put == put;
+    int ours = ipc.q->state == IPC_FREE && ipc.q->put == put;
     if (go && factory) {
       go = ours && factory_ready(factory, SAID_CARPLAY) && allow() && dipo_write_u32(DIPO_STATUS, SAID_OTHER);
       if (go) {
@@ -520,11 +523,11 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
       }
     }
     if (go && ours) hand_over((const u32[]){ 0, status }, 2);
-    ReleaseMutex(ipc_mutex);
+    ReleaseMutex(ipc.mutex);
     if (!go) return 0;
     if (!ours) continue;
     st = wait_answer();
-    if (st == IPC_DONE && status && !ipc_q->data[0] && ipc_q->data[1] == status) ipc_words_stay = 1;
+    if (st == IPC_DONE && status && !ipc.q->data[0] && ipc.q->data[1] == status) ipc_words_stay = 1;
     if (!factory && allow != may_end_loan && st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
       finish_start(0);
@@ -689,7 +692,7 @@ int dipo_check_status(u32 expected, int recheck)
 
 static void lend(const dipo_state *s)
 {
-  loan_echo = dipo_pending_echo == SAID_CARPLAY && ipc_q && ipc_q->data[1] == SAID_CARPLAY;
+  loan_echo = dipo_pending_echo == SAID_CARPLAY && ipc.q && ipc.q->data[1] == SAID_CARPLAY;
   if ((loan_echo && !dipo_write(DIPO_ASK, &zero_byte, 1)) ||
       (s->owner == OWNER_CAR && !dipo_write_u32(s->screen + 0x1C, OWNER_CALL)) ||
       !dipo_write_u32(s->input + 0x38, 0) || dipo_u32(DIPO_STATUS) != s->status ||
@@ -951,7 +954,7 @@ void dipo_emergency_restore(void)
   carplay_size = 0;
   for (int i = 0; process && i < 2 * PLACES; i++) {
     int k = i % PLACES;
-    if (places[k].at && read_process(process, places[k].at, is, places[k].bytes) &&
+    if (places[k].at && dipo_read_process(process, places[k].at, is, places[k].bytes) &&
         !memcmp(is, places[k].ours, places[k].bytes))
       fn_write_mem(process, (void *)places[k].at, places[k].cars, places[k].bytes, &put);
   }
@@ -1090,19 +1093,19 @@ static int usb_menu_ready(void)
   u32 menu;
   return (dipo_st.status == SAID_OTHER || dipo_st.status == SAID_MEDIA) &&
          dipo_read(dipo_st.screen + 0x58, &menu, 4) && dipo_status_available(menu) &&
-         (!ipc_q || ipc_q->state == IPC_FREE) && dipo_u32(DIPO_STATUS) == dipo_st.status;
+         (!ipc.q || ipc.q->state == IPC_FREE) && dipo_u32(DIPO_STATUS) == dipo_st.status;
 }
 
 int dipo_let_go(void)
 {
   static const u32 KEY[] = { 2, 2, 2 };
-  for (int i = 0; i < 20 && (ipc_q || connect_ipc()); i++) {
-    u32 put = ipc_q->put;
+  for (int i = 0; i < 20 && (ipc.q || connect_ipc()); i++) {
+    u32 put = ipc.q->put;
     Sleep(5);
-    if (ipc_q->put != put || !dipo_wait_mutex(ipc_mutex, 200)) continue;
-    int ours = ipc_q->put == put && usb_menu_ready();
+    if (ipc.q->put != put || !dipo_wait_mutex(ipc.mutex, 200)) continue;
+    int ours = ipc.q->put == put && usb_menu_ready();
     if (ours) hand_over(KEY, 3);
-    ReleaseMutex(ipc_mutex);
+    ReleaseMutex(ipc.mutex);
     if (!ours) continue;
     wait_answer();
     free_queue();
@@ -1148,7 +1151,7 @@ static int factory_ready(const dipo_state *source, u32 status)
   u8 ask, stream;
   u32 owner;
   return source->session == 4 && !dipo_taken && !dipo_release_pending && !dipo_pending_echo &&
-         !dipo_own_status && !pending_start.screen && !unanswered_start && (!ipc_q || ipc_q->state == IPC_FREE) &&
+         !dipo_own_status && !pending_start.screen && !unanswered_start && (!ipc.q || ipc.q->state == IPC_FREE) &&
          read_identity(&current, source) && !current.stream && dipo_u32(source->screen + 0x58) == SAID_CARPLAY &&
          dipo_read(DIPO_ASK, &ask, 1) && !ask && dipo_read(source->screen + 0x1C, &owner, 4) &&
          owner == OWNER_CAR && dipo_read(DIPO_STREAM, &stream, 1) && !stream && dipo_u32(DIPO_STATUS) == status;
@@ -1157,7 +1160,7 @@ static int factory_ready(const dipo_state *source, u32 status)
 void dipo_resume_factory(const dipo_state *source, int (*allow)(void))
 {
   int rival, staged = 0;
-  if (find_dipo_pid(&rival) != dipo_pid || rival || !allow() || (!ipc_q && !connect_ipc()) ||
+  if (find_dipo_pid(&rival) != dipo_pid || rival || !allow() || (!ipc.q && !connect_ipc()) ||
       !factory_ready(source, SAID_CARPLAY) || notify_screen(SAID_CARPLAY, SAID_CARPLAY, allow, &staged, source)) return;
   dipo_state current;
   if (staged && find_dipo_pid(&rival) == dipo_pid && !rival && read_identity(&current, source) &&
