@@ -40,7 +40,7 @@ static u32 dipo_screens_addr;
 static u32 pending_echo_at, handoff_screen, handoff_at;
 static u32 claimed_screen;
 static u32 loan_word = NO_LOAN, loan_input;
-static int loan_echo, ipc_words_stay;
+static int loan_echo;
 static u32 full_input;
 static int offered_full;
 static struct {
@@ -477,7 +477,7 @@ static int is_taken(u32 word)
 
 int dipo_cover_last(void)
 {
-  return ipc_words_stay && ipc.q && !(ipc.q->data[0] & 0xFFFF) && is_taken(ipc.q->data[1]);
+  return ipc.q && ipc.q->data[0] >> 16 && !(ipc.q->data[0] & 0xFFFF) && is_taken(ipc.q->data[1]);
 }
 
 static void hand_over(const u32 *words, u32 n)
@@ -538,7 +538,7 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     u32 put = ipc.q->put, st = ipc.q->state;
     Sleep(5);
     if (st != IPC_FREE || ipc.q->state != IPC_FREE || ipc.q->put != put || !dipo_wait_mutex(ipc.mutex, 200)) continue;
-    int go = allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
+    int go = !dipo_cover_last() && allow() && dipo_u32(DIPO_STATUS) == expected && (!staged || allow());
     int ours = ipc.q->state == IPC_FREE && ipc.q->put == put;
     if (go && factory) {
       go = ours && factory_ready(factory, SAID_CARPLAY) && allow() && dipo_write_u32(DIPO_STATUS, SAID_OTHER);
@@ -559,7 +559,6 @@ static int notify_screen(u32 status, u32 expected, int (*allow)(void), int *stag
     if (!go) return 0;
     if (!ours) continue;
     st = wait_answer();
-    if (st == IPC_DONE && status && !ipc.q->data[0] && ipc.q->data[1] == status) ipc_words_stay = 1;
     if (!factory && allow != may_end_loan && st == IPC_DONE && status == SAID_CARPLAY) {
       dipo_taken = dipo_release_pending = dipo_own_status = 1;
       finish_start(0);
@@ -998,7 +997,7 @@ int dipo_wait_status(u32 target)
     u32 st = 0;
     if (!dipo_read(DIPO_STATUS, &st, 4) || !dipo_status_available(st)) {
       pending_echo_at = GetTickCount();
-      dipo_pending_echo = (int)target;
+      dipo_pending_echo = ipc.q->data[1] == st ? 0 : (int)target;
       carplay_busy = 1;
       return 0;
     }
@@ -1323,7 +1322,7 @@ static int release_display(int had_view, int had_own)
     if (!dipo_read(DIPO_STATUS, &cur_st, 4) || !stop_identity()) return 0;
     if (cur_st == SAID_CARPLAY) {
       if (staged && can_stop()) dipo_write_u32(DIPO_STATUS, dipo_prev_status);
-      return 0;
+      if (!dipo_cover_last()) return 0;
     }
     return dipo_status_available(cur_st) ? wait_display_released(1500) : display_released();
   }
