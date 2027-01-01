@@ -11,17 +11,24 @@ Not affiliated with Volvo Cars or Apple.
 
 | Feature | Worked in a car |
 | --- | --- |
-| CarPlay on the full screen | Cable and wireless adapter |
+| CarPlay on the full screen | Cable and wireless adapter, but not every adapter |
 | Full screen without unplugging an iPhone that is already connected | Cable and wireless adapter |
 | Pinch to zoom | Yes |
 | Opens with the car, if it was the last app in its tile | Yes |
 | CarPlay returns after the reversing camera | Yes |
-| The iPhone's map on the 12-inch driver display | Cable only |
-| Title and artist of the song under that map | Cable only |
+| The iPhone's map on the 12-inch driver display | Cable and Ottocast Mini CP88 |
+| Title and artist of the song under that map | Cable and Ottocast Mini CP88 |
 | Camera icon in CarPlay that opens the car's camera | Cable and wireless adapter, with a 360° camera |
 | CarPlay returns after calls and messages of the car | Not confirmed yet |
 
-Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0.
+| Wireless adapter | CarPlay | Map on the driver display |
+| --- | --- | --- |
+| Ottocast Mini CP88 (CP88-TC2 and CP88-TC3) | Yes | Yes |
+| FEXIER X1 | Yes | No |
+| CarlinKit Mini Ultra | Yes | No |
+| IJEUF GC6, CarlinKit Mini X, CarlinKit 4.0 (CP2A-T) | Does not connect | No |
+
+Apple Maps, Google Maps and Waze show their map on the driver display. TomTom does not, not even by cable.
 
 ## Install
 
