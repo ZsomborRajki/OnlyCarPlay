@@ -20,7 +20,6 @@ Not affiliated with Volvo Cars or Apple.
 | Title and artist of the song under that map | Cable only |
 | Camera icon in CarPlay that opens the car's camera | Yes, with a 360° camera |
 | CarPlay returns after calls and messages of the car | Not confirmed yet |
-| Recovers by itself after a fault | Not confirmed yet |
 
 Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0.
 
