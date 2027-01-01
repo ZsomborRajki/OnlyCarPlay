@@ -20,7 +20,7 @@ static const struct {
     { -1, 7, 0, 11 * 16 - 9 * 16 + 65 },
     { -1, 13, 0, 11 * 16 - 10 * 16 + 73 },
   },
-  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onCommand\0onDraw\0frameReady\0onFrame\0onInvalidated"
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onTouched\0onDraw\0frameReady\0onFrame\0onInvalidated"
 };
 
 static const unsigned shell_meta_data[] = {
@@ -131,7 +131,7 @@ public:
     : QObject(0), view(v), sysui(ui), watch_timer(0), watch_ticks(0), beat_timer(0),
       idle_beats(0), slow_beat(false),
       changing(false), window_visible(false), loaded(false), awaiting_frame(false), tile_swapped(false),
-      wish(!quiet), by_unit(from_unit), unattended(!quiet && (from_unit || bad_starts > '0')), bar_ready_at(GetTickCount() + BAR_START_MS),
+      wish(!quiet), by_unit(from_unit), unattended(!quiet && (from_unit || bad_starts > '0')), begun_at(GetTickCount()), bar_ready_at(begun_at + BAR_START_MS),
       render_pending(false), render_beats(0),
       frames(0), blank_ticks(0), described(0), beats(0), seen_frames(0), shown_key(0),
       frame_pending(0), covered(0), asks(0), page_asks(0), asked_at(0), tile_ready_at(0),
@@ -246,23 +246,9 @@ public:
     ask();
   }
 
-  void onCommand(void **a)
+  void onTouched(void **a)
   {
-    if (!a || !a[1] || !a[2]) return;
-    int what = *(int *)a[1], val = *(int *)a[2];
-    if (what == 2 && !val) {
-      wish = false;
-      carplay_set_wanted(CARPLAY_STOP);
-      setProp(P_REQUESTED, "requested", carplay_requested());
-      return;
-    }
-    if (changing || carplay_link <= 0 || !fullView()) return;
-    if (what == 2 && val == 1) {
-      wish = true;
-      requestPlayback(CARPLAY_TAPPED);
-    } else if (what == 3 && (val == 1 || val >= 65536) && carplay_is_showing()) {
-      touch_on_press((u32)val);
-    }
+    touch_on_press(*(u32 *)a[1]);
   }
 
   void begin()
@@ -369,13 +355,6 @@ private:
     sysui->requestFullScreenView();
   }
 
-  void requestPlayback(int how)
-  {
-    if (carplay_requested()) return;
-    carplay_set_wanted(how);
-    if (carplay_requested()) view->quickWindow()->update();
-  }
-
   bool markStart()
   {
     if (!unattended) return true;
@@ -397,7 +376,7 @@ private:
       else if (count_start() && sys_spawn_thread(reopen_app, 0, 251)) reopen_refused = 0;
     }
     bool opening = fault && reopened_at && !reopen_refused && (int)(GetTickCount() - reopened_at) < REOPEN_MS;
-    if (fault && reopened_at && !opening) carplay_set_wanted(CARPLAY_STOP);
+    if (fault && reopened_at && !opening) carplay_set_wanted(0);
     setProp(P_FAULT, "fault", opening ? -1 : fault);
   }
 
@@ -426,6 +405,11 @@ private:
       page_asks++;
       ask();
     }
+    if (!wish && fullView() && GetTickCount() - begun_at >= START_WELL_MS) {
+      wish = true;
+      start_marked_at = GetTickCount() | 1u;
+      count_start();
+    }
     if (!wish || carplay_stopping()) return;
     if (last.layoutState == 3 && window_visible && tileReady() && askDue()) {
       syncLayout();
@@ -436,8 +420,15 @@ private:
       }
     }
     if (fullView()) {
-      if (markStart()) requestPlayback(CARPLAY_AGAIN);
-      else wish = false;
+      if (!markStart()) wish = false;
+      else {
+        carplay_set_wanted(1);
+        if (carplay_requested()) {
+          setProp(P_REQUESTED, "requested", 1);
+          setProp(P_LIVE, "live", carplay_live);
+          view->quickWindow()->update();
+        }
+      }
     }
   }
 
@@ -579,7 +570,7 @@ private:
   bool slow_beat;
   bool changing, window_visible, loaded, awaiting_frame, tile_swapped;
   bool wish, by_unit, unattended;
-  u32 bar_ready_at;
+  u32 begun_at, bar_ready_at;
   int render_pending;
   u8 render_beats;
   unsigned frames, blank_ticks;
@@ -602,7 +593,7 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 2) s->onDid();
   else if (id == 3) s->onSwapped();
   else if (id == 4) s->onFull();
-  else if (id == 5) s->onCommand(a);
+  else if (id == 5) s->onTouched(a);
   else if (id == 6) s->onDraw();
   else if (id == 7) s->onFrame();
   else if (id == 8) gl_view_invalidate();
@@ -666,7 +657,7 @@ bool shell_attach_qml(Shell *shell)
   QObject *root = reinterpret_cast<QObject *>(shell->view->rootObject());
   if (!root) return false;
   bool ok = connect_sig(root, "2fullScreenAsked()", shell, "1onFull()");
-  ok &= connect_sig(root, "2command(int,int)", shell, "1onCommand()");
+  ok &= connect_sig(root, "2touched(int)", shell, "1onTouched()");
   if (!ok) return false;
   shell->begin();
   return true;
