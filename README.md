@@ -21,11 +21,12 @@ Not affiliated with Volvo Cars or Apple.
 | Camera icon in CarPlay that opens the car's camera | Cable and wireless adapter, with a 360° camera |
 | CarPlay returns after calls and messages of the car | Not confirmed yet |
 
-| Wireless adapter (USB-C) | CarPlay | Map on the driver display |
+| Wireless adapter | CarPlay | Map on the driver display |
 | --- | --- | --- |
 | Ottocast Mini CP88 (CP88-TC2 and CP88-TC3) | Yes | Yes |
 | FEXIER X1 | Yes | No |
-| IJEUF GC6, Carlinkit Mini X, Carlinkit 4.0 (CP2A-T) | Does not connect | No |
+| [CarlinKit 2026 Wireless CarPlay & Android Auto Adapter](https://www.amazon.de/dp/B0F67CP9ZD) | Yes | No |
+| IJEUF GC6, CarlinKit Mini X, CarlinKit 4.0 (CP2A-T) | Does not connect | No |
 
 Apple Maps, Google Maps and Waze show their map on the driver display. TomTom does not, not even by cable.
 
