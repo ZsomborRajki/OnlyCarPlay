@@ -5,7 +5,7 @@ from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_MODE_THUMB
 from unicorn.arm_const import *
 
-OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
+OUT = Path(__file__).resolve().parents[1] / "build" / "onlycarplay"
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
 STUBS, HEAP, STACKS, STACK, SHARED, BACK = 0x70000000, 0x20000000, 0x60000000, 0x100000, 0x58000000, 0x700FFF00
 R = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
@@ -171,7 +171,7 @@ class Meter:
     def do_CreateFileW(self, path, access, _share, _security, how):
         path = self.wide(path)
         if access & 0x40000000:
-            assert re.fullmatch(re.escape(HOME) + r"data\\meter(\.txt|\.try|\.sample)|\\UH\d+\\iPlayView-meter-\d[\w.-]*\.txt", path), "it writes " + path
+            assert re.fullmatch(re.escape(HOME) + r"data\\meter(\.txt|\.try|\.sample)|\\UH\d+\\OnlyCarPlay-meter-\d[\w.-]*\.txt", path), "it writes " + path
             assert how == 2
             if not self.unit.may_write(path):
                 return -1

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from ihu import manifest, vbf
 from ihu.toolchain import pe_info
 
-OUT = ROOT / "build" / "iplayview"
+OUT = ROOT / "build" / "onlycarplay"
 PACKAGE = OUT / "pkg"
 APP = manifest.read_conf(ROOT / "app" / "app.conf")
 VERSION = APP["VersionName"]
@@ -57,7 +57,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(common["PackageID"], "0x000000E5")
         self.assertEqual(common["PartNumber"], '"49000229AA"')
         self.assertEqual(common["ViewProcessName"], f'"{EXE}"')
-        self.assertEqual(common["ApplicationName"], '"iPlayView"')
+        self.assertEqual(common["ApplicationName"], '"OnlyCarPlay"')
         self.assertEqual(common["LegacyName"], common["ApplicationName"])
         self.assertEqual(common["QtVersionRequirement"], "511")
         self.assertEqual(common["AudioOutputPriority"], "1")

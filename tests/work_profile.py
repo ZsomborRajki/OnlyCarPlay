@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MAP = HERE.parent / "build" / "iplayview" / "iPlayView.exe.map"
+MAP = HERE.parent / "build" / "onlycarplay" / "OnlyCarPlay.exe.map"
 SYMBOL = re.compile(r"^ 0001:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{16})\s+(\S+)$")
 
 

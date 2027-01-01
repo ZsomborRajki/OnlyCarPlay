@@ -1,4 +1,4 @@
-iPlayView | Open-source full-screen CarPlay viewer for Sensus IHU 3.2
+OnlyCarPlay | Open-source full-screen CarPlay viewer for Sensus IHU 3.2
 Not affiliated with Volvo Cars or Apple.
 
 This program is free software under GNU General Public License version 2. See LICENSE.
@@ -20,7 +20,7 @@ Credits and prior work:
 - The song under the map: that function 4 of DIMManager.exe writes that line, how its message is laid out, the two parts of
   its code to check and their sums, the limits of 60 letters and 10 seconds, that an answer must not lie in the call memory,
   and where DiPO.exe keeps title and artist were found by klusekP (https://github.com/klusekP/SensusCarPlay-Source, GPL-3.0).
-  src/song.c uses these facts; its code was written for iPlayView.
+  src/song.c uses these facts; its code was written for OnlyCarPlay.
 
 The code that runs in DiPO.exe (src/inside.c, src/inside.h), and what puts it there and works with it
 (src/into.c, src/pinch.c, src/navigation.c), are from core/inside.c, core/into.c, core/pinch.c and core/map.c of

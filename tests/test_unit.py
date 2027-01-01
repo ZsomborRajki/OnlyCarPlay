@@ -15,7 +15,7 @@ from pathlib import Path
 from frame_trace import FrameTrace
 from work_profile import Functions, WorkProfile
 
-OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
+OUT = Path(__file__).resolve().parents[1] / "build" / "onlycarplay"
 
 STORIES = [
     "boot_wait", "full_rate",
@@ -205,9 +205,9 @@ from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
 PKG = str(OUT / "pkg")
-UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
+UNIT = os.environ.get("ONLYCARPLAY_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
-EXE = "iPlayView.exe"
+EXE = "OnlyCarPlay.exe"
 STUBS, HEAP, HEAP_SIZE, STACKS, STACK, BACK, SHARED = 0x70000000, 0x20000000, 0x08000000, 0x60000000, 0x100000, 0x700FFF00, 0x58000000
 R = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 NEVER = float("inf")
@@ -221,7 +221,7 @@ def put(path, data=b""):
     open(real(path), "wb").write(data)
 
 
-if not os.environ.get("IPLAYVIEW_TEST_KEEP"):
+if not os.environ.get("ONLYCARPLAY_TEST_KEEP"):
     shutil.rmtree(UNIT, ignore_errors=True)
     shutil.copytree(PKG, real(HOME + "app"))
 
@@ -4010,7 +4010,7 @@ def adapter_icon():
         emit("fullScreenAsked()")
         place(4)
         requests.clear()
-        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 4500), props)
+        check("and OnlyCarPlay can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 4500), props)
         if fails:
             return
 
@@ -4027,7 +4027,7 @@ def adapter_late():
         emit("fullScreenAsked()")
         place(4)
         requests.clear()
-        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6500), props)
+        check("and OnlyCarPlay can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6500), props)
         if fails:
             return
 
@@ -4608,7 +4608,7 @@ def camera_dismiss_usb():
     edge(748, 856)
     place(3)
     advance(6200)
-    check("a subsequent Home stops the protected stream without reopening iPlayView",
+    check("a subsequent Home stops the protected stream without reopening OnlyCarPlay",
           len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
           Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and sizes_right() and not Cluster.active(), (props, Car.says))
 
@@ -6018,7 +6018,7 @@ def restorefail():
     check("a restore failure blocks retries", len(Car.written) == before and not props["requested"])
     host_quit()
     advance(3000)
-    check("the host can still close iPlayView after a restore fault", gui not in threads)
+    check("the host can still close OnlyCarPlay after a restore fault", gui not in threads)
 
 
 touchrestore = restorefail
@@ -6045,7 +6045,7 @@ def replaced():
     Car.put(Car.INPUT + 0xC, *area)
     press(2, 0)
     advance(1500)
-    check("iPlayView does not overwrite changed Sensus touch data, and is ready",
+    check("OnlyCarPlay does not overwrite changed Sensus touch data, and is ready",
           struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area and now_is("requested", "live", "car") == (0, 0, 2), props)
 
 
@@ -8242,7 +8242,7 @@ def own():
     Car.mem[0xD03BC] = 0
     Car.menu(3)
     advance(3000)
-    check("stock CarPlay still gets its pictures while iPlayView is hidden",
+    check("stock CarPlay still gets its pictures while OnlyCarPlay is hidden",
           Car.stream and Car.played > 50 and not apart() and not Car.says and not requests, (Car.stream, Car.played, Car.player))
 
 
@@ -10091,7 +10091,7 @@ def clusterheld():
     check_clean_exit()
     check("clean exit from a held session clears plane.try for the next launch",
           not os.path.exists(real(HOME + "data\\plane.try")))
-    env = dict(os.environ, IPLAYVIEW_TEST_UNIT=UNIT, IPLAYVIEW_TEST_KEEP="1")
+    env = dict(os.environ, ONLYCARPLAY_TEST_UNIT=UNIT, ONLYCARPLAY_TEST_KEEP="1")
     ran = subprocess.run([sys.executable, __file__, "clusterheld_recover"], text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     check("second launch with the same data directory recovers driver display map",
@@ -13828,7 +13828,7 @@ def rival_late_grant():
     Car.put(Car.INPUT + 0x38, 1)
     frames = drawn["n"]
     advance(600)
-    check("the phone can take ownership without iPlayView reclaiming or drawing",
+    check("the phone can take ownership without OnlyCarPlay reclaiming or drawing",
           len(Car.asked_menu) == 1 and props["car"] == -3 and drawn["n"] == frames and
           (Car.SCREEN + 0x1C, 4) not in Car.written[before:], (props, Car.written[before:]))
 
@@ -13936,7 +13936,7 @@ def rival_process():
 def connecting3():
     connected()
     advance(1200)
-    check("iPlayView waits while iPhone is still connecting (session 3) without calling DiPO",
+    check("OnlyCarPlay waits while iPhone is still connecting (session 3) without calling DiPO",
           Car.get(0xD0390) == 3 and props.get("live") == 1 and not Car.says, (props, Car.says))
     check("CarPlay starts cleanly once session reaches 4",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000) and not Car.asked_menu,
@@ -14464,7 +14464,7 @@ def with_meter():
 def meter_report(unit):
     unit.sticks = ["UH0"]
     advance(5000)
-    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\iPlayView-meter-"))
+    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\OnlyCarPlay-meter-"))
     print(report)
     return report
 
@@ -14510,7 +14510,7 @@ def meter():
     report = meter_report(unit)
     full = report[report.index("full+map, "):]
     decoded, shown = (int(re.search(k + r" (\d+)", full)[1]) for k in ("decoded", "shown"))
-    check("the meter counts the pictures that iPlayView decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))
+    check("the meter counts the pictures that OnlyCarPlay decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))
     flips = sum(int(n) for n in re.findall(r"map pictures (\d+)", report))
     check("and those of the driver display", abs(flips - flipped) <= 2, (flips, flipped))
     for change in ("live 1>2", "layout 4>2", "word 6>0", "app 1>0", "word 3>6", "session 1>2", "infos 0>1", "sessions 0>1", "asked 0>1", "came 0>1", "sealed 0>2", "menu 0>3", "hook 1", "map 0>1", "visible 1>0", "changing 0>1"):

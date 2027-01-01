@@ -37,14 +37,14 @@ Item {
     }
 
     property string message: {
-        if (fault === -1) return "Opening iPlayView again..."
+        if (fault === -1) return "Opening OnlyCarPlay again..."
         if (fault === 1) return "The picture cannot be drawn."
         if (fault === 2) return "The video decoder does not respond."
         if (fault === 3) return "The driver display does not respond."
         if (stopping) return "Returning control to Sensus..."
         if (live === -6) return "Getting CarPlay back..."
         if (!compact && !full) return "This display layout is unsupported."
-        if (car === -3) return "Another CarPlay app is running. iPlayView goes on when it is closed."
+        if (car === -3) return "Another CarPlay app is running. OnlyCarPlay goes on when it is closed."
         if (car === -2) return "This version of Sensus CarPlay is unsupported."
         if (car === -1) return "Sensus CarPlay is unavailable. Trying again..."
         if (!car) return "Connecting to Sensus CarPlay..."
@@ -101,7 +101,7 @@ Item {
                 y: view.compact ? 16 : 324
                 width: view.compact ? parent.width - 154 : parent.width - 72
                 horizontalAlignment: view.compact ? Text.AlignLeft : Text.AlignHCenter
-                text: "iPlayView"
+                text: "OnlyCarPlay"
                 font.pixelSize: view.compact ? 38 : 56
                 font.bold: true
                 color: "#ffffff"

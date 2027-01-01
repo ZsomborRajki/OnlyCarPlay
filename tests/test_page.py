@@ -11,7 +11,7 @@ from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
-PKG = str(Path(__file__).resolve().parents[1] / "build" / "iplayview" / "pkg")
+PKG = str(Path(__file__).resolve().parents[1] / "build" / "onlycarplay" / "pkg")
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 warnings, failed, commands, full = [], [], [], []
 
@@ -235,7 +235,7 @@ place(4)
 look("unsupported")
 check("unsupported unit disables action", "unsupported" in says() and not part("action").isEnabled())
 
-for fault, text in ((-1, "Opening iPlayView again..."), (1, "The picture cannot be drawn."),
+for fault, text in ((-1, "Opening OnlyCarPlay again..."), (1, "The picture cannot be drawn."),
                     (2, "The video decoder does not respond."), (3, "The driver display does not respond.")):
     tell(live=-6, car=-1, fault=fault)
     for state in (4, 3):
