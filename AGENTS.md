@@ -1,4 +1,4 @@
-# iPlayView
+# OnlyCarPlay
 
 The simplest, most stable and most efficient CarPlay app for one head unit. It does CarPlay and nothing else.
 

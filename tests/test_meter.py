@@ -15,7 +15,7 @@ from meter_machine import HOME, OUT, Meter, load
 
 HEADER = OUT / "meter" / "inc" / "meter_build.h"
 VERSION = re.search(r"VersionName *= *(\S+)", (ROOT / "app" / "app.conf").read_text())[1]
-STICK = f"\\UH0\\iPlayView-meter-{VERSION}.txt"
+STICK = f"\\UH0\\OnlyCarPlay-meter-{VERSION}.txt"
 KEPT = HOME + "data\\meter.txt"
 TRY = HOME + "data\\meter.try"
 SAMPLE = HOME + "data\\meter.sample"
@@ -30,7 +30,7 @@ def defined(name):
 class Unit:
     def __init__(self, app=True, dipo=True):
         self.now, self.clock, self.sticks, self.lost, self.shared = 1000, 9 * 3600000, [], False, {}
-        self.image, self.base = load(OUT / "iPlayView.exe")[:2]
+        self.image, self.base = load(OUT / "OnlyCarPlay.exe")[:2]
         self.app, self.dipo, self.swaps, self.made, self.decoded, self.drawn, self.events = app, dipo, 0, 0, 0, 0, []
         self.places = {name: int(at, 0) for name, at in re.findall(r"DIPO_(\w+) = (0x\w+)", (ROOT / "src" / "dipo.h").read_text())}
         total = int(re.search(r"DIPO_CODE_SUM = (\w+)", (ROOT / "src" / "dipo.c").read_text())[1], 0)
@@ -49,7 +49,7 @@ class Unit:
     def programs(self):
         found = [(0x400, "NK.EXE", [(0x601, 255, self.busy[0x601])])]
         if self.app:
-            found.append((APP, "iPlayView.exe", [(0x611, 251, self.busy[0x611]), (0x612, 246, self.busy[0x612])]))
+            found.append((APP, "OnlyCarPlay.exe", [(0x611, 251, self.busy[0x611]), (0x612, 246, self.busy[0x612])]))
         if self.dipo:
             found.append((DIPO, "DiPO.exe", [(0x613, 251, self.busy[0x613])] + [(i, 251, 0) for i in self.idlers]))
         return found
@@ -123,7 +123,7 @@ class MeterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         subprocess.run([sys.executable, ROOT / "build.py"], check=True, stdout=subprocess.DEVNULL)
-        cls.released = (OUT / "iPlayView.exe").read_bytes()
+        cls.released = (OUT / "OnlyCarPlay.exe").read_bytes()
         subprocess.run([sys.executable, ROOT / "build.py", "meter", "ZZ"], check=True, stdout=subprocess.DEVNULL)
 
     def leave(self, unit, meter):
@@ -142,7 +142,7 @@ class MeterTests(unittest.TestCase):
     def test_package(self):
         normal, extra = OUT / "pkg", OUT / "meter" / "pkg"
         names = lambda root: {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
-        self.assertEqual(self.released, (extra / "iPlayView.exe").read_bytes())
+        self.assertEqual(self.released, (extra / "OnlyCarPlay.exe").read_bytes())
         self.assertEqual(names(extra) - names(normal), {"Meter.exe"})
         self.assertFalse(names(normal) - names(extra))
         for name in names(normal) - {"ManifestFile.ini"}:
@@ -163,7 +163,7 @@ class MeterTests(unittest.TestCase):
         run(unit, meter, came - unit.now)
         got = self.plug(unit, meter)
         self.assertEqual(got, says(meter.files, STICK))
-        self.assertIn("iPlayView: this build. DiPO: this build", got)
+        self.assertIn("OnlyCarPlay: this build. DiPO: this build", got)
         self.assertRegex(got, r"decoded 1500, shown 149\d ")
         rate, lasted = (float(re.search(p, got)[1]) for p in (r"arrived 1500 \(([\d.]+)/s", r"full, 0:00:(\d+)"))
         self.assertLess(1500 / (lasted + 1) - .1, rate)
@@ -173,8 +173,8 @@ class MeterTests(unittest.TestCase):
         self.assertIn("from the phone 2, from the decoder 1, from drawing 1", got)
         worst = got.split("longest delays of our own")[1].split("processor")[0].splitlines()[2:4]
         self.assertEqual(len([w for w in worst if " full " in w]), 2, worst)
-        self.assertRegex(got, r"iPlayView\.exe 251 +#1553 .* (7\.9|8\.0)")
-        self.assertRegex(got, r"iPlayView\.exe 246 decoder_thread .* (1\.9|2\.0)")
+        self.assertRegex(got, r"OnlyCarPlay\.exe 251 +#1553 .* (7\.9|8\.0)")
+        self.assertRegex(got, r"OnlyCarPlay\.exe 246 decoder_thread .* (1\.9|2\.0)")
         self.leave(unit, meter)
 
     def test_beside_the_real_program(self):
@@ -187,7 +187,7 @@ class MeterTests(unittest.TestCase):
         meter = Meter(unit)
         run(unit, meter, 12000)
         got = self.plug(unit, meter)
-        self.assertIn("iPlayView: not running. DiPO: not running", got)
+        self.assertIn("OnlyCarPlay: not running. DiPO: not running", got)
         self.assertNotIn("pictures:", got)
         self.assertEqual(meter.qt, 2)
         self.leave(unit, meter)
@@ -203,7 +203,7 @@ class MeterTests(unittest.TestCase):
         unit.says("STATUS", 3)
         run(unit, meter, 14000)
         got = self.plug(unit, meter)
-        self.assertIn("iPlayView: not running", got)
+        self.assertIn("OnlyCarPlay: not running", got)
         self.assertRegex(got, r"shown 1\d\d ")
         self.assertRegex(got, r"app 1>0")
         self.assertRegex(got, r"word 0>3")
@@ -216,7 +216,7 @@ class MeterTests(unittest.TestCase):
         unit.play()
         run(unit, meter, 5000)
         got = self.plug(unit, meter)
-        self.assertIn("iPlayView: another build, not measured", got)
+        self.assertIn("OnlyCarPlay: another build, not measured", got)
         self.assertNotIn("pictures:", got)
         self.leave(unit, meter)
 
@@ -287,7 +287,7 @@ class MeterTests(unittest.TestCase):
             arrived, decoded = map(int, re.search(r"arrived (\d+) .*decoded (\d+)", got).groups())
             self.assertLess(abs(arrived - decoded), 10)
             self.assertEqual(arrived > 2600, left_behind)
-            self.assertEqual("where iPlayView's time goes, full+map" in got, not left_behind)
+            self.assertEqual("where OnlyCarPlay's time goes, full+map" in got, not left_behind)
             self.assertEqual(re.findall(r"map \d>\d", got), ["map 0>1"])
             self.assertEqual(SAMPLE in files, left_behind)
             if not left_behind:
@@ -319,7 +319,7 @@ class MeterTests(unittest.TestCase):
         unit.app = True
         unit.play()
         run(unit, meter, 25000)
-        self.assertRegex(self.plug(unit, meter), r"iPlayView\.exe 251 +#1553 .* (7\.9|8\.0)")
+        self.assertRegex(self.plug(unit, meter), r"OnlyCarPlay\.exe 251 +#1553 .* (7\.9|8\.0)")
         self.leave(unit, meter)
 
     def test_gives_the_queue_back(self):
