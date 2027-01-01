@@ -188,7 +188,7 @@ void map_poll(u32 now)
 
   if (is.infos != was.infos && (!told_at || (int)(now - told_at) > 5000)) {
     if (told_at && !held) failed(0);
-    told_at = now | 1;
+    told_at = off ? 0 : now | 1;
     told_came = was.came;
     if (!off) mark(TRY, crashes ? "2" : "1");
   }

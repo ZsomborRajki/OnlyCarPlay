@@ -60,6 +60,7 @@ STORIES = [
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "sound_missed", "sound_answered", "sound_radio", "sound_other_waits", "sound_unplug", "sound_closed", "sound_refused", "sound_restart", "sound_new_dipo", "sound_update",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
+    "refuses_8", "map_refuses", "map_refuses_early", "map_refuses_failed", "map_refuses_ends", "map_refuses_icon", "map_refuses_sometimes", "map_refuses_covered",
     "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_page", "menu_other_says", "menu_other_first", "menu_other_piece", "menu_unseen",
     "menu_unread_page", "menu_unread_chart", "menu_unread_opens", "menu_unread_says", "menu_unread_number",
     "menu_2021", "menu_2021_reversing", "menu_2021_killed", "menu_2021_other_button", "menu_2021_other_page",
@@ -540,7 +541,7 @@ class Direct:
 class Cluster:
     CARS = (0x81000000, 0x81200000)
     regs = {0x1B6: CARS[0], 0x1B7: CARS[1], 0x27D: 0x20}
-    kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8") else 2
+    kind = 1 if STORY in ("cluster8", "speed8", "frame_delay8", "refuses_8") else 2
     surfaces, buffers, reserved, writes, next_phys = {}, {}, set(), [], 0x82000000
     try_writes = surface_opens = 0
     opened_dtd = False
@@ -784,7 +785,7 @@ def on_call(_uc, at, _size, _):
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
         if name == "DTD1:":
-            assert STORY not in ("cluster8", "speed8", "frame_delay8"), "DTD1: must never be opened on an 8-inch cluster"
+            assert STORY not in ("cluster8", "speed8", "frame_delay8", "refuses_8"), "DTD1: must never be opened on an 8-inch cluster"
             Cluster.dtd_opens += 1
             if Cluster.dtd_open_failures:
                 Cluster.dtd_open_failures -= 1
@@ -2347,10 +2348,14 @@ class Library:
         return out
 
     @classmethod
-    def connect(cls, paired=1, pictures=NEVER):
+    def begins(cls, paired=1):
         cls.hello(paired)
-        cls.info()
         cls.features = cls.setup({"sourceVersion": "1"})
+
+    @classmethod
+    def connect(cls, paired=1, pictures=NEVER):
+        cls.begins(paired)
+        cls.info()
         cls.phones += 1
         screens = [d for d in cls.told["displays"] if d.get("uuid") != "the middle screen"]
         if cls.offers:
@@ -8589,11 +8594,11 @@ def hiddenreplug():
         advance(3000 + 41 * k)
         Library.server()
         advance(150)
-        Library.hello()
-        told.append(len(hid_fields(Library.info()["screen"])))
+        Library.begins()
+        told.append((len(hid_fields(Library.info()["screen"])), "oemIcons" in Library.told))
         Car.connect()
         advance(1500)
-    check("every iPhone that connects while the app is hidden hears of two fingers", told == [2] * 8, told)
+    check("every iPhone that connects while the app is hidden hears of two fingers and the icon", told == [(2, True)] * 8, told)
 
 
 def cameratouch():
@@ -12114,6 +12119,124 @@ def icon_closed():
     check("and CarPlay plays on", Car.get(Car.STATUS) == 3, Car.get(Car.STATUS))
     Library.connect()
     check("the next iPhone is told of no icon", "screen" in Library.told and "oemIcons" not in Library.told, list(Library.told))
+
+
+def refused_by_adapter(asks=True):
+    Car.put(Car.AWAY, 0)
+    Car.put(Car.SESSION, 2)
+    advance(2000)
+    Library.told = {}
+    Library.begins()
+    if asks:
+        Library.info()
+    if STORY == "map_refuses_failed":
+        Car.put(Car.SESSION, 5)
+    advance(3000)
+    adapter_leaves()
+    return told_of() if asks else "enabledFeatures" in Library.features
+
+
+def told_of():
+    return ("oemIcons" in Library.told, Map.offered(), "enabledFeatures" in Library.features, Library.told["screen"] != Library.OWN)
+
+
+def adapter_comes():
+    Library.told = {}
+    if not Map.on:
+        Library.connect()
+    Car.connect()
+    live()
+    advance(1000)
+    return told_of()
+
+
+def adapter_leaves():
+    Car.unplug()
+    if not Map.on:
+        Library.server()
+    advance(3000)
+
+
+def map_refuses():
+    library_on()
+    has = Map.on
+    tries = [refused_by_adapter() for _ in range(6)]
+    check("an adapter that never starts is told of less, the icon first and the map next, and always of two fingers",
+          tries == [(True, has, has, True)] * 2 + [(False, has, has, True)] * 2 + [(False, False, False, True)] * 2, tries)
+    for _ in range(3):
+        is_told = adapter_comes()
+        check("it is told of no more while it works", is_told == (False, False, False, True), is_told)
+        check("CarPlay fills the screen and takes a touch", props["pictureHeight"] == 856 and pinch_tap(), props)
+        adapter_leaves()
+    relaunch()
+    place(4)
+    advance(1500)
+    is_told = adapter_comes()
+    check("the next start offers all of it again", is_told == (True, has, has, True), is_told)
+
+
+refuses_8 = map_refuses_failed = map_refuses
+
+
+def map_refuses_ends():
+    library_on()
+    for _ in range(6):
+        refused_by_adapter()
+    adapter_comes()
+    advance(26000)
+    Car.ends()
+    advance(3000)
+    Car.starts()
+    advance(3000)
+    adapter_comes()
+    check("the map is not off for good once DiPO.exe has ended", Map.mark("off") is None, Map.mark("off"))
+    adapter_leaves()
+    relaunch()
+    place(4)
+    advance(1500)
+    is_told = adapter_comes()
+    check("and the next start offers all of it again", is_told == (True,) * 4 and map_shown(9000), is_told)
+
+
+def map_refuses_early():
+    library_on()
+    tries = [refused_by_adapter(asks=False) for _ in range(6)]
+    check("an adapter that goes before it asks hears nothing of the map after four times", tries == [True] * 4 + [False] * 2, tries)
+    is_told = adapter_comes()
+    check("and is told of no icon and no map once it asks", is_told == (False, False, False, True), is_told)
+
+
+def map_refuses_icon():
+    library_on()
+    for _ in range(2):
+        refused_by_adapter()
+    for _ in range(3):
+        is_told = adapter_comes()
+        check("an adapter that starts without the icon keeps the map and two fingers", is_told == (False, True, True, True), is_told)
+        check("and the map comes", map_shown(9000), props)
+        advance(21000)
+        adapter_leaves()
+        refused_by_adapter()
+
+
+def map_refuses_sometimes():
+    library_on()
+    for _ in range(4):
+        is_told = refused_by_adapter(), adapter_comes()
+        check("a connection that is cut short now and then takes nothing away", is_told == ((True,) * 4,) * 2, is_told)
+        advance(21000)
+        adapter_leaves()
+
+
+def map_refuses_covered():
+    library_on()
+    Car.menu(0)
+    advance(1000)
+    for _ in range(5):
+        Car.connect()
+        advance(2000)
+        check("an iPhone that comes during the camera is told of the icon", "oemIcons" in Library.told, list(Library.told))
+        adapter_leaves()
 
 
 def icon_dead(what):
