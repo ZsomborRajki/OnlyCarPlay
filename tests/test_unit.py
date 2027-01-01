@@ -24,7 +24,7 @@ STORIES = [
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
     "resumed_camera", "resumed_message", "resumed_reversing", "resumed_reversing_again",
     "resumed_by_hand", "resumed_home", "resumed_touched",
-    "resumed_guard", "resumed_guard_tile", "resumed_guard_full", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only",
+    "resumed_guard", "resumed_guard_tile", "resumed_guard_full", "resumed_read_only_full", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only",
     "surface_stale", "surface_black",
     "boot_phone", "boot_empty", "boot_rival", "boot_replaced",
     "boot_camera", "boot_worker_failed", "boot_touch_failed", "boot_never", "boot_probe_failed",
@@ -100,7 +100,7 @@ STORIES = [
     "cameraunplug", "cameraagain",
     "cameraquick", "cameraread",
     "camerahome", "cameratwice", "camerasmall",
-    "camerasilent", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_camera", "other_app", "left_unanswered_home", "home_in_pause", "black_page_stock", "black_page_other", "black_page_again",
+    "camerasilent", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_slow", "phone_left_camera", "other_app", "left_unanswered_home", "home_in_pause", "black_page_stock", "black_page_other", "black_page_again",
     "camera_dismiss_adapter", "camera_dismiss_stock",
     "camera_hold_quit",
     "camera_hold_camera", "camera_hold_other",
@@ -792,7 +792,7 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if STORY == "resumed_read_only" and name.endswith("start-try") or STORY == "menu_no_mark" and name.endswith("menu.try"):
+                if STORY.startswith("resumed_read_only") and name.endswith("start-try") or STORY == "menu_no_mark" and name.endswith("menu.try"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
@@ -3469,7 +3469,13 @@ def resumed_guard_full():
     resumed(initial_state=4, wait_ms=20000)
     stays_out("a full view is quiet after three bad starts, too", 90000)
     comes_back("the quiet time", 20000)
-    check("without a mark", not start_mark())
+    check("with the mark on the disk", start_mark())
+    relaunch(killed=True, initial_state=4, by_unit=True)
+    advance(110000)
+    check("another bad start is followed by a quiet one again", not props["requested"] and not requests, props)
+    comes_back("the second quiet time", 30000)
+    advance(121000)
+    check("two good minutes clear the mark", not start_mark() and props["live"] == 2, props)
 
 
 def resumed_even_tick():
@@ -3493,6 +3499,12 @@ def resumed_read_only():
     check("and the tile opens as before", until(lambda: requests, 1500), requests)
     plays_in_full()
 
+
+
+def resumed_read_only_full():
+    resumed(initial_state=4)
+    stays_out("without a mark on the disk a full view waits", 110000)
+    comes_back("the wait", 20000)
 
 
 def surface_killed():
@@ -6691,6 +6703,7 @@ black_page_stock = black_page_other = black_page_again = black_page
 def phone_left():
     connected()
     live()
+    Car.load_delay = 3500 if STORY == "phone_left_slow" else 0
     pauses = []
     for _ in range(4):
         advance(2000)
@@ -6700,19 +6713,30 @@ def phone_left():
         gone = now
         check("it is asked again", until(lambda: props["requested"], 20000), props)
         pauses.append(now - gone)
-        comes_back("the iPhone gave the screen back", 4000)
+        comes_back("the iPhone gave the screen back", 8000)
     check("with growing pauses", 1500 < pauses[0] and all(2 * a - 500 < b < 2 * a + 500 for a, b in zip(pauses, pauses[1:])), pauses)
+    advance(2000)
+    Car.car_takes(0)
+    advance(1000)
+    Car.unplug()
+    advance(1500)
+    Car.connect()
+    check("a new connection does not wait for the end of a long pause", until(lambda: props["requested"], 1500), props)
+    comes_back("a new connection in the pause", 8000)
     advance(6000)
     Car.car_takes(0)
     until(lambda: not props["requested"], 1000)
-    check("and soon again after a picture that stayed", until(lambda: props["requested"], 2500), props)
-    comes_back("a later one", 4000)
+    check("the pause is short again after a picture that stayed", until(lambda: props["requested"], 2500), props)
+    comes_back("a later one", 8000)
     advance(2000)
     Car.car_takes(0)
     advance(1000)
     place(3)
     advance(9000)
     check("Home in the pause ends it, and the home screen stays", not requests and not props["requested"] and not Car.stream, (requests, props))
+
+
+phone_left_slow = phone_left
 
 
 def phone_left_camera():

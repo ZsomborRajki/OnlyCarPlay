@@ -883,7 +883,7 @@ static void show_picture(u32 now, u32 seq)
     decoder_set_cover_ts(0);
     set_live();
   }
-  if (now - since > 5000) tries = retry_ms = 0;
+  if (now - live_since > 5000) tries = retry_ms = 0;
 }
 
 static void play(u32 now)

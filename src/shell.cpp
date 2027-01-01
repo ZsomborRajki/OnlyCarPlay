@@ -248,7 +248,6 @@ public:
 
   void onTouched(void **a)
   {
-    if (!a || !a[1] || changing || !fullView()) return;
     touch_on_press(*(u32 *)a[1]);
   }
 
@@ -406,7 +405,11 @@ private:
       page_asks++;
       ask();
     }
-    if (fullView() && GetTickCount() - begun_at >= START_WELL_MS) wish = true;
+    if (!wish && fullView() && GetTickCount() - begun_at >= START_WELL_MS) {
+      wish = true;
+      start_marked_at = GetTickCount() | 1u;
+      count_start();
+    }
     if (!wish || carplay_stopping()) return;
     if (last.layoutState == 3 && window_visible && tileReady() && askDue()) {
       syncLayout();
@@ -420,7 +423,11 @@ private:
       if (!markStart()) wish = false;
       else {
         carplay_set_wanted(1);
-        if (carplay_requested()) view->quickWindow()->update();
+        if (carplay_requested()) {
+          setProp(P_REQUESTED, "requested", 1);
+          setProp(P_LIVE, "live", carplay_live);
+          view->quickWindow()->update();
+        }
       }
     }
   }

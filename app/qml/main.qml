@@ -51,7 +51,7 @@ Item {
         if (full && reconnecting === 2) return "CarPlay did not come back. Unplug your iPhone or adapter and plug it in again."
         if (full && reconnecting) return "Reconnecting CarPlay for full screen. This takes about 15 seconds. Leave your iPhone or adapter plugged in."
         if (full && car === 1) return "Connect your iPhone or wireless adapter by USB to start CarPlay."
-        if (full) return "Opening CarPlay..."
+        if (full) return requested ? "Opening CarPlay..." : "iPhone connected. CarPlay opens by itself within two minutes."
         if (car === 2 && size !== 2) return "iPhone connected. CarPlay reconnects for full screen when you open it."
         if (car === 2) return "iPhone connected."
         return "Tap Open full screen to launch CarPlay."
@@ -121,13 +121,13 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 20
                 radius: 16
-                enabled: !view.fault && !view.stopping && view.car > 0 && view.live !== -6 && !view.requested && !view.launching
+                enabled: !view.fault && !view.stopping && view.car > 0 && view.live !== -6 && !view.launching
                 color: !enabled ? "#263239" : press.pressed ? "#cfdce2" : "#edf3f6"
 
                 Text {
                     objectName: "label"
                     anchors.centerIn: parent
-                    text: view.stopping || view.requested ? "Stopping..."
+                    text: view.stopping ? "Stopping..."
                           : view.launching ? "Opening..."
                           : view.car === 0 ? "Checking..."
                           : action.enabled ? "Open full screen" : "Unavailable"
