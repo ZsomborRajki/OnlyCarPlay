@@ -60,12 +60,6 @@ enum {
   CARPLAY_FAULT_CLUSTER = 3
 };
 
-enum {
-  CARPLAY_STOP,
-  CARPLAY_AGAIN,
-  CARPLAY_TAPPED
-};
-
 extern volatile int carplay_link;
 extern volatile int carplay_size;
 extern volatile int carplay_busy;

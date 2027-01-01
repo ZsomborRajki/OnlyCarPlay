@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 
 PKG = str(Path(__file__).resolve().parents[1] / "build" / "onlycarplay" / "pkg")
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
-warnings, failed, commands, full = [], [], [], []
+warnings, failed, touches, full = [], [], [], []
 
 
 def broken(*what):
@@ -51,7 +51,7 @@ def part(name, among=None):
             return found
 
 
-root.command.connect(lambda what, value: commands.append((what, value)))
+root.touched.connect(touches.append)
 root.fullScreenAsked.connect(lambda: full.append(1))
 
 
@@ -100,8 +100,8 @@ def tap(name):
 
 
 def did(what, *expected):
-    check(what, commands == list(expected), commands)
-    commands.clear()
+    check(what, touches == list(expected) and not full, (touches, full))
+    touches.clear()
 
 
 def says():
@@ -110,6 +110,11 @@ def says():
 
 def label():
     return part("label").property("text")
+
+
+def no_button():
+    tap("action")
+    return not part("action").isVisible() and not full and not touches
 
 
 check("no removal help or close or two-finger elements",
@@ -128,7 +133,7 @@ check("no settings or cluster toggle properties or controls remain",
 place(3)
 look("checking")
 tap("action")
-check("disabled while checking", not full and not commands and not part("action").isEnabled())
+check("disabled while checking", not full and not touches and not part("action").isEnabled())
 
 tell(car=1, launching=1)
 look("launching-tile")
@@ -148,36 +153,31 @@ full.clear()
 place(4)
 tell(size=2, requested=1)
 look("waiting")
-check("waiting full screen shows USB hint and Cancel",
-      "USB" in says() and label() == "Cancel")
+check("waiting full screen shows the USB hint, and no button", "USB" in says() and no_button())
 for reconnecting, text in ((3, "Leave your iPhone or adapter plugged in"), (4, "Leave your iPhone or adapter plugged in"), (2, "did not come back")):
     tell(reconnecting=reconnecting)
     look("reconnecting-%d" % reconnecting)
-    check("the page says how the reconnection goes (%d)" % reconnecting, text in says() and label() == "Cancel")
+    check("the page says how the reconnection goes (%d)" % reconnecting, text in says() and no_button())
 tell(reconnecting=0)
 
 
 for car, live in ((1, 0), (2, 0), (2, 1)):
     tell(reconnecting=1, car=car, live=live, requested=1, size=2)
     look(f"adapter-wait-{car}-{live}")
-    check("adapter startup keeps a cancellable connection prompt",
-          says() == "Connecting to CarPlay..." and label() == "Cancel" and part("action").isEnabled())
+    check("adapter startup keeps a connection prompt", says() == "Connecting to CarPlay..." and no_button())
     check("adapter wait does not forward touches", not part("touch").isVisible() or not part("touch").isEnabled())
-    tap("action")
-    did("Cancel ends adapter reconnection", (2, 0))
 tell(covered=1)
 check("a protected overlay hides the adapter prompt", not part("box").isVisible())
 tell(covered=0, reconnecting=0, car=1, live=0)
 check("ordinary connection prompt returns after adapter wait", "USB" in says())
-tap("action")
-did("Cancel stops waiting", (2, 0))
 
 tell(size=0, requested=0, car=2)
-look("ready")
-check("connected phone shows reconnect hint and Open CarPlay", "reconnects" in says() and label() == "Open CarPlay")
-
-tap("action")
-did("full view action starts CarPlay", (2, 1))
+look("opening")
+check("between two tries the page says that CarPlay opens", says() == "Opening CarPlay..." and no_button())
+place(3)
+look("connected-tile")
+check("the tile of a connected phone says that CarPlay reconnects", "reconnects" in says() and label() == "Open full screen")
+place(4)
 tell(live=1, requested=1, size=1)
 look("connecting")
 tell(live=2, pictureHeight=480)
@@ -188,7 +188,7 @@ check("stock picture keeps black letterbox and reconnect hint",
 tap("reconnect")
 did("reconnect text does not forward touch")
 tap("touch")
-did("touch inside stock picture sends single press", (3, (375 << 16) | 240))
+did("touch inside stock picture sends single press", (375 << 16) | 240)
 
 tell(size=2, pictureHeight=856)
 look("live")
@@ -197,7 +197,7 @@ check("full picture uses transparent box with no overlays",
 check("touch covers full 748x856 picture",
       part("touch").property("enabled") and part("touch").width() == 748 and part("touch").height() == 856)
 tap("touch")
-did("touch inside full picture sends single press", (3, (375 << 16) | 428))
+did("touch inside full picture sends single press", (375 << 16) | 428)
 
 tell(covered=1)
 check("overlay disables touch immediately", not part("box").isVisible() and not part("touch").property("enabled"))
@@ -211,9 +211,9 @@ for status in (-7, -4, -3, -2, -1):
     tell(live=status)
     look("error%d" % status)
     check("error %d is said, with what the app does about it" % status,
-          says().endswith(" Trying again...") and label() == "Try now" and part("action").isEnabled())
-    tap("action")
-    did("a tap does not wait for the next try", (2, 1))
+          says().endswith(" Trying again...") and no_button())
+place(3)
+check("after an error the tile opens full screen as before", label() == "Open full screen" and part("action").isEnabled())
 
 tell(live=-6, car=-1)
 for state, name in ((4, "full"), (3, "tile")):
@@ -225,15 +225,16 @@ for state, name in ((4, "full"), (3, "tile")):
 tell(live=0, car=-3)
 place(4)
 look("rival-full")
-check("rival app message disables action in full view", "Another CarPlay app" in says() and not part("action").isEnabled())
+check("rival app message in full view", "Another CarPlay app" in says() and no_button())
 place(3)
 look("rival-tile")
 check("rival app message fits cleanly in compact tile", "Another CarPlay app" in says() and not part("action").isEnabled())
 
 tell(live=0, car=-2)
-place(4)
-look("unsupported")
-check("unsupported unit disables action", "unsupported" in says() and not part("action").isEnabled())
+for state in (4, 3):
+    place(state)
+    look("unsupported-%d" % state)
+    check("unsupported unit disables action (%d)" % state, "unsupported" in says() and not part("action").isEnabled())
 
 for fault, text in ((-1, "Opening OnlyCarPlay again..."), (1, "The picture cannot be drawn."),
                     (2, "The video decoder does not respond."), (3, "The driver display does not respond.")):
@@ -245,7 +246,7 @@ for fault, text in ((-1, "Opening OnlyCarPlay again..."), (1, "The picture canno
 tell(live=0, fault=0)
 
 tell(car=1, safeX=10, safeY=56, safeWidth=748, safeHeight=480, freeY=56, layoutState=4)
-check("unexpected layout disables action", "unsupported" in says() and not part("action").isEnabled())
+check("an unexpected layout is said, without a button", "unsupported" in says() and no_button())
 
 check("no warnings from QML", not warnings, warnings)
 sys.exit(1 if failed else 0)

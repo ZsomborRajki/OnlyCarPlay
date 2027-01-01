@@ -24,13 +24,13 @@ STORIES = [
     "resumed_there", "resumed_later", "resumed_unanswered", "resumed_unplaced", "resumed_tile",
     "resumed_camera", "resumed_message", "resumed_reversing", "resumed_reversing_again",
     "resumed_by_hand", "resumed_home", "resumed_touched",
-    "resumed_guard", "resumed_guard_tile", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only",
+    "resumed_guard", "resumed_guard_tile", "resumed_guard_full", "resumed_even_tick", "resumed_clean_exit", "resumed_read_only",
     "surface_stale", "surface_black",
     "boot_phone", "boot_empty", "boot_rival", "boot_replaced",
     "boot_camera", "boot_worker_failed", "boot_touch_failed", "boot_never", "boot_probe_failed",
     "usb_preconnected_wired", "usb_preconnected_gap",
     "usb_native_transition", "usb_native_after", "usb_native_stream",
-    "usb_native_cancel", "usb_native_camera", "usb_native_rival",
+    "usb_native_home", "usb_native_camera", "usb_native_rival",
     "usb_native_expired", "usb_native_changed", "usb_native_staged", "usb_native_silent",
     "usb_settle", "usb_settle_stage", "usb_settle_input", "usb_settle_preconnected",
     "usb_settle_camera", "usb_settle_lent",
@@ -67,15 +67,15 @@ STORIES = [
     "pinch", "pinch_lift", "pinch_history", "pinch_edges", "pinch_after", "pinch_cover", "pinch_pulled", "pinch_fallback",
     "pinch_stock", "pinch_other", "pinch_no_write", "pinch_half",
     "setup_room", "setup_hook", "setup_left", "setup_never", "setup_relaunch", "pinch_exit", "pinch_replaced",
-    "pinch_update_1_3_0", "pinch_update_1_4_0", "pinch_update_1_5_0_ended", "pinch_update_1_5_1", "pinch_update_1_5_1_ended", "pinch_update_1_7_1", "pinch_update_1_7_1_ended", "faster", "clock", "swipes", "broken", "early", "early_camera", "early_adapter", "early_rival", "early_other", "early_init", "early_killed", "layout", "cancel", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
+    "pinch_update_1_3_0", "pinch_update_1_4_0", "pinch_update_1_5_0_ended", "pinch_update_1_5_1", "pinch_update_1_5_1_ended", "pinch_update_1_7_1", "pinch_update_1_7_1_ended", "faster", "clock", "swipes", "broken", "early", "early_camera", "early_adapter", "early_rival", "early_other", "early_init", "early_killed", "layout", "home_waiting", "blocked", "badsize", "noivi", "noqml", "nogl", "nocommand", "noguard",
     "nosettings", "restorefail", "remove", "touchfail", "touchrestore", "handoff",
     "lostexit", "idleloss", "replaced", "exitwaiting", "exit_moments", "quietcamera", "unaccepted", "noshader",
-    "pendingcancel", "pendingexit", "pendingfactory", "pendingcamera", "pendinginput", "pendingtimeout",
+    "pendinghome", "pendingexit", "pendingfactory", "pendingcamera", "pendinginput", "pendingtimeout",
     "pendingresetinputunplug", "pendingresetgap",
     "pendingresetunplug", "steadyreleased", "steadychanged",
     "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
-    "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
+    "cameratake", "cameragive", "homerace", "unplugthread", "abandoned", "slowexit",
     "call_left", "call_left_asked", "call_left_rival", "call_left_ended", "call_left_unknown", "call_slow",
     "steadypoll", "camerapollsize",
     "camerapollmedia",
@@ -100,13 +100,12 @@ STORIES = [
     "cameraunplug", "cameraagain",
     "cameraquick", "cameraread",
     "camerahome", "cameratwice", "camerasmall",
-    "camerasilent", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_camera", "other_app", "left_unanswered_cancel", "home_in_pause", "black_page_stock", "black_page_other", "black_page_again",
+    "camerasilent", "cameraidle", "cameraearly", "launch_covered", "phone_left", "phone_left_camera", "other_app", "left_unanswered_home", "home_in_pause", "black_page_stock", "black_page_other", "black_page_again",
     "camera_dismiss_adapter", "camera_dismiss_stock",
     "camera_hold_quit",
     "camera_hold_camera", "camera_hold_other",
     "camera_grant_ipc", "camera_grant_media",
     "camera_grant_session", "camera_grant_home",
-    "camera_grant_cancel",
     "camera_home_other", "camera_home_retry", "camera_home_twice",
     "camera_home_late", "camera_idle_launcher", "camera_idle_stock", "camera_idle_unknown",
     "camera_then_home", "camera_home_popup", "camera_home_linger", "camera_loan_flap", "camera_loan_unread", "camera_idle_watched",
@@ -155,7 +154,7 @@ STORIES = [
     "popupunread",
     "glcamera",
     "glfirstloss", "glrevalidate", "glreclaim", "usb_firstdraw", "glqueryloss",
-    "glvertices", "glwarmup_full", "glwarmup_retry", "glwarmup_loss", "glwarmup_cancel",
+    "glvertices", "glwarmup_full", "glwarmup_retry", "glwarmup_loss", "glwarmup_home",
     "reorder_off", "reorder_open_fail", "reorder_stall_fallback", "reorder_unsupported",
     "reorder_partial", "reorder_partial_stuck",
     "unsorted_input_error", "reorder_short_output", "reorder_offset_output",
@@ -166,7 +165,7 @@ STORIES = [
     "rival_poll_read", "rival_stop_read", "rival_changed_pid", "rival_changed_input",
     "first_poll_loss", "rival_lookup", "rival_gone", "rival_asked", "rival_activation", "rival_claim", "rival_live", "rival_restore",
     "connecting3", "sametime",
-    "wordzero", "wordnonzero", "wordunchanged", "wordcancel",
+    "wordzero", "wordnonzero", "wordunchanged", "wordhome",
     "calltooff", "calltocamera",
     "rival_reply", "rival_reply_pid", "rival_reply_session",
     "claimreadlost", "claimreadowner",
@@ -1313,7 +1312,7 @@ def on_call(_uc, at, _size, _):
         r = 0 if STORY == "noqml" else 0x7000F000
     elif n.startswith("?connect@"):
         signal = cstr(arg(2))[1:]
-        ok = not (STORY == "nocommand" and signal == "command(int,int)")
+        ok = not (STORY == "nocommand" and signal == "touched(int)")
         if ok:
             links[signal] = (arg(3), cstr(arg(4))[1:], arg(5))
         w32(arg(0), int(ok))
@@ -3037,11 +3036,11 @@ LAYOUTS = {
 }
 
 
-def place(state):
+def place(state, takes=100):
     global layout
     layout = LAYOUTS[state]
     emit("notifyWillSetWidgetState()")
-    advance(100)
+    advance(takes)
     emit("notifyDidSetWidgetState()")
 
 
@@ -3138,7 +3137,7 @@ def relaunch(killed=False, **how):
     start(again=True, **how)
 
 
-press = lambda what, value: emit("command(int,int)", what, value)
+press = lambda at=1: emit("touched(int)", at)
 now_is = lambda *ks: tuple(props.get(n) for n in ks)
 place_of = lambda x, y, w, h: (x, 1024 - y - h, w, h)
 picture_size = lambda: struct.unpack_from("<6I", Car.mem, Car.CLIENT + 0x160)
@@ -3183,8 +3182,8 @@ def connected_settling():
 
 def live(where=(10, 56, 748, 856)):
     drawn.pop("at", None)
-    if not props.get("requested"):
-        press(2, 1)
+    if layout != LAYOUTS[4]:
+        place(4)
     check("the page says that it asks", until(lambda: props["live"] == 1, 1500), props)
     check("the picture comes, in its place", until(lambda: "at" in drawn, 5000) and drawn["at"] == place_of(*where) and now_is("live", "pictureHeight") == (2, where[3]), (drawn, props))
 
@@ -3465,6 +3464,14 @@ def resumed_guard_tile():
     plays_in_full()
 
 
+def resumed_guard_full():
+    put(HOME + "data\\start-try", b"3")
+    resumed(initial_state=4, wait_ms=20000)
+    stays_out("a full view is quiet after three bad starts, too", 90000)
+    comes_back("the quiet time", 20000)
+    check("without a mark", not start_mark())
+
+
 def resumed_even_tick():
     resumed()
     asks_once(3000)
@@ -3546,8 +3553,7 @@ def usb_preconnected_gap():
     check("the hidden app leaves the connected adapter alone",
           Car.get(Car.SESSION) == 4 and Car.get(owner) == 0 and not apart() and not requests, props)
     place(4)
-    press(2, 1)
-    check("Show CarPlay starts the adapter splash", until(lambda: props["live"] == 2, 4500), props)
+    check("full view starts the adapter splash", until(lambda: props["live"] == 2, 4500), props)
     advance(600)
     check("the first request decoded only the splash",
           len(Car.sent) == Decoder.made == 4 and len(Car.asked_phone) == 1, (Car.sent_at, Decoder.made))
@@ -3597,7 +3603,7 @@ def usb_native_first():
                 Car.on_read = None
                 Car.said(0)
         Car.on_read = camera_after_stage
-    if kind in ("cancel", "camera", "rival"):
+    if kind in ("home", "camera", "rival"):
         usb_interruption(kind)
         if kind in ("camera", "rival"):
             place(7)
@@ -3610,7 +3616,7 @@ def usb_native_first():
     elif kind != "after":
         place(7)
     advance(2500)
-    black = kind not in ("cancel", "camera", "staged")
+    black = kind not in ("home", "camera", "staged")
     check("the app lets go without a hidden claim, and asks for the screen where the page is black",
           not props["requested"] and not Decoder.given and len(requests) in ((1, 2, 3) if black else (0,)) and
           sizes_right() and
@@ -3628,7 +3634,7 @@ def usb_native_first():
 
 
 usb_native_transition = usb_native_after = usb_native_stream = usb_native_first
-usb_native_cancel = usb_native_camera = usb_native_rival = usb_native_first
+usb_native_home = usb_native_camera = usb_native_rival = usb_native_first
 usb_native_expired = usb_native_changed = usb_native_staged = usb_native_silent = usb_native_first
 
 
@@ -3641,8 +3647,8 @@ def usb_interruption(kind):
         emit("notifyWillSetWidgetState()")
     elif kind == "shutdown":
         host_quit()
-    elif kind == "cancel":
-        press(2, 0)
+    elif kind == "home":
+        place(3, 0)
     elif kind == "gl":
         Direct.delay_render_until = now + 20000
         emit("sceneGraphInvalidated()")
@@ -3833,7 +3839,7 @@ def usb_spontaneous_during_claim():
 def usb_spontaneous_during_yield():
     connected()
     owner = Car.SCREEN + 0x1C
-    check("a temporary owner precedes Cancel",
+    check("a temporary owner precedes Home",
           until(lambda: Car.get(owner) == 3, 500) and not Car.asked_phone and not Car.says, props)
     reads = 0
     writes = len(Car.written)
@@ -3847,9 +3853,9 @@ def usb_spontaneous_during_yield():
                 Car.phone_takes()
 
     Car.on_read = begin_during_owner_check
-    press(2, 0)
+    place(3, 0)
     advance(1800)
-    check("Cancel never overwrites a stream that begins during the final owner check",
+    check("Home never overwrites a stream that begins during the final owner check",
           not Car.on_read and Car.stream and Car.get(owner) == 3 and not props["requested"] and
           (owner, 4) not in Car.written[writes:] and not Car.asked_phone and not Car.asked_menu and
           not requests and not Decoder.given, (props, Car.get(owner), Car.written[writes:]))
@@ -4477,18 +4483,18 @@ def show():
     check("touches are taken where the picture is", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area == struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0))
     Car.touch(5, (110, 156), (110, 156))
     advance(3)
-    press(3, 1)
+    press()
     advance(300)
     check("a short tap", Car.touches == [(1, 100, 100), (0, 100, 100)] and Car.fingers == [5], (Car.touches, Car.fingers))
     Car.touches.clear()
     way = [(200 + 5 * i, 700 - 10 * i) for i in range(40)]
     Car.touch(5, *way)
     advance(25)
-    press(3, 1)
+    press()
     advance(600)
     check("a swipe of the same finger, from its very start, and nothing of the tap", Car.touches == [(int(i < 39), x - 10, y - 56) for i, (x, y) in enumerate(way)], Car.touches)
     Car.touches.clear()
-    press(3, 1)
+    press()
     advance(1000)
     check("a press that the unit does not have does nothing", not Car.touches and len(Car.fingers) == 2)
     place(3)
@@ -4515,7 +4521,7 @@ def edge(w, h):
     Car.normalized.clear()
     Car.touch(9, (x, y), (x, y))
     advance(3)
-    press(3, 1)
+    press()
     advance(480)
     check(f"bottom-right down and up reach the correct position at {w} x {h}",
           Car.normalized == [((w - 1) / w, (h - 1) / h)] * 2, Car.normalized)
@@ -4527,7 +4533,7 @@ def small():
     live((10, 56 + 188, 748, 480))
     Car.touch(9, (10, 244), (757, 723))
     advance(3)
-    press(3, 1)
+    press()
     advance(200)
     check("touches count from the small picture's corner", Car.touches == [(1, 0, 0), (0, 747, 479)], Car.touches)
     check("the unit's player gets every picture of its own size", len(Car.sent) - Car.played < 2 and Car.player in ("waits", "reads"), (Car.played, len(Car.sent)))
@@ -4556,7 +4562,7 @@ def menu():
         check(name + ": left alone", len(Car.says) == n and (Car.get(0xC2ADC) if first == 5 else Car.word()) == first, Car.says)
         before = drawn["n"], len(Car.fingers)
         emit("afterRendering()")
-        press(3, 1)
+        press()
         advance(100)
         check("no stale picture or touches during " + name,
               now_is("live", "pictureHeight") == (3, 0) and (drawn["n"], len(Car.fingers)) == before, props)
@@ -4567,9 +4573,7 @@ def menu():
     Car.car_takes(0)
     advance(1500)
     check("the phone gives the screen back: the page is there again", props["live"] == 0 and Car.says[-1] == 3 and Decoder.freed == 1, (props, Car.says))
-    advance(5000)
-    check("and it stays", props["live"] == 0 and not Car.stream)
-    live()
+    comes_back("the iPhone gave the screen back", 5000)
     Car.menu(3)
     place(2)
     advance(1500)
@@ -4659,7 +4663,7 @@ def displaced(state=2):
         place(state)
     advance(1100)
     emit("afterRendering()")
-    press(3, 1)
+    press()
     check("no picture, touch, activation or request over the system view",
           now_is("covered", "pictureHeight") == (1, 0) and (drawn["n"], len(activations)) == before
           and not Car.fingers and not requests and Car.says == [3], (props, requests, Car.says))
@@ -4683,7 +4687,7 @@ def camerahidden():
               and len(requests) == 1 and not props["covered"], (props, requests))
         advance(800)
         Car.touch(9, (55, 60), (200, 200))
-        press(3, 1)
+        press()
         emit("afterRendering()")
         advance(100)
         check("nothing is asked of a full-height phone, shown or touched before the grant",
@@ -4848,13 +4852,6 @@ def camera_grant_nogl():
         check("another app opened during the return keeps the screen", len(requests) == 1 and not props["requested"] and
               not Car.stream and not Car.get(owner), (requests, props))
         return
-    if kind == "cancel":
-        press(2, 0)
-        advance(6400)
-        check("no request but the first is needed, or it is repeated", len(requests) == 1 and not props["requested"] and
-              not Car.stream and not Car.get(owner), (requests, props))
-        if kind == "cancel":
-            return
     asked = len(requests)
     place(4)
     if kind == "home":
@@ -4872,7 +4869,6 @@ def camera_grant_nogl():
 
 camera_grant_ipc = camera_grant_media = camera_grant_nogl
 camera_grant_session = camera_grant_home = camera_grant_nogl
-camera_grant_cancel = camera_grant_nogl
 
 
 def not_black(): return not Car.asked_menu and Car.player != "failed" and layout[-1] != 7
@@ -4959,7 +4955,7 @@ def camera_idle_tile():
     connected()
     live()
     advance(700)
-    press(2, 0)
+    place(3, 0)
     advance(5000)
     for grant in (15, 50, 100, 300):
         for word in (3, 6):
@@ -4978,7 +4974,7 @@ def camera_idle_tile():
     Car.asked_menu.clear()
     Car.menu(6)
     advance(500)
-    press(2, 1)
+    place(4)
     check("CarPlay can be opened again", until(lambda: now_is("live", "pictureHeight") == (2, 856), 4000), props)
 
 
@@ -5005,7 +5001,7 @@ def camera_idle_unknown():
     connected(first_size=False)
     Car.size = (748, 856)
     advance(200)
-    press(2, 0)
+    place(3, 0)
     advance(1000)
     writes = len(Car.written)
     camera_on()
@@ -5075,7 +5071,7 @@ def camera_idle_watched():
     connected(first_size=False)
     Car.size = (748, 856)
     advance(200)
-    press(2, 0)
+    place(3, 0)
     advance(1000)
     writes = len(Car.written)
     Car.menu(0)
@@ -5296,24 +5292,7 @@ def message_home():
 def message_left():
     connected()
     live()
-    advance(1500)
-    press(2, 0)
-    advance(1500)
-    message()
-    message_stays("Cancel before the message")
-    message_reopen()
-    live()
-    advance(2000)
-    Car.menu(5)
-    advance(1200)
-    place(3)
-    press(2, 0)
-    advance(300)
-    Car.menu(6)
-    message_stays("Cancel during the message")
     for state in (2, 7):
-        message_reopen()
-        live()
         advance(2000)
         Car.menu(5)
         advance(1200)
@@ -5328,13 +5307,13 @@ def message_left():
         message_stays("another app opened during the message (layout %d)" % state)
         Car.menu(6)
         place(3)
-    message_reopen()
-    live()
+        message_reopen()
+        live()
     advance(2000)
     Car.car_takes(0)
     advance(2000)
     message()
-    message_stays("the car icon on the phone before the message")
+    message_returns("a message while the iPhone had given the screen back")
 
 
 def message_goes_on():
@@ -6182,7 +6161,6 @@ def restorefail():
           and struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480))
     before = len(Car.written)
     place(4)
-    press(2, 1)
     advance(1500)
     check("a restore failure blocks retries", len(Car.written) == before and not props["requested"])
     host_quit()
@@ -6212,7 +6190,7 @@ def replaced():
     live()
     area = (55, 66, 600, 400)
     Car.put(Car.INPUT + 0xC, *area)
-    press(2, 0)
+    place(3, 0)
     advance(1500)
     check("OnlyCarPlay does not overwrite changed Sensus touch data, and is ready",
           struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area and now_is("requested", "live", "car") == (0, 0, 2), props)
@@ -6307,7 +6285,7 @@ def noguard():
 def noshader():
     connected()
     advance(3500)
-    press(3, 1)
+    press()
     advance(500)
     check("failure to draw the first picture ends playback", now_is("car", "requested", "live") == (-1, 0, 0)
           and "at" not in drawn and not Car.fingers, props)
@@ -6364,17 +6342,17 @@ def cameragive():
     live()
 
 
-def cancelrace():
+def homerace():
     connected()
     w32(Car.QUEUE + 16, 2)
     Car.locked = True
     advance(550)
-    press(2, 0)
+    place(3, 0)
     w32(Car.QUEUE + 16, 0)
     Car.locked = False
     advance(1500)
-    check("cancel before acknowledgement leaves no phone request", not Car.says and not Car.asked_phone and not Car.stream)
-    check("cancel during take() exits cleanly with no error", now_is("car", "live", "requested") == (2, 0, 0)
+    check("Home before acknowledgement leaves no phone request", not Car.says and not Car.asked_phone and not Car.stream)
+    check("Home during take() exits cleanly with no error", now_is("car", "live", "requested") == (2, 0, 0)
           and sizes_right(), props)
     live()
 
@@ -6386,7 +6364,7 @@ def pendingoverlap():
     Car.grant_delay = 1000
     check("a second start was acknowledged before the first grant",
           until(lambda: len(Car.asked_phone) == 2, 14500) and not Car.stream)
-    press(2, 0)
+    place(3, 0)
     advance(700)
     check("one grant cannot resolve two requests", Car.stream and Car.says == [3, 6, 3], Car.says)
     advance(1500)
@@ -6467,7 +6445,7 @@ def steadyreleased():
     if STORY == "steadychanged":
         Car.put(0xD0390, 3)
     before = len(Car.written)
-    press(2, 0)
+    place(3, 0)
     advance(900)
     check("the released display stays untouched", Car.says == [3] and Car.get(0xC2ADC) == 3
           and not any(a in (0xD03B9, 0xC2ADC, Car.SCREEN + 0x1C) for a, _ in Car.written[before:]))
@@ -6484,9 +6462,9 @@ def steadyprevious():
     check("our request began on status 3 and reached playback",
           until(lambda: props["live"] == 2, 6000) and len(Car.asked_phone) == 1)
     advance(300)
-    press(2, 0)
+    place(3, 0)
     advance(350)
-    check("Cancel promptly stops our established stream and restores status 3",
+    check("Home promptly stops our established stream and restores status 3",
           Car.says == [3, 6] and not Car.stream and Car.get(Car.SCREEN + 0x1C) == 0
           and Car.get(0xC2ADC) == 3 and now_is("live", "stopping") == (0, 0), (props, Car.says))
 
@@ -6510,7 +6488,7 @@ def pendingdeadline():
     if STORY == "pendinggap":
         check("the unanswered attempt has just been released", until(lambda: Car.says == [3, 6], 15000))
     before = len(Car.written)
-    press(2, 0)
+    place(3, 0)
     if STORY == "pendingprevious":
         advance(150)
         check("the handoff still waits for the grant", Car.says == [3] and picture_size() == Car.OURS, props)
@@ -6524,7 +6502,7 @@ def pendingdeadline():
     check("an unresolved or replaced start cannot report a clean handoff",
           now_is("live", "car", "stopping") == (-6, -1, 0), (props, Car.says))
     if STORY == "pendinggap":
-        check("cancel prevents another attempt", Car.says == [3, 6])
+        check("Home prevents another attempt", Car.says == [3, 6])
         return
     check("no stop was sent against another claim", Car.says == [3] and Car.stream, Car.says)
     if STORY == "pendingqueue":
@@ -6543,7 +6521,7 @@ def pendingdeadline():
 pendingprevious = pendingecho = pendingrace = pendingqueue = pendinggap = pendingdeadline
 
 
-def pendingcancel():
+def pendinghome():
     if STORY == "pendingtimeout":
         Car.phone_sends = False
     connected_settling()
@@ -6553,7 +6531,7 @@ def pendingcancel():
     if STORY == "pendingexit":
         host_quit()
     else:
-        press(2, 0)
+        place(3, 0)
     advance(100)
     check("cleanup stays pending until the phone responds",
           gui in threads if exiting else Car.says == [3] and picture_size() == Car.OURS, (props, exit_state))
@@ -6586,13 +6564,13 @@ def pendingcancel():
         return
     check("cleanup finished cleanly", now_is("live", "requested", "stopping") == (0, 0, 0), props)
     live()
-    press(2, 0)
+    place(3, 0)
     advance(350)
     check("established playback stops promptly", not Car.stream and Car.player == "none"
           and now_is("live", "requested", "stopping") == (0, 0, 0), props)
 
 
-pendingexit = pendingfactory = pendingcamera = pendinginput = pendingtimeout = pendingcancel
+pendingexit = pendingfactory = pendingcamera = pendinginput = pendingtimeout = pendinghome
 
 
 def unplugthread():
@@ -6630,7 +6608,7 @@ def unplugmidstop():
             Car.on_read = after_sample
 
     Car.on_read = on_read
-    press(2, 0)
+    place(3, 0)
     advance(2200)
     check("unplug after connected release sample sends no stale stop",
           not Car.on_read and Car.says == [3] and not any(a in (Car.ASK, Car.STATUS) for a, _ in Car.written[before:]),
@@ -6657,7 +6635,7 @@ def swapinputrect():
                 Car.put(Car.INPUT_PTR, Car.INPUT + 0x400)
 
     Car.on_read = on_read
-    press(2, 0)
+    place(3, 0)
     advance(2000)
     check("identity change during rectangle read prevents stale write",
           not Car.on_read and not any(a == address for a, _ in Car.written[before:]) and props["live"] == -6, props)
@@ -6713,30 +6691,40 @@ black_page_stock = black_page_other = black_page_again = black_page
 def phone_left():
     connected()
     live()
+    pauses = []
+    for _ in range(4):
+        advance(2000)
+        Car.car_takes(0)
+        check("the iPhone gives the screen back: the picture goes", until(lambda: now_is("live", "requested") == (0, 0), 1000) and
+              not Car.stream and not Car.get(Car.SCREEN + 0x1C), props)
+        gone = now
+        check("it is asked again", until(lambda: props["requested"], 20000), props)
+        pauses.append(now - gone)
+        comes_back("the iPhone gave the screen back", 4000)
+    check("with growing pauses", 1500 < pauses[0] and all(2 * a - 500 < b < 2 * a + 500 for a, b in zip(pauses, pauses[1:])), pauses)
+    advance(6000)
+    Car.car_takes(0)
+    until(lambda: not props["requested"], 1000)
+    check("and soon again after a picture that stayed", until(lambda: props["requested"], 2500), props)
+    comes_back("a later one", 4000)
     advance(2000)
     Car.car_takes(0)
-    advance(30000)
-    check("the car icon on the phone leads out of CarPlay, and it stays so", not props["requested"] and Car.says == [3] and
-          not requests, (props, Car.says))
-    Car.unplug()
-    advance(3000)
-    Car.connect()
-    comes_back("a new connection", 9000)
+    advance(1000)
+    place(3)
+    advance(9000)
+    check("Home in the pause ends it, and the home screen stays", not requests and not props["requested"] and not Car.stream, (requests, props))
 
 
 def phone_left_camera():
-    Car.answers = False
     connected()
-    check("a fault comes first", until(lambda: props["live"] == -2, 8000), props)
-    Car.answers = True
-    comes_back("a fault", 9000)
-    advance(2300)
+    live()
+    advance(2000)
     Car.car_takes(0)
-    advance(3000)
-    camera_on()
+    advance(700)
+    check("the iPhone has given the screen back", now_is("live", "requested") == (0, 0), props)
+    before = camera_on()
     home_with(6)
-    advance(6000)
-    check("the car icon on the phone counts after a fault, too, and after a camera", not requests and not props["requested"], (requests, props))
+    check("a camera in the pause does not end CarPlay", back_in_full(before, 5000), (requests, props))
 
 
 def other_app():
@@ -6759,7 +6747,7 @@ def left_unanswered_home():
     Car.grant_delay = 2500
     connected()
     check("the driver leaves before the phone answers", until(lambda: Car.asked_phone, 2000) and not Car.stream)
-    press(2, 0)
+    place(3, 0)
     check("the start is given back a little later", until(lambda: props["live"] == -6, 2000) and
           until(lambda: props["live"] == 0, 5000), props)
     advance(5000)
@@ -6768,9 +6756,6 @@ def left_unanswered_home():
     Car.menu(6)
     advance(9000)
     check("a camera later does not bring CarPlay back", not requests and not props["requested"], (requests, props))
-
-
-left_unanswered_cancel = left_unanswered_home
 
 
 def home_in_pause():
@@ -6822,7 +6807,7 @@ def unpluginput():
     elif STORY == "unplugnewscreen":
         Car.put(Car.SCREEN_PTR, Car.SCREEN + 0x400)
     elif STORY == "unplugconnected":
-        press(2, 0)
+        place(3, 0)
     advance(2200)
     if STORY != "unplugconnected":
         forbidden = {Car.SCREEN + 0x1C, Car.SCREEN + 0x41C, Car.ASK, Car.STATUS}
@@ -7225,7 +7210,6 @@ def starttimeout():
     check("a decoder failure leaves both display sizes right", sizes_right())
     before = len(Car.says)
     place(4)
-    press(2, 1)
     advance(1800)
     check("no new decoder after failed shutdown", props["live"] == -6 and len(Car.says) == before)
     host_quit()
@@ -7241,7 +7225,7 @@ def interrupt_input(resize):
         units = settings(748, 480) + [b"\x25" + bytes(200)]
         Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
     else:
-        press(2, 0)
+        place(3, 0)
 
 
 def inputstop():
@@ -7563,7 +7547,7 @@ def refill():
         assert rejected
         rejected[0].wake = now + 200
         if STORY == "refillstop":
-            press(2, 0)
+            place(3, 0)
         else:
             units = settings(748, 480) + [b"\x25" + bytes(200)]
             Car.write(bytes(8), b"".join(struct.pack(">I", len(u)) + u for u in units))
@@ -7615,7 +7599,7 @@ def touchread():
     Car.unplug()
     Car.blocked_read = Car.INPUT + 8
     Car.failed_reads = 1 if STORY == "touchread" else 1000
-    press(2, 0)
+    place(3, 0)
     advance(1200)
     check("restore recovers the independent input rectangle", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480))
     if STORY == "touchread":
@@ -7640,7 +7624,7 @@ def unplugstop():
     Car.unplug()
     Car.put(Car.INPUT + 8, 0)
     Car.blocked_read, Car.failed_reads = 0xD0390, 1000
-    press(2, 0)
+    place(3, 0)
     advance(1500)
     expected = (-1, -6, 0)
     check("a missing thread leaves nothing to put back", now_is("car", "live", "requested") == expected, props)
@@ -7657,7 +7641,7 @@ def newinput():
     Car.put(replacement + 8, Car.THREAD, 1, 2, 300, 400)
     Car.put(0xD03AC, replacement)
     before = len(Car.written)
-    press(2, 0)
+    place(3, 0)
     advance(1600)
     touched = {replacement + 0xC, Car.INPUT + 0xC, Car.THREAD + 0xF0}
     check("no writes through a replacement input device", not any(address in touched for address, _ in Car.written[before:]))
@@ -7729,7 +7713,7 @@ def ownerstop():
     advance(300)
     Car.put(Car.SCREEN + 0x1C, 0)
     before = len(Car.written)
-    press(2, 0)
+    place(3, 0)
     advance(100)
     check("an early owner release leaves the stream alone while waiting for confirmation",
           now_is("stopping", "requested") == (1, 0) and Car.stream and Car.says == [3], props)
@@ -7789,7 +7773,7 @@ def latecamera():
         check("the delayed action really ran after the camera", Car.get(0xC2ADC) == (6 if home else 3))
     Car.touch(9, (55, 60), (200, 200))
     emit("afterRendering()")
-    press(3, 1)
+    press()
     advance(300)
     check("a late command cannot expose video or touch controls over the camera",
           props["covered"] == 1 and not props["pictureHeight"] and not Car.fingers
@@ -7832,7 +7816,7 @@ def livecheck():
               not Car.failed_reads and now_is("car", "live", "requested", "pictureHeight") == (2, 2, 1, 856)
               and Car.stream and Car.says == [3] and drawn["n"] > frames and not Decoder.freed
               and len(Car.written) == before and picture_size() == Car.OURS and told() == Car.OURS[:4], props)
-    press(2, 0)
+    place(3, 0)
     advance(1500)
     check("restoration survives interrupted observations", now_is("car", "live", "requested") == (2, 0, 0)
           and not Car.stream and sizes_right()
@@ -7890,7 +7874,7 @@ def readidle():
         check("a missed observation at the end still restores both sizes", exit_state.get("rc") == 0 and
               not Car.on_read and not Car.failed_reads and sizes_right() and Car.says == [3, 6], exit_state)
         return
-    press(2, 0)
+    place(3, 0)
     advance(1500)
     if STORY in finish:
         check("a missed observation at Home leaves both sizes right",
@@ -8092,7 +8076,7 @@ def readcamerarace():
     check("fresh frames come back without a tap or another request",
           until(lambda: props["live"] == 2 and drawn["n"] > frames, 2000) and Decoder.freed == int(view == 0)
           and Car.says == ([3, 6, 3] if view == 0 else [3]) and len(requests) == int(view == 0), props)
-    press(2, 0)
+    place(3, 0)
     advance(1500)
     check("a stop after the cover leaves both sizes right", now_is("car", "live", "requested") == (2, 0, 0)
           and sizes_right(), props)
@@ -8130,9 +8114,7 @@ def readowner():
               and Car.word() == 0 and Car.says == [3] and not Car.wrote(before), props)
         return
     if STORY == "readtake":
-        check("a confirmed handoff ends playback without reclaiming the display",
-              now_is("car", "live", "requested", "pictureHeight") == (2, 0, 0, 0)
-              and Car.get(Car.SCREEN + 0x1C) == 0 and Car.says == [3] and not Car.stream, props)
+        comes_back("the iPhone gave the screen back during a missed read", 9000)
         return
     if STORY == "readchanged":
         check("unknown geometry is preserved", picture_size()[:2] == (999, 888))
@@ -8253,10 +8235,10 @@ def inactivewait():
     place(4)
     advance(600)
     measure("waiting for a phone")
-    press(2, 0)
+    place(3, 0)
     advance(1)
-    check("cancel wakes the waiting worker immediately", sizes_right())
-    press(2, 1)
+    check("Home wakes the waiting worker immediately", sizes_right())
+    place(4)
     advance(200)
     Car.connect()
     live()
@@ -8437,7 +8419,7 @@ def tap(x=300, y=400, told=True):
     Car.touch(1, (x, y), (x, y))
     advance(3)
     if told:
-        press(3, 1)
+        press()
     advance(700)
     return Car.touches == [(1, x - 10, y - 56), (0, x - 10, y - 56)]
 
@@ -10941,7 +10923,7 @@ def library():
           hid_fields(said) == [ONE_FINGER, ONE_FINGER], hid_fields(said))
     Car.touch(1, *[(300, 400)] * 5)
     advance(3)
-    press(3, (291 << 16) | 344)
+    press((291 << 16) | 344)
     advance(500)
     heard = Library.heard()
     check("a finger reaches the iPhone in the form that it was told of",
@@ -10957,7 +10939,7 @@ def gesture(first, second=(), fingers=(1, 2), after=40, told=True):
     advance(3)
     if told:
         (x, y), (left, top) = first[0], struct.unpack_from("<2I", Car.mem, Car.THREAD + 0xF0)
-        press(3, (x - left + 1) << 16 | (y - top))
+        press((x - left + 1) << 16 | (y - top))
     advance(max(10 * len(first), after + 10 * len(second)) + 100)
     return Library.heard()
 
@@ -11042,7 +11024,7 @@ def pinch_lift():
         got = gesture([(200 + 10 * i, 700) for i in range(40)], fingers=(2, 1), told=False)
         check("and a swipe of it", len(got) == 40 and both_up(got) and not stale(1), (len(got), stale(1)[:3]))
         soon_done.append((now + 300, lambda: Car.touch(1, *[(300, 500)] * 110)))
-        soon_done.append((now + 303, lambda: press(3, 291 << 16 | 444)))
+        soon_done.append((now + 303, lambda: press(291 << 16 | 444)))
         Car.fingers.clear()
         gesture([(300, 500)] * 20, [(500, 600)] * 60)
         advance(900)
@@ -11100,10 +11082,10 @@ def pinch_after():
                 Car.touch(1, *[(300 - 3 * i, 500) for i in range(first)])
                 soon_done.append((now + 40, lambda: Car.touch(2, *[(400 + 3 * i, 520) for i in range(last)])))
                 advance(3)
-                press(3, 291 << 16 | 444)
+                press(291 << 16 | 444)
                 soon_done.append((end + gap, lambda: Car.touch(1, (500, 700), (500, 700), (500, 700))))
                 advance(end + gap + 2 - now)
-                press(3, 491 << 16 | 644)
+                press(491 << 16 | 644)
                 advance(300)
                 got = Library.heard()
                 check("a tap %d ms behind a gesture whose %s finger lifted first arrives once" %
@@ -11124,7 +11106,7 @@ def pinch_cover():
                 Car.touch(1, *[(300 - 2 * i, 500) for i in range(first)])
                 soon_done.append((now + 40, lambda: Car.touch(2, *[(400 + 2 * i, 520) for i in range(last)])))
                 advance(3)
-                press(3, 291 << 16 | 444)
+                press(291 << 16 | 444)
                 advance(200)
                 check("both fingers are down as it comes: " + cause, [f[0] for f in Library.heard()[-1]] == [1, 1])
                 if cause == "Home":
@@ -11150,7 +11132,7 @@ def pinch_pulled():
     Car.touch(1, *[(300, 500)] * 60)
     soon_done.append((now + 40, lambda: Car.touch(2, *[(400, 520)] * 80)))
     advance(3)
-    press(3, 291 << 16 | 444)
+    press(291 << 16 | 444)
     advance(150)
     check("two fingers are there", [f[0] for f in Library.heard()[-1]] == [1, 1], Library.heard()[-1:])
     for name, at, values in (
@@ -12224,7 +12206,7 @@ def touchorder():
         Car.touch(9, (500, 300), (500, 300))
         advance(age)
         check("a system tap stays with the unit", not Car.fingers, Car.fingers)
-        press(3, command)
+        press(command)
         advance(delay)
         Car.touch(7, (300, 400), (300, 400))
         advance(600)
@@ -12233,7 +12215,7 @@ def touchorder():
     for age, delay in ((22, 3), (22, 5), (22, 8), (10, 3), (6, 3)):
         Car.touch(9, (319, 400), (319, 400))
         advance(age)
-        press(3, point)
+        press(point)
         advance(delay)
         Car.touch(7, (300, 400), (300, 400))
         advance(500)
@@ -12241,7 +12223,7 @@ def touchorder():
 
     Car.touch(9, (301, 400), (301, 400))
     advance(6)
-    press(3, point)
+    press(point)
     advance(3)
     Car.touch(7, (300, 400), (300, 400))
     advance(500)
@@ -12249,14 +12231,14 @@ def touchorder():
 
     Car.touch(7, (300, 400), (300, 400))
     advance(22)
-    press(3, (310 << 16) | 344)
+    press((310 << 16) | 344)
     advance(16)
     delivered(7)
 
     for offset, delay in ((19, 1), (3, 5), (-8, 8)):
         Car.touch(3, (300, 400), (300, 400))
         advance(22)
-        press(3, point)
+        press(point)
         advance(delay)
         Car.touch(4, (300 + offset, 400), (300 + offset, 400))
         advance(500)
@@ -12270,10 +12252,10 @@ def touchorder():
             advance(22 + delay)
             Car.touch(6, *way)
             advance(-delay)
-            press(3, point)
+            press(point)
         else:
             advance(22)
-            press(3, point)
+            press(point)
             advance(delay)
             Car.touch(6, *way)
         advance(4)
@@ -12299,7 +12281,7 @@ def touchorder():
         advance(11)
         Car.touch(4, other, other)
         advance(11)
-        press(3, point)
+        press(point)
         advance(500)
         delivered(3)
 
@@ -12309,7 +12291,7 @@ def touchorder():
     advance(10)
     Car.touch(4, (550, 590), (550, 590))
     advance(10)
-    press(3, point)
+    press(point)
     advance(500)
     delivered(3)
 
@@ -12317,17 +12299,17 @@ def touchorder():
     advance(11)
     Car.touch(5, (550, 590), (550, 590))
     advance(11)
-    press(3, point)
+    press(point)
     advance(500)
     check("reused finger cannot replay an unrelated tap", not Car.fingers and not Car.touches,
           (Car.fingers, Car.touches))
 
-    press(3, point)
+    press(point)
     Car.touch(1, *[(300, 400)] * 4)
     advance(2)
     check("a matching down is forwarded immediately", Car.fingers == [1], Car.fingers)
     advance(25)
-    press(3, (391 << 16) | 344)
+    press((391 << 16) | 344)
     advance(5)
     Car.touch(2, (400, 400), (400, 400))
     advance(500)
@@ -12340,7 +12322,7 @@ def touchorder():
     Car.touch(8, (300, 400), (300, 400))
     advance(22)
     now += 65536
-    press(3, point)
+    press(point)
     advance(12)
     Car.touch(6, (300, 400), (300, 400))
     advance(500)
@@ -12348,13 +12330,13 @@ def touchorder():
 
     Car.touch(2, (300, 400), (300, 400))
     advance(25)
-    press(3, point)
+    press(point)
     advance(8)
     check("a completed tap waits for late samples", not Car.fingers and not Car.touches,
           (Car.fingers, Car.touches))
     advance(4)
     delivered(2)
-    press(3, point)
+    press(point)
     advance(3)
     Car.touch(2, (300, 400), (300, 400))
     advance(30)
@@ -12363,7 +12345,7 @@ def touchorder():
     now += 65536 - (int(now) & 0xffff) - 100
     Car.touch(4, (300, 400), (300, 400))
     advance(102)
-    press(3, point)
+    press(point)
     advance(3)
     Car.touch(6, (300, 400), (300, 400))
     advance(50)
@@ -12372,14 +12354,14 @@ def touchorder():
     now += 65536 - (int(now) & 0xffff) - 2
     Car.touch(3, (300, 400), (300, 400))
     advance(3)
-    press(3, point)
+    press(point)
     advance(40)
     delivered(3)
 
     now += 65536 - (int(now) & 0xffff) - 5
     Car.touch(3, (300, 400), (300, 400))
     advance(15)
-    press(3, point)
+    press(point)
     advance(40)
     delivered(3)
 
@@ -12413,7 +12395,7 @@ def touchhistory():
     advance(5)
     Car.touch(8, (500, 400), (500, 400))
     advance(16)
-    press(3, (291 << 16) | 344)
+    press((291 << 16) | 344)
     advance(500)
     check("an intact interleaved tap arrives from its first down", Car.fingers == [6] and
           Car.touches == [(1, 290, 344), (1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
@@ -12443,7 +12425,7 @@ def touchhistory():
             Car.blocked_read, Car.failed_reads = 0xD0390, 1
             Car.touch(1, (300, 400), (300, 400))
             advance(1)
-            press(3, (291 << 16) | 344)
+            press((291 << 16) | 344)
             advance(2)
             check("the exact tap is waiting for its dispatch retry", not Car.failed_reads and not Car.fingers)
             Car.touch(6, (300, 400))
@@ -12454,7 +12436,7 @@ def touchhistory():
         Car.touches.clear()
         Car.touch(6, (300, 400), (300, 400))
         advance(3)
-        press(3, (291 << 16) | 344)
+        press((291 << 16) | 344)
         advance(500)
         check(f"fresh tap after {'reconnect' if reconnect else 'release during retry'}",
               Car.fingers == [6] and Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
@@ -12471,7 +12453,7 @@ def touchhistory():
         Car.touch(6, (300, 400), (340, 400), (350, 400))
         advance(3)
         if told:
-            press(3, (291 << 16) | 344)
+            press((291 << 16) | 344)
         advance(500)
         check(f"an evicted down blocks the swipe suffix with told={told}, drain={drain}",
               not Car.fingers and not Car.touches, (Car.fingers, Car.touches))
@@ -12481,7 +12463,7 @@ def touchhistory():
             Car.touches.clear()
         Car.touch(6, (300, 400), (300, 400))
         advance(3)
-        press(3, (291 << 16) | 344)
+        press((291 << 16) | 344)
         advance(500)
         check("a release ends suppression after the down leaves the window", Car.fingers == [6] and
               Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
@@ -12499,7 +12481,7 @@ def touchhistory():
     advance(500)
     Car.touch(6, (300, 400), (300, 400))
     advance(3)
-    press(3, (291 << 16) | 344)
+    press((291 << 16) | 344)
     advance(500)
     check("a replacement session can reuse a finger without its old release", Car.fingers == [6] and
           Car.touches == [(1, 290, 344), (0, 290, 344)], (Car.fingers, Car.touches))
@@ -12524,7 +12506,7 @@ def touchhistory():
         Car.put(start + i * 20, 7, int(now) & 0xffff, int(i < 69), 300 + i, 400)
     Car.put(header + 4, start + 1400)
     advance(25)
-    press(3, 1)
+    press()
     advance(500)
     check("neither swipe fallback nor press forwards a truncated gesture", not Car.fingers and not Car.touches)
     check("a complete gesture after the truncated one still works", tap() and Car.fingers == [1])
@@ -12537,7 +12519,7 @@ def touchhistory():
                            (start + 1, start + 41, limit + 1), (0, start + 40, limit)):
         Car.put(base or start, 8, int(now) & 0xffff, 1, 300, 400, 8, int(now) & 0xffff, 0, 300, 400)
         Car.put(header, base, end, cap)
-        press(3, 1)
+        press()
         advance(500)
         check("malformed history cannot dispatch a tap", not Car.fingers and not Car.touches, (base, end, cap))
     check("invalid headers cause no history reads", not Car.touch_reads, Car.touch_reads)
@@ -12559,7 +12541,7 @@ def swipes():
     advance(1000)
     check("nor a swipe that comes in from outside the picture", named() == 1, Car.touches)
     advance(5000)
-    press(3, 1)
+    press()
     advance(1000)
     check("and those are not passed on later", named() == 1, Car.touches)
     check("then a tap as ever", tap())
@@ -12676,34 +12658,30 @@ def early_killed():
 def layout():
     global layout
     start(initial_state=3, wait_ms=600)
-    press(1, 1)
-    press(2, 1)
-    press(3, 1)
+    press()
     advance(500)
     check("compact view never starts a session before full layout", not apart() and not Car.says)
     layout = (10, 56, 748, 480, 10, 56, 4)
     emit("notifyDidSetWidgetState()")
-    press(2, 1)
+    press()
     advance(600)
     check("unexpected full-screen geometry is rejected", not apart() and not Car.says and not props["requested"])
 
 
-def cancel():
+def home_waiting():
     start()
     place(4)
     advance(800)
     check("waiting with the full size prepared", picture_size() == Car.OURS and props["requested"])
-    press(2, 0)
+    requests.clear()
+    place(3, 0)
     advance(700)
-    check("Cancel keeps the full size for the next iPhone", sizes_right() and not props["requested"])
+    check("Home keeps the full size for the next iPhone", sizes_right() and not props["requested"])
     Car.connect()
     advance(2500)
-    check("a late phone gets it, and is not asked for its picture", Car.size == Car.OURS[:2] and not Car.says and not Car.asked_phone)
-    press(2, 1)
-    advance(1200)
-    press(2, 0)
-    advance(1200)
-    check("and so after the next Cancel", sizes_right() and not props["requested"])
+    check("a late phone gets it, and is not asked for its picture", Car.size == Car.OURS[:2] and not requests and not Car.says and not Car.asked_phone)
+    place(4)
+    comes_back("Home", 4000)
 
 
 def blocked():
@@ -12711,9 +12689,8 @@ def blocked():
     Car.menu(0)
     advance(500)
     place(4)
-    press(2, 1)
     advance(2500)
-    check("no resize or screen request while the camera is active", not apart() and not Car.says and props["live"] == 3, props)
+    check("no resize or screen request while the camera is active", not apart() and not Car.says and now_is("covered", "requested") == (1, 0), props)
     Car.menu(6)
     advance(600)
     check("size prepared when the camera is done", picture_size() == Car.OURS, props)
@@ -12736,8 +12713,7 @@ def other():
     place(4)
     advance(300)
     Car.connect()
-    press(1, 1)
-    press(2, 1)
+    press()
     advance(3000)
     check("another DiPO.exe is not touched and never asks full screen", now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says and not requests, (props, Car.written, requests))
     check("nor is anything put into its library", not Library.rooms and u32(Library.SERVER + 0x1C) == Library.LIB + Library.at["copy"])
@@ -12747,8 +12723,7 @@ def other():
 def closed():
     start()
     place(4)
-    press(1, 1)
-    press(2, 1)
+    press()
     advance(3000)
     check("no way in", props["car"] == -1 and not Car.written and not requests, props)
 
@@ -13034,20 +13009,21 @@ def glwarmup_full():
           and not Direct.images and not Direct.syncs, gl_calls)
 
 
-def glwarmup_cancel():
+def glwarmup_home():
+    global layout
     start()
     gl_calls.clear()
     place(4)
-    press(2, 0)
+    place(3, 0)
     advance(600)
-    check("cancelling before the prompt renders skips preparation", not gl_calls and not props["requested"])
-    press(2, 1)
+    check("Home before the prompt renders skips preparation", not gl_calls and not props["requested"])
+    layout = LAYOUTS[4]
     emit("notifyWillSetWidgetState()")
     emit("afterRendering()")
     check("a pending layout transition suppresses preparation", not gl_calls)
     emit("notifyDidSetWidgetState()")
     advance(600)
-    check("a stable manual request prepares the program", gl_calls.count("glLinkProgram") == 1)
+    check("a stable full view prepares the program", gl_calls.count("glLinkProgram") == 1)
 
 
 def glfirstdraw():
@@ -13098,7 +13074,7 @@ def glcontextwait():
           and drawn["n"] == before and props["live"] == 2 and Car.stream, (gl_calls, props))
     Car.fingers.clear()
     Car.touch(5, (200, 300), (200, 300))
-    press(3, 1)
+    press()
     advance(100)
     check("touch waits for the replacement context", not Car.fingers, Car.fingers)
     lose_context()
@@ -13139,7 +13115,7 @@ def glvertices():
     lose_context()
     Car.fingers.clear()
     Car.touch(5, (200, 300), (200, 300))
-    press(3, 1)
+    press()
     emit("afterRendering()")
     check_pipeline(True)
     advance(100)
@@ -13152,7 +13128,6 @@ def es2():
     start()
     place(4)
     Car.connect()
-    press(2, 1)
     advance(1200)
     check("no takeover before the first render", not gl_calls and not apart() and not Car.says)
     Direct.delay_render_until = 0
@@ -13182,7 +13157,7 @@ def popupshort():
     emit("afterRendering()")
     Car.touch(5, (200, 300), (200, 300))
     advance(3)
-    press(3, 1)
+    press()
     advance(100)
     check("short popup keeps decoding cheaply with zero draws, copies, touches, or DiPO writes, and the map",
           len(Decoder.given) > before_given + 10 and Direct.memcpy_after_direct == 0 and
@@ -13230,7 +13205,7 @@ def popupwrap():
         emit("afterRendering()")
         Car.touch(6, (250, 350), (250, 350))
         advance(3)
-        press(3, 1)
+        press()
     advance(100)
     check("multi-wrap popup stays synced across ring wraps with zero copies, draws, touches, or DiPO writes, and the map",
           Car.lost == 0 and len(Decoder.given) > before_given + 300 and Direct.memcpy_after_direct == 0 and
@@ -13726,7 +13701,7 @@ def direct_destroy_failure():
     connected()
     live()
     check("direct rendering starts with cached images before teardown", until(lambda: Direct.direct_draws > 10, 1500))
-    press(2, 0)
+    place(3, 0)
     advance(4000)
     check("a failed EGLImage release retains OMX storage and stops playback",
           Direct.images and not Direct.textures and not Decoder.freed and props["live"] == -6, props)
@@ -13740,7 +13715,7 @@ def direct_teardown_host_error():
     live()
     check("direct rendering starts before host-error teardown", until(lambda: Direct.direct_draws > 10, 1500))
     drawn["host_error"] = 0x0502
-    press(2, 0)
+    place(3, 0)
     check("a pre-existing Qt GL error does not fail direct teardown",
           until(lambda: Decoder.freed == 1 and now_is("live", "stopping", "requested") == (0, 0, 0), 4000)
           and not Direct.images and not Direct.textures and not Direct.syncs and not Direct.pending_gpu,
@@ -13927,7 +13902,7 @@ def direct_delayed_release():
     live()
     check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
     Direct.delay_render_until = now + 300
-    press(2, 0)
+    place(3, 0)
     advance(260)
     check("delayed visible render keeps OMX storage alive instead of timing out early",
           Decoder.freed == 0 and Direct.images and Direct.textures and Direct.finishes == 0,
@@ -13936,14 +13911,12 @@ def direct_delayed_release():
           until(lambda: Decoder.freed == 1 and now_is("live", "stopping", "requested") == (0, 0, 0), 2000)
           and not Direct.images and not Direct.textures and not Direct.syncs and Direct.finishes == 1,
           (Decoder.freed, props, Direct.images, Direct.textures, Direct.syncs, Direct.finishes))
-    press(2, 1)
     live()
     check("second generation starts", until(lambda: Direct.direct_draws > 30, 1500))
     Direct.delay_render_until = now + 5000
-    press(2, 0)
-    advance(2000)
+    place(3, 0)
     check("stalled visible render past timeout retains OMX storage and reports failure",
-          Decoder.freed == 1 and Direct.images and Direct.textures and props["live"] == -6,
+          until(lambda: props["live"] == -6, 2000) and Decoder.freed == 1 and Direct.images and Direct.textures and props["live"] == -6,
           (Decoder.freed, len(Direct.images), len(Direct.textures), props))
     host_quit()
     advance(3000)
@@ -13957,7 +13930,7 @@ def direct_delayed_return():
     check("direct rendering starts", until(lambda: Direct.direct_draws > 10, 800))
     Direct.return_delay = 30000 if STORY == "direct_stuck_return" else 1200
     check("OMX output return is active", until(lambda: Direct.returning, 500))
-    press(2, 0)
+    place(3, 0)
     advance(700)
     check("shutdown waits for the active return", Direct.returning in Decoder.buffers[1] and not Decoder.freed)
     if STORY == "direct_stuck_return":
@@ -14081,8 +14054,7 @@ def rival_mutex():
     check("releasing rival mutex allows automatic attachment",
           until(lambda: props.get("car") == 1, 3500) and owned_mutexes.get("CarPlayCoreOwner", 0) == 1,
           (props, owned_mutexes))
-    press(2, 1)
-    check("activating sets full size before iPhone connects", until(lambda: props.get("size") == 2, 1000), props)
+    check("full view sets full size before iPhone connects", until(lambda: props.get("size") == 2, 1000), props)
     Car.connect()
     live()
     check("CarPlay runs cleanly after rival exits", tap())
@@ -14205,7 +14177,7 @@ def rival_poll_read():
     Car.on_read = miss
     running.append("Lysview.exe")
     if STORY == "rival_stop_read":
-        press(2, 0)
+        place(3, 0)
     if STORY in ("rival_changed_pid", "rival_changed_input"):
         advance(1000)
         check("a changed process or input still prevents rollback through stale state", not props["requested"] and
@@ -14223,7 +14195,6 @@ def rival_poll_read():
           sizes_right() and not Car.stream and
           owned_mutexes["CarPlayCoreOwner"] == 0, (props, Car.says, owned_mutexes))
     writes = len(Car.written)
-    press(2, 1)
     advance(2300)
     check("the rival keeps control through another discovery interval",
           props["car"] == -3 and len(Car.written) == writes and Car.says == [3, 6] and
@@ -14243,7 +14214,7 @@ def loss_drain():
     connected()
     live()
     Decoder.transition_delay = 4000 if STORY == "loss_drain_failed" else 1500
-    press(2, 0)
+    place(3, 0)
     check("display restoration precedes decoder shutdown",
           until(lambda: props["stopping"] and sizes_right() and not Car.stream, 1000)
           and not Decoder.freed and not owner_handoffs, props)
@@ -14256,7 +14227,7 @@ def loss_drain():
               now_is("car", "live", "stopping") == (0, -6, 0) and not owner_handoffs and
               owned_mutexes["CarPlayCoreOwner"] == 1, (props, owned_mutexes))
         return
-    advance(2500)
+    advance(2750)
     check("successful drain releases ownership without reopening stale IPC",
           Decoder.freed == 1 and now_is("car", "size", "live", "stopping") == (0, 0, 0, 0) and
           owned_mutexes["CarPlayCoreOwner"] == 0, (props, owned_mutexes))
@@ -14420,8 +14391,7 @@ def rival_process():
     running.remove("Lysview.exe")
     check("rival process exit allows automatic attachment",
           until(lambda: props.get("car") == 1, 3500), props)
-    press(2, 1)
-    check("activating sets full size before iPhone connects", until(lambda: props.get("size") == 2, 1000), props)
+    check("full view sets full size before iPhone connects", until(lambda: props.get("size") == 2, 1000), props)
     Car.connect()
     live()
     check("CarPlay runs cleanly after rival process exits", tap())
@@ -14457,14 +14427,14 @@ def wordzero():
         check("an unchanged nonzero word delays the claim", not Car.says and Car.get(addr) == 2, props)
         if STORY == "wordnonzero":
             Car.put(addr, 1)
-        elif STORY == "wordcancel":
-            press(2, 0)
+        elif STORY == "wordhome":
+            place(3, 0)
             advance(600)
-            check("cancelling preserves the word", not props["requested"] and Car.get(addr) == 2, props)
+            check("Home preserves the word", not props["requested"] and Car.get(addr) == 2, props)
         else:
             advance(4000)
             check("the full stage four wait is respected", not Car.says, Car.says)
-    if STORY != "wordcancel":
+    if STORY != "wordhome":
         check("startup proceeds promptly after the wait", until(lambda: props["live"] == 2, 1300), props)
     if STORY == "wordnonzero":
         check("the new nonzero phone word is preserved", Car.get(addr) == 1, Car.get(addr))
@@ -14472,7 +14442,7 @@ def wordzero():
           all(not (a <= addr < a + size) for a, size in Car.written), Car.written)
 
 
-wordnonzero = wordunchanged = wordcancel = wordzero
+wordnonzero = wordunchanged = wordhome = wordzero
 
 
 def wordupdate():
@@ -15034,9 +15004,8 @@ def refused():
     check("nothing can be written: said, and nothing more is tried", now_is("car", "size") == (-1, 0), props)
     Car.connect()
     advance(700)
-    press(2, 1)
     advance(3000)
-    check("not by Show CarPlay either", not Car.says and props["live"] == 0)
+    check("not when the iPhone comes either", not Car.says and props["live"] == 0)
 
 
 print("----", STORY)

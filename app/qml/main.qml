@@ -23,18 +23,11 @@ Item {
     property int fault: 0
 
     signal fullScreenAsked()
-    signal command(int what, int value)
+    signal touched(int at)
 
     property bool compact: layoutState === 3
     property bool full: layoutState === 4 && safeX === 10 && safeY === 56 && safeWidth === 748 && safeHeight === 856
     property bool showing: full && !fault && !covered && !stopping && !reconnecting && live === 2 && pictureHeight > 0
-    property bool waiting: full && requested === 1
-
-    function activate() {
-        if (waiting) command(2, 0)
-        else if (compact) fullScreenAsked()
-        else if (full) command(2, 1)
-    }
 
     property string message: {
         if (fault === -1) return "Opening OnlyCarPlay again..."
@@ -54,15 +47,14 @@ Item {
                                       : live === -3 ? "No picture received."
                                       : live === -2 ? "Sensus CarPlay did not respond."
                                       : "The CarPlay video stream is unavailable.") + " Trying again..."
-        if (waiting && reconnecting === 1) return "Connecting to CarPlay..."
-        if (waiting && reconnecting === 2) return "CarPlay did not come back. Unplug your iPhone or adapter and plug it in again."
-        if (waiting && reconnecting) return "Reconnecting CarPlay for full screen. This takes about 15 seconds. Leave your iPhone or adapter plugged in."
-        if (waiting && car === 1) return "Connect your iPhone or wireless adapter by USB to start CarPlay."
-        if (waiting) return "Opening CarPlay..."
+        if (full && reconnecting === 1) return "Connecting to CarPlay..."
+        if (full && reconnecting === 2) return "CarPlay did not come back. Unplug your iPhone or adapter and plug it in again."
+        if (full && reconnecting) return "Reconnecting CarPlay for full screen. This takes about 15 seconds. Leave your iPhone or adapter plugged in."
+        if (full && car === 1) return "Connect your iPhone or wireless adapter by USB to start CarPlay."
+        if (full) return "Opening CarPlay..."
         if (car === 2 && size !== 2) return "iPhone connected. CarPlay reconnects for full screen when you open it."
         if (car === 2) return "iPhone connected."
-        return full ? "Connect your iPhone or wireless adapter by USB, or tap Open CarPlay."
-                    : "Tap Open full screen to launch CarPlay."
+        return "Tap Open full screen to launch CarPlay."
     }
 
     Rectangle {
@@ -91,14 +83,14 @@ Item {
                 width: view.compact ? 82 : 164
                 height: width
                 x: view.compact ? 28 : (parent.width - width) / 2
-                y: view.compact ? 18 : 132
+                y: view.compact ? 18 : 212
                 smooth: true
             }
 
             Text {
                 id: title
                 x: view.compact ? 126 : 36
-                y: view.compact ? 16 : 324
+                y: view.compact ? 16 : 404
                 width: view.compact ? parent.width - 154 : parent.width - 72
                 horizontalAlignment: view.compact ? Text.AlignLeft : Text.AlignHCenter
                 text: "OnlyCarPlay"
@@ -110,7 +102,7 @@ Item {
             Text {
                 objectName: "message"
                 x: view.compact ? 126 : 40
-                y: view.compact ? 66 : 414
+                y: view.compact ? 66 : 494
                 width: view.compact ? parent.width - 154 : parent.width - 80
                 horizontalAlignment: title.horizontalAlignment
                 text: view.message
@@ -122,37 +114,32 @@ Item {
             Rectangle {
                 id: action
                 objectName: "action"
-                x: view.compact ? 28 : 36
-                width: parent.width - (view.compact ? 56 : 72)
-                height: view.compact ? 76 : 96
+                visible: view.compact
+                x: 28
+                width: parent.width - 56
+                height: 76
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: view.compact ? 20 : 36
+                anchors.bottomMargin: 20
                 radius: 16
-                enabled: !view.fault && !view.stopping && view.car > 0 && view.live !== -6 &&
-                         ((view.compact && !view.requested && !view.launching) || view.full)
-                color: !enabled ? "#263239"
-                       : view.waiting ? (press.pressed ? "#3e4e58" : "#27353e")
-                       : press.pressed ? "#cfdce2" : "#edf3f6"
+                enabled: !view.fault && !view.stopping && view.car > 0 && view.live !== -6 && !view.requested && !view.launching
+                color: !enabled ? "#263239" : press.pressed ? "#cfdce2" : "#edf3f6"
 
                 Text {
                     objectName: "label"
                     anchors.centerIn: parent
-                    text: (view.stopping || (view.compact && view.requested)) ? "Stopping..."
-                          : view.waiting ? "Cancel"
-                          : view.launching && view.compact ? "Opening..."
+                    text: view.stopping || view.requested ? "Stopping..."
+                          : view.launching ? "Opening..."
                           : view.car === 0 ? "Checking..."
-                          : !action.enabled ? "Unavailable"
-                          : view.live < 0 ? "Try now"
-                          : view.full ? "Open CarPlay" : "Open full screen"
-                    font.pixelSize: view.compact ? 28 : 32
+                          : action.enabled ? "Open full screen" : "Unavailable"
+                    font.pixelSize: 28
                     font.bold: true
-                    color: !action.enabled ? "#a9b7bf" : view.waiting ? "#ffffff" : "#0b1318"
+                    color: action.enabled ? "#0b1318" : "#a9b7bf"
                 }
 
                 MouseArea {
                     id: press
                     anchors.fill: parent
-                    onClicked: view.activate()
+                    onClicked: view.fullScreenAsked()
                 }
             }
         }
@@ -194,7 +181,7 @@ Item {
 
             MouseArea {
                 anchors.fill: parent
-                onPressed: view.command(3, ((mouseX + 1) << 16) | mouseY)
+                onPressed: view.touched(((mouseX + 1) << 16) | mouseY)
             }
         }
     }

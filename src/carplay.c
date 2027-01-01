@@ -29,7 +29,7 @@ enum {
   MESSAGE_MS = 2000
 };
 
-static volatile int wanted, in_full, active, ending, draining, phone_left;
+static volatile int wanted, in_full, active, ending, draining;
 static int shell_ready;
 static volatile int layout_pending, layout_changing, touch_pending;
 static volatile unsigned app_layout;
@@ -179,7 +179,7 @@ int carplay_take_camera_return(void)
 
 int carplay_moved_by_message(void)
 {
-  return !phone_left && GetTickCount() - message_at < MESSAGE_MS;
+  return GetTickCount() - message_at < MESSAGE_MS;
 }
 
 static void try_later(void)
@@ -317,7 +317,7 @@ static void handle_dipo_lost(void)
   into_gone();
   if (ended) {
     adapter = adapter_noted = 0;
-    active = refused = stuck = shown = phone_left = 0;
+    active = refused = stuck = shown = 0;
     camera_back = CAMERA_NONE;
     carplay_live = CARPLAY_LIVE_IDLE;
     ring_set_all_policy();
@@ -473,8 +473,7 @@ static void phone_missed(void)
 
 static void phone_leaves(void)
 {
-  phone_left = 1;
-  wanted = retry_ms = 0;
+  try_later();
   end_session(CARPLAY_LIVE_IDLE);
 }
 
@@ -589,8 +588,7 @@ static int look(u32 now)
     return 0;
   }
   polled = 1;
-  if (dipo_st.session <= 2) phone_left = 0;
-  else if (!recheck && before_poll.session <= 2) retry_ms = 0;
+  if (!recheck && dipo_st.session > 2 && before_poll.session <= 2) retry_ms = 0;
   return 1;
 }
 
@@ -1043,13 +1041,15 @@ void carplay_enable(void)
 
 void carplay_set_wanted(int on)
 {
-  if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending)) return;
-  if (on == CARPLAY_AGAIN && (phone_left || (retry_ms && GetTickCount() - retry_from < retry_ms))) return;
-  if (on != CARPLAY_AGAIN) phone_left = retry_ms = 0;
+  if (on && (wanted || !in_full || carplay_link <= 0 || carplay_stopping() || ending ||
+             (retry_ms && GetTickCount() - retry_from < retry_ms))) return;
   if (on && carplay_live < 0) carplay_live = CARPLAY_LIVE_IDLE;
-  wanted = !!on;
+  if (!on) {
+    retry_ms = 0;
+    camera_back = CAMERA_NONE;
+  }
+  wanted = on;
   factory_until = 0;
-  if (!on) camera_back = CAMERA_NONE;
   ring_wake();
 }
 
@@ -1057,7 +1057,7 @@ void carplay_set_layout(int full_view, unsigned layout)
 {
   if (full_view || layout == 2 || layout == 3) factory_until = 0;
   if (full_view && !in_full && !active && dipo_pending_echo == SAID_OTHER) dipo_pending_echo = 0;
-  if (!full_view) wanted = phone_left = retry_ms = 0;
+  if (!full_view) wanted = retry_ms = 0;
   else if (!in_full) message_at = 0;
   app_layout = layout;
   in_full = full_view;
