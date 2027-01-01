@@ -25,7 +25,7 @@ Not affiliated with Volvo Cars or Apple.
 | --- | --- | --- |
 | Ottocast Mini CP88 (CP88-TC2 and CP88-TC3) | Yes | Yes |
 | FEXIER X1 | Yes | No |
-| [CarlinKit 2026 Wireless CarPlay & Android Auto Adapter](https://www.amazon.de/dp/B0F67CP9ZD) | Yes | No |
+| [CarlinKit Mini Ultra](https://www.amazon.de/dp/B0F67CP9ZD) | Yes | No |
 | IJEUF GC6, CarlinKit Mini X, CarlinKit 4.0 (CP2A-T) | Does not connect | No |
 
 Apple Maps, Google Maps and Waze show their map on the driver display. TomTom does not, not even by cable.
