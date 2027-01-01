@@ -150,9 +150,16 @@ int song_poll(int shown, u32 now);
 void song_emergency_restore(void);
 
 extern volatile u32 menu_unknown;
+extern volatile int menu_tells_speed;
 void menu_init(void);
 void menu_begin(void);
+int menu_read(u32 at, void *to, u32 bytes);
 void menu_close(void);
+
+extern volatile int slow_on;
+void slow_init(void);
+void slow_switch(void);
+void slow_poll(u32 now);
 
 void dipo_emergency_restore(void);
 

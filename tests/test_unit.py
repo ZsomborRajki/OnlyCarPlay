@@ -64,6 +64,7 @@ STORIES = [
     "menu_unread_page", "menu_unread_chart", "menu_unread_opens", "menu_unread_says", "menu_unread_number",
     "menu_2021", "menu_2021_reversing", "menu_2021_killed", "menu_2021_other_button", "menu_2021_other_page",
     "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_no_mark", "menu_arrived", "menu_replaced", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late", "menu_starting", "menu_closing",
+    "slow", "slow_off", "slow_car_first", "slow_not", "slow_nothing", "slow_kept", "slow_refused", "slow_locked", "slow_full", "slow_late", "slow_covered", "slow_menu_ends", "slow_closing", "menu_2021_slow",
     "touchorder",
     "touchhistory",
     "library",
@@ -436,7 +437,7 @@ cluster_kind_reads = []
 running = ["DIMManager.exe", "QtArbiter.exe", "DiPO.exe", EXE, "HMIManager.exe"]
 ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try|menu\.try|song\.own))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try|menu\.try|slow-camera|song\.own))?",
     re.I,
 )
 
@@ -721,6 +722,9 @@ def on_call(_uc, at, _size, _):
             Car.signalled = True
         if files[arg(0)] == "event EVHANDLER_EVNAME_7":
             Car.woken = True
+        if files[arg(0)] == Drive.BELL:
+            assert Drive.LOCK not in held
+            soon_done.append((now + 2, Drive.serve))
         if files[arg(0)] in Dim.BELLS:
             Dim.touched += 1
             Dim.rung(files[arg(0)])
@@ -747,6 +751,9 @@ def on_call(_uc, at, _size, _):
             comes()
         if files[e] == Dim.LOCK and Dim.locked:
             Dim.refused.append(now)
+            return pause("Wait", now + ms, then=lambda: 258)
+        if files[e] == Drive.LOCK and Drive.locked:
+            Drive.refused.append((now, ms))
             return pause("Wait", now + ms, then=lambda: 258)
         if files[e][:5] == "mutex":
             held.append(files[e])
@@ -797,7 +804,7 @@ def on_call(_uc, at, _size, _):
             try:
                 if w and name.endswith("plane.try"):
                     Cluster.try_writes += 1
-                if STORY.startswith("resumed_read_only") and name.endswith("start-try") or STORY == "menu_no_mark" and name.endswith("menu.try"):
+                if STORY.startswith("resumed_read_only") and name.endswith("start-try") or STORY == "menu_no_mark" and name.endswith("menu.try") or STORY == "slow_refused" and name.endswith("slow-camera"):
                     raise OSError()
                 r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
             except OSError:
@@ -1595,7 +1602,7 @@ class Car:
     picture_delay = 200
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000,
-              "UI_FUNCDB_QUEUE_FUNCTION_14": SHARED + 0x98000}
+              "UI_FUNCDB_QUEUE_FUNCTION_14": SHARED + 0x98000, "UI_FUNCDB_QUEUE_EVENT": SHARED + 0xB0000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
     normalized = []
     at, keeps_passed = {}, False
@@ -2584,6 +2591,8 @@ class Menu:
                 cls.written.append(a)
                 uc.mem_write(a, bytes(uc.mem_read(mine, n)))
             return said
+        if a < 0x10000 or a in Drive.PLACES:
+            return Drive.reads(a, mine, n)
         cls.looks, cls.looked_at = cls.looks + 1, now
         assert not cls.unknown or not u32(cls.unknown), "the page is told of an unknown menu while it is still looked at"
         if a in cls.unread:
@@ -2668,6 +2677,60 @@ class Menu:
         "the number of an event": number_of_event, "a number of the menu": number_of_menu, "the menu tells its parts": tells_parts,
         "the menu's camera button": camera_button, "the menu opens the camera itself": opens_itself
     }
+
+
+class Drive:
+    LIMITS, SERVICE, LIMITS_AT, SERVICE_AT, AT = 0x2A3EC74, 0x2A3EEF0, 0x1D300000, 0x1D310000, 0x1D320000
+    PLACES = {LIMITS: 4, LIMITS_AT: 8, SERVICE: 4, SERVICE_AT + 8: 4, AT: 0x80}
+    QUEUE, LOCK, BELL = SHARED + 0xB0000, "mutex UI_FUNCDB_QUEUE_SYNC_EVENT", "event UI_FUNCDB_CLIENT_EVENTWAIT_NAME"
+    D, R, N = 4, 2, 3
+    speed, gear, there, limits, kind = -1, 0, True, (22000, 25000), 0x28337EC
+    looked, asked, refused, locked, reopens = [], [], [], False, None
+
+    @classmethod
+    def begin(cls):
+        w32(cls.QUEUE, 0x40010, 0x40000, 0, 0, 0)
+
+    @classmethod
+    def reads(cls, a, mine, n):
+        assert a < 0x10000 or n == cls.PLACES[a], "%d bytes at %x of the menu" % (n, a)
+        assert os.path.exists(real(HOME + "data\\slow-camera")) and props["live"], "the speed is read for nothing"
+        cls.looked.append(now)
+        if a < 0x10000:
+            return 0
+        w32(mine, *{cls.LIMITS: (cls.LIMITS_AT * cls.there,), cls.LIMITS_AT: cls.limits, cls.SERVICE: (cls.SERVICE_AT * cls.there,),
+                    cls.SERVICE_AT + 8: (cls.AT,), cls.AT: (cls.kind, *[0] * 29, cls.speed & 0xFFFFFFFF, cls.gear)}[a])
+        return 1
+
+    @classmethod
+    def serve(cls):
+        room, put_, got, state = struct.unpack("<4I", uc.mem_read(cls.QUEUE + 4, 16))
+        assert cls.LOCK not in held and room == 0x40000 and not got and put_ <= room and put_ % 4 == 0
+        words, at = struct.unpack("<%dI" % (put_ // 4), uc.mem_read(cls.QUEUE + 20, put_)), 0
+        assert state == (put_ > 0)
+
+        def text():
+            nonlocal at
+            n, at = words[at], at + 1
+            raw, at = struct.pack("<%dI" % ((n + 1) // 2), *words[at:at + (n + 1) // 2]), at + (n + 1) // 2
+            return raw[:2 * n].decode("utf-16le")
+        while at < len(words):
+            name = text(), text()
+            kind, number = words[at + 1:at + 3]
+            assert words[at] == 0 and kind == 1
+            at += 3
+            if name == ("Car", "other"):
+                continue
+            assert name == ("Camera", "ActivateStatus")
+            cls.asked.append((now, number))
+            Menu.camera_says(number)
+        w32(cls.QUEUE + 8, 0, 0, 0)
+
+    @classmethod
+    def at(cls, kmh, gear=D):
+        was, cls.speed, cls.gear = cls.speed, int(kmh * 1000), gear
+        if cls.reopens and was > 22000 >= cls.speed:
+            Menu.camera_says(1)
 
 
 class Dim:
@@ -3184,6 +3247,7 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
     if not again:
         Car.begin()
         Dim.begin()
+        Drive.begin()
         if Library.there:
             Library.server()
     if STORY.startswith(("cluster", "map_", "song", "rival_cluster", "reconnect")) or STORY in (
@@ -12432,6 +12496,253 @@ def menu_killed():
 
 
 menu_2021_reversing, menu_2021_killed = menu_reversing, menu_killed
+
+
+def slow_there(on=True):
+    icon_there()
+    Drive.at(60)
+    check("the page offers it, and it is off", props["slow"] == 0, props)
+    advance(3000)
+    check("as long as it is off, no speed is read", not Drive.looked, Drive.looked)
+    if on:
+        emit("slowAsked()")
+        check("the driver turns it on", props["slow"] == 1 and os.path.exists(real(HOME + "data\\slow-camera")), props)
+        advance(1000)
+
+
+def slow_asks(what, count=1, did=PRESSED):
+    check(what, [n for _, n in Drive.asked] == [ASK_CAMERA] * count and Menu.did == did * count, (Drive.asked, Menu.did))
+    Drive.asked.clear()
+    Menu.did.clear()
+
+
+def slow_opens(kmh=22):
+    Drive.at(60)
+    advance(1000)
+    Drive.at(kmh)
+    at = now
+    check("the camera opens over CarPlay at %s km/h" % kmh, until(camera_holds, 3000), (Drive.asked, Menu.did, props))
+    check("a good second after the car is slow", 1000 <= Drive.asked[0][0] - at <= 1500, (at, Drive.asked))
+    slow_asks("the menu presses its own camera button once")
+    looks = len(Drive.looked)
+    advance(5000)
+    check("and it stays, and no speed is read meanwhile", camera_holds() and len(Drive.looked) == looks, props)
+    Car.menu(6)
+    check("CarPlay is back after it, on the full screen", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
+    advance(3000)
+    slow_asks("still slow: it does not open again", 0)
+
+
+def slow():
+    slow_there()
+    slow_opens()
+    slow_opens(3)
+    for kmh in (24.9, 25, 22.001):
+        Drive.at(60)
+        advance(1000)
+        Drive.at(kmh)
+        advance(5000)
+        slow_asks("%s km/h is not slow yet" % kmh, 0)
+    looks = len(Drive.looked)
+    advance(10000)
+    check("the speed is read four times a second", 30 <= len(Drive.looked) - looks <= 41, len(Drive.looked) - looks)
+    emit("slowAsked()")
+    check("the driver turns it off", props["slow"] == 0 and not os.path.exists(real(HOME + "data\\slow-camera")), props)
+    Drive.looked.clear()
+    Drive.at(60)
+    advance(1000)
+    Drive.at(10)
+    advance(5000)
+    slow_asks("then it opens no more", 0)
+    check("and no speed is read", not Drive.looked, Drive.looked)
+
+
+def slow_off():
+    slow_there(False)
+    Drive.at(10)
+    advance(5000)
+    slow_asks("whoever does not turn it on gets nothing of it", 0)
+    check("also no look at the car's menu", not Drive.looked and props["live"] == 2 and pinch_tap(), (Drive.looked, props))
+
+
+def slow_car_first():
+    slow_there()
+    Drive.reopens = True
+    Drive.at(60)
+    advance(1000)
+    Drive.at(20)
+    camera_comes()
+    check("the car opens its camera itself", Menu.did == ["opens it itself"] and not Drive.asked, (Menu.did, Drive.asked))
+    Menu.did.clear()
+    advance(5000)
+    slow_asks("the app asks for no second one", 0)
+    Drive.reopens = False
+    slow_opens()
+
+
+def slow_not():
+    slow_there()
+    Drive.at(20)
+    advance(600)
+    Drive.at(23)
+    advance(3000)
+    slow_asks("slow for a moment only: it stays closed", 0)
+    Drive.at(30)
+    for gear in (Drive.N, Drive.R, 0):
+        Drive.at(10, gear)
+        advance(3000)
+        slow_asks("not in a forward gear: it stays closed", 0)
+    emit("slowAsked()")
+    advance(500)
+    emit("slowAsked()")
+    Drive.at(10)
+    advance(3000)
+    slow_asks("turned on while slow: it waits for the next time", 0)
+    Drive.at(-0.001)
+    advance(3000)
+    Drive.at(10)
+    advance(3000)
+    slow_asks("no speed is known for a while: that is not fast", 0)
+    for limits, kind, what in (((22000, 25000), 0x28337F0, "something else stands where the speed should be"), ((0, 0), 0x28337EC, "no limits are known"),
+                               ((25000, 22000), 0x28337EC, "the limits make no sense")):
+        Drive.at(60)
+        Drive.kind = 0
+        advance(1000)
+        Drive.limits, Drive.kind = limits, kind
+        advance(6000)
+        Drive.looked.clear()
+        advance(10000)
+        check("%s: it looks again every five seconds only" % what, len(Drive.looked) <= 10, len(Drive.looked))
+        Drive.at(10)
+        advance(3000)
+        slow_asks("and the camera stays closed", 0)
+    check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
+
+
+def slow_nothing():
+    Menu.opens = False
+    slow_there()
+    Drive.at(10)
+    advance(20000)
+    slow_asks("the camera does not come: it is asked for once, however long the car is slow")
+    check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
+
+
+def slow_kept():
+    slow_there()
+    for killed in (False, True):
+        Car.unplug()
+        advance(3000)
+        relaunch(killed=killed)
+        place(4)
+        Car.connect()
+        live()
+        advance(3000)
+        check("the next start remembers it", props["slow"] == 1, props)
+        slow_opens()
+    emit("slowAsked()")
+    relaunch()
+    place(4)
+    advance(5000)
+    check("and also that it was turned off", props["slow"] == 0, props)
+
+
+def slow_refused():
+    slow_there(False)
+    emit("slowAsked()")
+    check("the choice cannot be kept: it stays off", props["slow"] == 0, props)
+
+
+def slow_locked():
+    slow_there()
+    Drive.locked = True
+    Drive.at(10)
+    advance(4000)
+    slow_asks("the car holds its queue: nothing is written", 0)
+    check("no wait is long", Drive.refused and all(ms <= 20 for _, ms in Drive.refused), Drive.refused)
+    check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
+    Drive.locked = False
+    check("then the camera opens", until(camera_holds, 3000), (Drive.asked, props))
+    slow_asks("once")
+
+
+def slow_full():
+    slow_there()
+    w32(Drive.QUEUE + 8, 0x40000 - 56, 0, 1)
+    was = bytes(uc.mem_read(Drive.QUEUE, 0x40020))
+    Drive.at(10)
+    advance(4000)
+    check("no room in the car's queue: not a byte of it changes", bytes(uc.mem_read(Drive.QUEUE, 0x40020)) == was)
+    other = [3, 0x610043, 0x72, 5, 0x74006F, 0x650068, 0x72, 0, 1, 7]
+    w32(Drive.QUEUE + 20, *other)
+    w32(Drive.QUEUE + 8, 4 * len(other), 0, 1)
+    check("behind an event of the car there is: the camera opens", until(camera_holds, 3000), (Drive.asked, props))
+    slow_asks("once")
+
+
+def slow_late():
+    Drive.there = False
+    slow_there()
+    Drive.at(10)
+    advance(3000)
+    slow_asks("the car's camera service is not up yet: nothing opens", 0)
+    Drive.there = True
+    advance(6000)
+    slow_asks("nor when it comes while the car is slow", 0)
+    slow_opens()
+
+
+def slow_covered():
+    slow_there()
+    Car.menu(1)
+    advance(1000)
+    Drive.at(10)
+    looks = len(Drive.looked)
+    advance(3000)
+    check("a call is over CarPlay: no speed is read", len(Drive.looked) == looks and props["covered"] == 1, props)
+    Car.menu(6)
+    check("CarPlay is back", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
+    advance(3000)
+    slow_asks("and the camera does not open late", 0)
+    slow_opens()
+
+
+def slow_menu_ends():
+    slow_there()
+    advance(11000)
+    Menu.ends()
+    Menu.starts()
+    advance(1000)
+    looks = len(Drive.looked)
+    Drive.at(10)
+    advance(4000)
+    check("the menu is away: nothing is read and nothing is asked", len(Drive.looked) == looks and not Drive.asked, (Drive.looked[looks:], Drive.asked))
+    Drive.at(60)
+    running.append("HMIManager.exe")
+    check("the next one is led", until(Menu.led, 11000))
+    advance(6000)
+    slow_opens()
+
+
+def slow_closing():
+    slow_there()
+    Drive.at(10)
+    advance(1000)
+    host_quit()
+    advance(4000)
+    check("the app ends as the car slows down: nothing is left behind", exit_state.get("rc") == 0 and not Menu.led() and Drive.LOCK not in held, exit_state)
+    check("and the car's queue is empty", u32(Drive.QUEUE + 8) == 0 and len(Drive.asked) < 2, Drive.asked)
+
+
+def menu_2021_slow():
+    icon_there()
+    Drive.at(60)
+    check("another menu: the page does not offer it", props["slow"] == -1, props)
+    emit("slowAsked()")
+    advance(1000)
+    Drive.at(10)
+    advance(3000)
+    check("and no speed is read", props["slow"] == -1 and not Drive.looked and not Drive.asked, (props, Drive.looked))
 
 
 def menu_ends():

@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 
 PKG = str(Path(__file__).resolve().parents[1] / "build" / "onlycarplay" / "pkg")
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
-warnings, failed, touches, full = [], [], [], []
+warnings, failed, touches, full, slow = [], [], [], [], []
 
 
 def broken(*what):
@@ -53,6 +53,7 @@ def part(name, among=None):
 
 root.touched.connect(touches.append)
 root.fullScreenAsked.connect(lambda: full.append(1))
+root.slowAsked.connect(lambda: slow.append(1))
 
 
 def tell(**values):
@@ -238,6 +239,27 @@ tell(live=2, size=2, requested=1, pictureHeight=856)
 check("and never over CarPlay", not part("camera").isVisible())
 tell(live=0, requested=0, pictureHeight=0, unknownMenu=0)
 check("and nothing for the known one", not part("camera").isVisible())
+
+place(3)
+check("no camera switch before the car's menu is known", not part("slow").isVisible())
+for car in (1, 2):
+    for on in (0, 1):
+        tell(car=car, slow=on)
+        look("slow-%d-%d" % (car, on))
+        check("the tile has the camera switch (%d, %d)" % (car, on), part("slow").isVisible() and
+              (part("knob").childItems()[0].x() > 20) == bool(on) and
+              part("message").mapRectToScene(part("message").boundingRect()).bottom() <= part("slow").mapRectToScene(part("slow").boundingRect()).top() and
+              part("slow").y() + part("slow").height() < part("action").y())
+        tap("slow")
+        check("a tap on it asks for the other choice, and for nothing else", slow == [1] and not full and not touches, (slow, full, touches))
+        slow.clear()
+place(4)
+tell(live=2, size=2, requested=1, pictureHeight=856)
+check("and it is never over CarPlay", not part("slow").isVisible())
+tell(live=0, requested=0, pictureHeight=0)
+look("slow-full")
+check("nor on the full page", not part("slow").isVisible())
+tell(slow=-1)
 
 tell(live=0, car=-3)
 place(4)

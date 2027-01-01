@@ -4,37 +4,39 @@
 static_assert(sizeof(QByteArrayData) == 16, "");
 
 static const struct {
-  QByteArrayData data[11];
-  char chars[87];
+  QByteArrayData data[12];
+  char chars[94];
 } shell_strings = {
   {
-    { -1, 5, 0, 11 * 16 - 0 * 16 + 0 },
-    { -1, 6, 0, 11 * 16 - 1 * 16 + 6 },
-    { -1, 0, 0, 11 * 16 - 2 * 16 + 13 },
-    { -1, 5, 0, 11 * 16 - 3 * 16 + 14 },
-    { -1, 9, 0, 11 * 16 - 4 * 16 + 20 },
-    { -1, 6, 0, 11 * 16 - 5 * 16 + 30 },
-    { -1, 9, 0, 11 * 16 - 6 * 16 + 37 },
-    { -1, 6, 0, 11 * 16 - 7 * 16 + 47 },
-    { -1, 10, 0, 11 * 16 - 8 * 16 + 54 },
-    { -1, 7, 0, 11 * 16 - 9 * 16 + 65 },
-    { -1, 13, 0, 11 * 16 - 10 * 16 + 73 },
+    { -1, 5, 0, 12 * 16 - 0 * 16 + 0 },
+    { -1, 6, 0, 12 * 16 - 1 * 16 + 6 },
+    { -1, 0, 0, 12 * 16 - 2 * 16 + 13 },
+    { -1, 5, 0, 12 * 16 - 3 * 16 + 14 },
+    { -1, 9, 0, 12 * 16 - 4 * 16 + 20 },
+    { -1, 6, 0, 12 * 16 - 5 * 16 + 30 },
+    { -1, 9, 0, 12 * 16 - 6 * 16 + 37 },
+    { -1, 6, 0, 12 * 16 - 7 * 16 + 47 },
+    { -1, 10, 0, 12 * 16 - 8 * 16 + 54 },
+    { -1, 7, 0, 12 * 16 - 9 * 16 + 65 },
+    { -1, 13, 0, 12 * 16 - 10 * 16 + 73 },
+    { -1, 6, 0, 12 * 16 - 11 * 16 + 87 },
   },
-  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onTouched\0onDraw\0frameReady\0onFrame\0onInvalidated"
+  "Shell\0onWill\0\0onDid\0onSwapped\0onFull\0onTouched\0onDraw\0frameReady\0onFrame\0onInvalidated\0onSlow"
 };
 
 static const unsigned shell_meta_data[] = {
-  7, 0, 0, 0, 9, 14, 0, 0, 0, 0, 0, 0, 0, 1,
-  8, 0, 59, 2, 0x06,
-  1, 0, 60, 2, 0x0a,
-  3, 0, 61, 2, 0x0a,
-  4, 0, 62, 2, 0x0a,
-  5, 0, 63, 2, 0x0a,
-  6, 0, 64, 2, 0x0a,
-  7, 0, 65, 2, 0x0a,
-  9, 0, 66, 2, 0x0a,
-  10, 0, 67, 2, 0x0a,
-  43, 43, 43, 43, 43, 43, 43, 43, 43,
+  7, 0, 0, 0, 10, 14, 0, 0, 0, 0, 0, 0, 0, 1,
+  8, 0, 64, 2, 0x06,
+  1, 0, 65, 2, 0x0a,
+  3, 0, 66, 2, 0x0a,
+  4, 0, 67, 2, 0x0a,
+  5, 0, 68, 2, 0x0a,
+  6, 0, 69, 2, 0x0a,
+  7, 0, 70, 2, 0x0a,
+  9, 0, 71, 2, 0x0a,
+  10, 0, 72, 2, 0x0a,
+  11, 0, 73, 2, 0x0a,
+  43, 43, 43, 43, 43, 43, 43, 43, 43, 43,
   0
 };
 
@@ -147,8 +149,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 9) shell_metacall(this, c, id, a);
-      id -= 9;
+      if (id < 10) shell_metacall(this, c, id, a);
+      id -= 10;
     }
     return id;
   }
@@ -156,7 +158,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_RECONNECTING, P_FAULT, P_UNKNOWN_MENU,
+    P_LAUNCHING, P_RECONNECTING, P_FAULT, P_UNKNOWN_MENU, P_SLOW,
     P_COUNT
   };
 
@@ -251,6 +253,12 @@ public:
     touch_on_press(*(u32 *)a[1]);
   }
 
+  void onSlow()
+  {
+    slow_switch();
+    syncSlow();
+  }
+
   void begin()
   {
     loaded = true;
@@ -321,6 +329,8 @@ private:
     setProp(P_PIC_H, "pictureHeight", shown_key ? carplay_h : 0);
     view->quickWindow()->update();
   }
+
+  void syncSlow() { setProp(P_SLOW, "slow", menu_tells_speed ? slow_on : -1); }
 
   void resetTileSettle()
   {
@@ -539,6 +549,7 @@ private:
     setProp(P_CAR, "car", carplay_link);
     setProp(P_SIZE, "size", carplay_size);
     setProp(P_UNKNOWN_MENU, "unknownMenu", (int)menu_unknown);
+    syncSlow();
     setProp(P_LIVE, "live", carplay_live);
   }
 
@@ -598,6 +609,7 @@ static void shell_metacall(QObject *o, QMetaObject::Call c, int id, void **a)
   else if (id == 6) s->onDraw();
   else if (id == 7) s->onFrame();
   else if (id == 8) gl_view_invalidate();
+  else if (id == 9) s->onSlow();
 }
 
 static Shell *active_shell;
@@ -659,6 +671,7 @@ bool shell_attach_qml(Shell *shell)
   if (!root) return false;
   bool ok = connect_sig(root, "2fullScreenAsked()", shell, "1onFull()");
   ok &= connect_sig(root, "2touched(int)", shell, "1onTouched()");
+  ok &= connect_sig(root, "2slowAsked()", shell, "1onSlow()");
   if (!ok) return false;
   shell->begin();
   return true;

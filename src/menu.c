@@ -67,6 +67,7 @@ static const struct { u32 handler, handler_sum, button, button_sum; } KNOWN[] = 
 };
 
 volatile u32 menu_unknown;
+volatile int menu_tells_speed;
 static sys_lock lock;
 static HANDLE menu;
 static wchar_t mark[320];
@@ -95,6 +96,7 @@ static int find(u32 *place)
       continue;
     }
     menu_unknown = 0;
+    menu_tells_speed = !i;
     place[HANDLER] = handler + 0x18C;
     place[HANDLER_ENDS] = handler + 0xC94;
     place[CAMERA_BUTTON] = button;
@@ -170,6 +172,15 @@ void menu_begin(void)
 {
   static int begun;
   if (!begun) begun = sys_spawn_thread(menu_thread, 64 * 1024, 253);
+}
+
+int menu_read(u32 at, void *to, u32 bytes)
+{
+  if (!ours) return 0;
+  sys_lock_enter(&lock);
+  int read = ours && dipo_read_process(menu, at, to, bytes);
+  sys_lock_leave(&lock);
+  return read;
 }
 
 void menu_close(void)

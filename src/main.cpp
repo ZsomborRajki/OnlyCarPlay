@@ -85,6 +85,7 @@ extern "C" int ihu_main(void)
     return 0;
   }
   menu_init();
+  slow_init();
   carplay_enable();
   int failed = QGuiApplication::exec();
   u32 start = GetTickCount();

@@ -997,6 +997,7 @@ static DWORD carplay_worker(void *unused)
     pinch_poll(now);
     map_poll(now);
     reconnect_poll(now);
+    slow_poll(now);
     if (!guard_usb(now)) continue;
     if (polled) {
       if ((!active || carplay_busy) && carplay_link > 0 && !ending && !carplay_fault()) offer_sizes();

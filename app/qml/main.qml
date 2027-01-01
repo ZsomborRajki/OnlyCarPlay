@@ -22,9 +22,11 @@ Item {
     property int launching: 0
     property int fault: 0
     property int unknownMenu: 0
+    property int slow: -1
 
     signal fullScreenAsked()
     signal touched(int at)
+    signal slowAsked()
 
     property bool compact: layoutState === 3
     property bool full: layoutState === 4 && safeX === 10 && safeY === 56 && safeWidth === 748 && safeHeight === 856
@@ -124,6 +126,52 @@ Item {
                 color: "#b8cbd4"
                 wrapMode: Text.WordWrap
                 font.pixelSize: view.compact ? 20 : 24
+            }
+
+            Item {
+                objectName: "slow"
+                visible: view.compact && view.slow >= 0
+                x: 28
+                width: parent.width - 56
+                height: 76
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 108
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: knob.left
+                    anchors.rightMargin: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Open the camera when I slow down"
+                    color: "#ffffff"
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 26
+                }
+
+                Rectangle {
+                    id: knob
+                    objectName: "knob"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 92
+                    height: 52
+                    radius: 26
+                    color: view.slow === 1 ? "#edf3f6" : "#263239"
+
+                    Rectangle {
+                        x: view.slow === 1 ? parent.width - width - 6 : 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40
+                        height: 40
+                        radius: 20
+                        color: view.slow === 1 ? "#0b1318" : "#a9b7bf"
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: view.slowAsked()
+                }
             }
 
             Rectangle {
