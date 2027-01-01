@@ -21,8 +21,6 @@ Not affiliated with Volvo Cars or Apple.
 | Camera icon in CarPlay that opens the car's camera | Cable and wireless adapter, with a 360° camera |
 | CarPlay returns after calls and messages of the car | Not confirmed yet |
 
-Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0, except those with the adapters below. They were reported from a 2019 XC90 and a 2020 XC60 ([#185](https://github.com/ZsomborRajki/OnlyCarPlay/issues/185), [#188](https://github.com/ZsomborRajki/OnlyCarPlay/issues/188)).
-
 | Wireless adapter (USB-C) | CarPlay | Map on the driver display |
 | --- | --- | --- |
 | Ottocast Mini CP88 (CP88-TC2 and CP88-TC3) | Yes | Yes |
