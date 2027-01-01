@@ -77,7 +77,7 @@ STORIES = [
     "pendingresetinputunplug", "pendingresetgap",
     "pendingresetunplug", "steadyreleased", "steadychanged",
     "pendingoverlap", "pendingexhausted", "steadyprevious",
-    "unheard_home", "unheard_full", "unheard_zero", "crossing_home", "crossing_full",
+    "unheard_home", "unheard_full", "unheard_zero", "unheard_first", "unheard_exit", "crossing_home", "crossing_full",
     "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "homerace", "unplugthread", "abandoned", "slowexit",
     "call_left", "call_left_asked", "call_left_rival", "call_left_ended", "call_left_unknown", "call_slow",
@@ -7964,6 +7964,35 @@ def unheard_zero():
     advance(3000)
     check("an answer of 0 in the queue is not the camera, and the car has its screen back", Car.says == [3, 6], Car.says)
     check_clean_exit()
+
+
+def unheard_first():
+    connected()
+    Car.busy = now + 1500
+    Car.menu(0)
+    advance(5000)
+    check("nor by the first word after the start", not Car.says and Car.word() == 0 and props["covered"] == 1 and not props["pictureHeight"],
+          (Car.says, Car.word(), props))
+    Car.menu(6)
+    after_cover()
+
+
+def unheard_exit():
+    start(wait_ms=900)
+    requests.clear()
+    place(4)
+    advance(600)
+    Car.menu(3)
+    advance(100)
+    Car.connect()
+    live()
+    advance(3000)
+    Car.busy = now + 200
+    Car.menu(0)
+    host_quit()
+    advance(5000)
+    check("the iPhone does not keep the screen when the app ends at that moment", exit_state.get("rc") == 0 and exit_state["owner"] != 3
+          and not exit_state["stream"] and exit_state["size"] == Car.UNIT, (Car.says, exit_state))
 
 
 def crossing():
