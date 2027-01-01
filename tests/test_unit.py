@@ -58,6 +58,7 @@ STORIES = [
     "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
+    "sound_missed", "sound_answered", "sound_radio", "sound_other_waits", "sound_unplug", "sound_closed", "sound_refused", "sound_restart", "sound_new_dipo", "sound_update",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
     "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_piece",
     "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_no_mark", "menu_arrived", "menu_replaced", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late", "menu_starting", "menu_closing",
@@ -342,6 +343,7 @@ def run(t, result=None):
         uc.ctl_flush_tb()
     if t.foreign:
         protect_app(UC_PROT_NONE)
+        Sound.code(True)
     try:
         uc.emu_start(t.pc, BACK)
     except UcError as e:
@@ -350,6 +352,7 @@ def run(t, result=None):
     finally:
         if t.foreign:
             protect_app(UC_PROT_ALL)
+            Sound.code(False)
         if t.observe_reads:
             uc.hook_del(hook)
             uc.ctl_flush_tb()
@@ -1142,7 +1145,10 @@ def on_call(_uc, at, _size, _):
             if STORY == "claimbounce" and a == 0xC2ADC and size == 4 and u32(arg(2)) == 0:
                 Car.said(3)
             Car.mem[a:a + size] = uc.mem_read(arg(2), size)
-            Car.written.append((a, size))
+            if a == Sound.SLOT:
+                assert size == 4 and Library.ROOM <= u32(arg(2)) < Library.END
+            else:
+                Car.written.append((a, size))
             if STORY == "readverify" and a == Car.THREAD + 0xF0:
                 Car.blocked_read, Car.failed_reads = a, 1
             w32(arg(4), size)
@@ -1618,6 +1624,9 @@ class Car:
         for a, name in ((0xC18A4, "??1NString@@UAA@XZ"), (0xC1948, "??0NString@@QAA@PB_W@Z"),
                         (0xC1B20, "?PostChartEventInt@UI_ServiceUtility@@QAAXABVNString@@HW4UI_FUNCDB_EVENTTYPE@@@Z")):
             c.put(a, stub(name))
+        c.put(Sound.SLOT, stub("?Wait@NWaitObject@@QBAHK@Z"))
+        c.put(0xD03A4, Sound.IS)
+        c.put(Sound.IS + 0x44, 2, 0, 0)
         c.put(c.SCREEN + 0x58, 6)
         c.put(c.CLIENT_PTR, c.CLIENT)
         c.put(c.SESSION, 1)
@@ -2818,7 +2827,94 @@ class Song:
         Car.mem[cls.MANAGER + 0x2D] = how
 
 
+class Sound:
+    SLOT, IS, WAIT, WAITS_FROM, CARPLAY, RADIO = 0xC1958, 0x20A000, 0x20B000, 0x18C0C, 0x5D, 0x11
+    there = signalled = waits = False
+    asked, apps = 0, {}
+    told, goes, spans = [], [], []
+
+    @classmethod
+    def code(cls, there):
+        if not cls.there:
+            return
+        for at, words in ((0x21DF4, (0xE51FF004, stub("the source is"))), (0x21BB8, (0xE51FF004, stub("the sound starts"))),
+                          (cls.WAITS_FROM, (0xE59FE004, 0xE59FF004, 0, BACK | 1, stub("the sound goes on")))):
+            if there:
+                uc.mem_protect(at & ~0xFFF, 0x1000, UC_PROT_ALL)
+                cls.apps[at] = bytes(uc.mem_read(at, 4 * len(words)))
+                w32(at, *words)
+            else:
+                uc.mem_write(at, cls.apps[at])
+        uc.ctl_flush_tb()
+
+    @classmethod
+    def wait(cls):
+        cls.spans.append(arg(1))
+        its = arg(0) == cls.WAIT
+
+        def end():
+            got = its and cls.signalled
+            cls.signalled &= not got
+            return int(got)
+        pause("sound", now + arg(1), lambda: its and cls.signalled, end)
+
+    @classmethod
+    def source(cls, zone, source):
+        assert zone == 1
+        Car.put(cls.IS + 0x44, 1 if source == cls.CARPLAY else 2)
+        Car.put(cls.IS + 0x4C, source)
+
+    @classmethod
+    def starts(cls, zone, source):
+        assert (zone, source) == (1, cls.CARPLAY)
+        if cls.waits:
+            cls.signalled = True
+        else:
+            Car.put(cls.IS + 0x44, 1)
+
+    @classmethod
+    def says(cls, what):
+        assert current.foreign
+        cls.told.append((what.__name__, round(now - cls.asked)))
+        what(arg(1), arg(2))
+        return 0
+
+    @classmethod
+    def went_on(cls):
+        cls.goes.append((round(now - cls.asked), arg(0)))
+        cls.waits = False
+
+    @classmethod
+    def play(cls, *car):
+        cls.there, cls.waits, cls.signalled, cls.asked = True, True, False, now
+        for after, what, source in car:
+            soon_done.append((now + after, lambda what=what, source=source: what(1, source)))
+        cls.enter(cls.WAIT, 15000, cls.WAITS_FROM)
+
+    @classmethod
+    def enter(cls, what, ms, lr):
+        t = Thread(Car.get(cls.SLOT), (what, ms), "the sound")
+        uc.context_restore(t.ctx)
+        uc.reg_write(UC_ARM_REG_LR, lr)
+        t.ctx, t.foreign = uc.context_save(), True
+        threads.append(t)
+
+    @classmethod
+    def heard(cls):
+        was = cls.goes[:], cls.told[:], cls.spans[:]
+        for seen in (cls.goes, cls.told, cls.spans):
+            seen.clear()
+        return was
+
+    @classmethod
+    def same(cls, wanted):
+        got = cls.heard()
+        return got == wanted, got
+
+
 Library.CALLS.update({
+    "?Wait@NWaitObject@@QBAHK@Z": Sound.wait, "the source is": lambda: Sound.says(Sound.source),
+    "the sound starts": lambda: Sound.says(Sound.starts), "the sound goes on": Sound.went_on,
     "accept": Library.accept, "select": Library.select, "recv": Library.recv, "closesocket": Library.closesocket,
     "ioctlsocket": lambda: 0, "VirtualAllocEx": Library.allocate, "FlushInstructionCache": lambda: 1,
 })
@@ -11916,6 +12012,146 @@ def camera_comes():
     Car.menu(6)
     check("and CarPlay after it", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
     advance(1000)
+
+
+MISSED = [(4000, 1)], [("source", 4000), ("starts", 4000)], [4000, 11000]
+
+
+def sound_on():
+    library_on()
+    library_phone()
+
+
+def sound_missed():
+    sound_on()
+    Sound.play()
+    advance(20000)
+    check("the car does not answer: music starts after 4 s, with the car's own two messages", *Sound.same(MISSED))
+    check("the sound is CarPlay's from then on", Car.get(Sound.IS + 0x44) == 1)
+    check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
+
+
+def sound_answered():
+    sound_on()
+    for what, source, starts, goes in (("at once", 7, 551, (551, 1)), ("late", 7, 12000, (12000, 1)),
+                                       ("just in time", 3990, 4400, (4400, 1)), ("but never starts", 7, 99000, (15000, 0))):
+        Car.put(Sound.IS + 0x44, 2, 0, 0)
+        Sound.play((source, Sound.source, Sound.CARPLAY), (starts, Sound.starts, Sound.CARPLAY))
+        advance(20000)
+        got = Sound.heard()
+        check("the car answers %s: it goes as the car has it" % what, got[:2] == ([goes], []), got)
+
+
+def sound_radio():
+    sound_on()
+    Sound.play((1000, Sound.source, Sound.RADIO))
+    advance(20000)
+    got = Sound.heard()
+    check("the radio is chosen meanwhile: nothing is said", got[:2] == ([(15000, 0)], []), got)
+    Sound.play()
+    advance(20000)
+    got = Sound.heard()
+    check("the radio plays and the car does not answer: nothing is said", got[:2] == ([(15000, 0)], []), got)
+
+
+def sound_other_waits():
+    sound_on()
+    Sound.there = True
+    Sound.enter(Sound.WAIT + 0x100, 15000, BACK | 1)
+    Sound.enter(Sound.WAIT, 10000, BACK | 1)
+    advance(20000)
+    got = Sound.heard()
+    check("every other wait is the car's own", got == ([], [], [15000, 10000]), got)
+
+
+def sound_unplug():
+    sound_on()
+    Sound.play()
+    advance(1000)
+    Car.unplug()
+    advance(20000)
+    check("the iPhone leaves meanwhile: it ends as well", *Sound.same(MISSED))
+    library_phone()
+    check("and the next one plays", props["live"] == 2 and pinch_tap(), props)
+
+
+def sound_closed():
+    sound_on()
+    Sound.play()
+    advance(1000)
+    host_quit()
+    advance(20000)
+    check("the app ends meanwhile, and music starts", *Sound.same(MISSED))
+    check("and it ended well", exit_state.get("rc") == 0, exit_state)
+
+
+def sound_refused():
+    Car.blocked_write = Sound.SLOT
+    sound_on()
+    check("the place cannot be written yet", Car.get(Sound.SLOT) < Library.LIB or Car.get(Sound.SLOT) >= Library.END)
+    Car.unplug()
+    advance(1000)
+    Car.blocked_write = None
+    check("it is tried again", until(lambda: Library.ROOM <= Car.get(Sound.SLOT) < Library.END, 3000), hex(Car.get(Sound.SLOT)))
+    Sound.play()
+    advance(20000)
+    check("and music starts", *Sound.same(MISSED))
+
+
+def sound_restart():
+    sound_on()
+    leads = Car.get(Sound.SLOT)
+    for killed in (False, True):
+        relaunch(killed=killed)
+        place(4)
+        advance(1500)
+        check("the next start of the app finds it there", Car.get(Sound.SLOT) == leads and Library.ROOM <= leads < Library.END, hex(leads))
+        Car.put(Sound.IS + 0x44, 2, 0, 0)
+        Sound.play()
+        advance(20000)
+        check("and music starts", *Sound.same(MISSED))
+    other = Library.LIB + 0x1234
+    Car.put(Sound.SLOT, other)
+    relaunch()
+    place(4)
+    advance(1500)
+    check("where it leads elsewhere, the app leaves it alone", Library.hooked() and Car.get(Sound.SLOT) == other, hex(Car.get(Sound.SLOT)))
+
+
+def sound_new_dipo():
+    sound_on()
+    Sound.play()
+    advance(1000)
+    Car.ends()
+    advance(3000)
+    Car.starts()
+    check("the next DiPO.exe gets it as well", until(lambda: Library.ROOM <= Car.get(Sound.SLOT) < Library.END, 20000), hex(Car.get(Sound.SLOT)))
+    Sound.heard()
+    Sound.play()
+    advance(20000)
+    check("and music starts", *Sound.same(MISSED))
+
+
+def sound_update():
+    sound_on()
+    Car.unplug()
+    advance(1500)
+    leads, old = Car.get(Sound.SLOT), Map.block
+    w32(old, u32(old) - 1)
+    relaunch()
+    place(4)
+    check("the next version leads it", until(lambda: Car.get(Sound.SLOT) != leads, 3000) and u32(old) != u32(Car.get(Sound.SLOT) & ~0xFFFF), hex(leads))
+    Sound.play()
+    advance(20000)
+    got = Sound.heard()
+    check("and music starts once", got[:2] == MISSED[:2], got)
+    for what, car, goes in (("the radio is chosen", [(1000, Sound.source, Sound.RADIO)], (15000, 0)),
+                            ("the car is slow", [(7, Sound.source, Sound.CARPLAY), (12000, Sound.starts, Sound.CARPLAY)], (12000, 1))):
+        Car.put(Sound.IS + 0x44, 2, 0, 0)
+        Sound.play(*car)
+        advance(20000)
+        got = Sound.heard()
+        check(what + ": neither of the two versions says anything", got[:2] == ([goes], []), got)
 
 
 def menu_passes():

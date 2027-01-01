@@ -8,6 +8,7 @@
 #define LIB(name, ...) (((u32 (*)())PLACE(name))(__VA_ARGS__))
 #define DO(name, ...) (((u32 (*)())p->does[DO_##name])(__VA_ARGS__))
 #define CAR(name, ...) (((u32 (*)())value(p, DIPO_##name, 0))(__VA_ARGS__))
+#define TELL(name, ...) (((void (*)())DIPO_##name)(__VA_ARGS__))
 #define WORD(at) (*(volatile u32 *)(at))
 #define FIONBIO 0x8004667Eu
 #define BARRIER() __asm__ volatile("dmb ish" ::: "memory")
@@ -66,6 +67,7 @@ enum {
 
 enum { NO_MEANING = 4, PHONE_AWAITED = 2, SETTINGS_SIZES = 0x60, FULL_MM = 153, STOCK_MM = 86 };
 enum { ALREADY_THERE = 183, NOT_YET = 258 };
+enum { SOUND_TOLD = 0x4C, MAIN = 1, CARPLAY = 0x5D, MISSED_MS = 4000 };
 enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000, TAP_MS = 2000 };
 
 typedef struct { u32 finger, time, down, x, y; } touch;
@@ -539,4 +541,19 @@ HOOK(inside_tap)
   CAR(TEXT_END, event);
   CAR(TEXT_END, service + 2);
   return 0;
+}
+
+HOOK(inside_wait)
+{
+  u32 is = r[0];
+  if (r[KEPT_LR] != DIPO_SOUND_WAITS) return p->waits;
+  r[0] = ((u32 (*)())p->waits)(is, MISSED_MS);
+  if (r[0]) return 0;
+  if (!value(p, value(p, DIPO_SOUND, 0) + SOUND_TOLD, 1)) {
+    TELL(SOURCE, 0, MAIN, CARPLAY);
+    TELL(START, 0, MAIN, CARPLAY);
+  }
+  r[0] = is;
+  r[1] -= MISSED_MS;
+  return p->waits;
 }
