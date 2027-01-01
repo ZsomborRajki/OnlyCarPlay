@@ -73,6 +73,7 @@ STORIES = [
     "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
+    "call_left", "call_left_asked", "call_slow",
     "steadypoll", "camerapollsize",
     "camerapollmedia",
     "guardretry", "cameratouch",
@@ -6687,6 +6688,57 @@ def unpluginput():
 
 unplugpending = unpluginput
 unplugstream = unplugread = unplugreplace = unplugnewscreen = unplugconnected = unpluginput
+
+
+def unended_call():
+    w32(Car.QUEUE + 16, 4)
+    Car.waits, Car.signalled = True, False
+
+
+def call_left():
+    start(before=unended_call)
+    place(4)
+    advance(1000)
+    check("an answer that was given just now is left to its caller", Car.waits and u32(Car.QUEUE + 16) == 4)
+    advance(2500)
+    check("DiPO.exe does not wait for a caller that is gone", not Car.waits and u32(Car.QUEUE + 16) == 0,
+          (Car.waits, u32(Car.QUEUE + 16)))
+    Car.connect()
+    live()
+    advance(1000)
+    check("and CarPlay works", Car.says == [3] and tap(), (Car.says, props))
+
+
+def call_left_asked():
+    def left():
+        w32(Car.QUEUE + 8, 8, 0, 1, 0, 6)
+        Car.woken = True
+    start(before=left)
+    place(4)
+    advance(3500)
+    check("DiPO.exe answers a caller that is gone, and does not wait for it", Car.says == [6] and not Car.waits and
+          u32(Car.QUEUE + 16) == 0, (Car.says, Car.waits, u32(Car.QUEUE + 16)))
+    Car.connect()
+    live()
+
+
+def call_slow():
+    seen = []
+
+    def begins():
+        unended_call()
+        soon_done.append((now + 1900, ends))
+
+    def ends():
+        seen.append((u32(Car.QUEUE + 16), Car.signalled))
+        w32(Car.QUEUE + 16, 0)
+        Car.signalled = True
+    start(before=begins)
+    place(4)
+    advance(2500)
+    check("a call that the menu ends itself is left alone", seen == [(4, False)], seen)
+    Car.connect()
+    live()
 
 
 def abandoned():
