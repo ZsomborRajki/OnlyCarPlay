@@ -470,7 +470,7 @@ class Direct:
     wait_failure = STORY == "direct_wait_failure"
     destroy_sync_failures = {"direct_destroy_sync_once": 1, "direct_destroy_sync_stuck": -1}.get(STORY, 0)
     draw_failure = False
-    gl_error = link_error = draw_errors = rejected_imports = context_losses = 0
+    gl_error = link_error = draw_errors = rejected_imports = context_losses = longest_wait = 0
 
     @classmethod
     def is_gpu_pending(cls, addr):
@@ -1458,6 +1458,7 @@ def on_call(_uc, at, _size, _):
         r = 0 if Direct.sync_failure and Direct.images else Direct.create_sync(arg(0))
     elif n == "eglClientWaitSyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
+        Direct.longest_wait = max(Direct.longest_wait, arg(3) | arg(4) << 32)
         r = 0 if Direct.wait_failure else (0x30F6 if Direct.is_sync_signaled(arg(1)) else 0x30F5)
     elif n == "eglDestroySyncKHR":
         assert arg(0) == 0xE610 and arg(1) in Direct.syncs
@@ -14286,6 +14287,7 @@ def direct():
     check("zero-copy writes no direct marker files",
           not ({"direct.good", "direct.try", "direct.try2", "direct.bad"} & data_files()), data_files())
     check("OMX never overwrites a direct buffer still on screen", not Direct.overwrite_errors, Direct.overwrite_errors)
+    check("looking whether the GPU is done does not wait for it, in the registers that the car's compiler reads", Direct.longest_wait == 0, Direct.longest_wait)
     check("center OMX buffers stay independent of the cluster", Cluster.restored() and not Cluster.opened_dtd)
     place(3)
     check("Home cleanly releases EGLImages with one teardown glFinish before freeing OMX buffers",

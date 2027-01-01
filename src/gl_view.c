@@ -75,7 +75,7 @@ static struct {
   unsigned (*destroy_image)(void *, void *);
   void *(*create_sync)(void *, unsigned, const int *);
   unsigned (*destroy_sync)(void *, void *);
-  int (*client_wait_sync)(void *, void *, int, u64);
+  int (*client_wait_sync)(void *, void *, int, u32, u32, u32);
 } egl_api;
 
 static sys_lock draw_lock;
@@ -329,7 +329,7 @@ static void poll_direct_fences_locked(void)
   for (int i = 0; mask; i++, mask >>= 1) {
     if (!(mask & 1u)) continue;
     direct_slot *slot = &direct_cache[i];
-    int st = egl_api.client_wait_sync(slot->display, slot->sync, 0, 0);
+    int st = egl_api.client_wait_sync(slot->display, slot->sync, 0, 0, 0, 0);
     if (st == EGL_CONDITION_SATISFIED_KHR && egl_api.destroy_sync(slot->display, slot->sync)) {
       slot->sync = 0;
       done |= 1u << (unsigned)i;
