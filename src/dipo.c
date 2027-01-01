@@ -482,7 +482,7 @@ static void hand_over(const u32 *words, u32 n)
 
 static u32 wait_answer(void)
 {
-  for (u32 t = GetTickCount(); ipc.q->state < 3 && GetTickCount() - t < 2000;) Sleep(1);
+  for (u32 t = GetTickCount(); ipc.q->state < IPC_ANSWERED && GetTickCount() - t < 2000;) Sleep(1);
   return ipc.q->state;
 }
 
@@ -493,6 +493,26 @@ static int free_queue(void)
   ReleaseMutex(ipc.mutex);
   SetEvent(ipc.event);
   return 1;
+}
+
+void dipo_end_left_call(u32 now)
+{
+  enum { LEFT_MS = 2000 };
+  static int settled;
+  static u32 since;
+  if (settled) return;
+  if (!ipc.q) since = 0;
+  if ((!ipc.q && !connect_ipc()) || ipc.q->state == IPC_FREE) settled = 1;
+  else if (ipc.q->state < IPC_ANSWERED) since = 0;
+  else if (!since) since = now | 1;
+  else if ((int)(now - since) >= LEFT_MS && dipo_wait_mutex(ipc.mutex, 0)) {
+    if (ipc.q->state >= IPC_ANSWERED) {
+      ipc.q->state = IPC_FREE;
+      SetEvent(ipc.event);
+    }
+    ReleaseMutex(ipc.mutex);
+    settled = 1;
+  }
 }
 
 static int may_end_loan(void) { return !dipo_cover_last(); }
