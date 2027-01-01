@@ -997,7 +997,7 @@ static void put_row(const cost *r, const char *kind)
   if (r->priority >= 0) line(" ", (u32)r->priority);
   if (r->id) {
     const char *known = 0;
-    for (u32 i = 0; r->name[0] == 'i' && i < COUNT(THREAD_NAMES); i++) if (THREAD_NAMES[i].priority == r->priority) known = THREAD_NAMES[i].name;
+    for (u32 i = 0; r->name[0] == 'O' && i < COUNT(THREAD_NAMES); i++) if (THREAD_NAMES[i].priority == r->priority) known = THREAD_NAMES[i].name;
     put(" ");
     if (known) put(known);
     else line("#", r->id & 0xFFFFu);
@@ -1058,7 +1058,7 @@ static void put_spots(int m)
   u32 all = 0, limit = ~0u, last = SPOTS;
   if (!samples[m]) return;
   for (u32 i = 0; i < SPOTS; i++) if (spots[i].mode == (u32)m) all += spots[i].weight;
-  put("\r\nwhere iPlayView's time goes, ");
+  put("\r\nwhere OnlyCarPlay's time goes, ");
   put(MODE_NAMES[m]);
   line(", ", samples[m]);
   line(" samples, not readable ", unread[m]);
@@ -1181,7 +1181,7 @@ static void report(void)
   u32 now = GetTickCount(), late = 0, most = 0;
   text_len = 0;
   if (os.local_time) os.local_time(t);
-  put("iPlayView meter " METER_LETTERS " for " METER_VERSION ", ");
+  put("OnlyCarPlay meter " METER_LETTERS " for " METER_VERSION ", ");
   number(t[0], 0, 0);
   put("-");
   two(t[1]);
@@ -1191,13 +1191,13 @@ static void report(void)
   put_time(clock_now());
   put(", recorded ");
   span(now - began);
-  put("\r\niPlayView: ");
+  put("\r\nOnlyCarPlay: ");
   put(STATE[app.state]);
   put(". DiPO: ");
   put(STATE[dipo.state]);
   line("\r\nmemory in kB: free ", free_now);
   line(", least ", free_least == ~0u ? 0 : free_least);
-  line(", iPlayView ", used_now);
+  line(", OnlyCarPlay ", used_now);
   line(", most ", used_most);
   for (int m = 0; m < MODES; m++) {
     late += paces[m].late;
@@ -1239,11 +1239,11 @@ static int save_to_stick(const wchar_t *stick)
 {
   wchar_t path[320];
   report();
-  wsprintfW(path, L"\\%s\\iPlayView-meter-" METER_VERSION ".txt", stick);
+  wsprintfW(path, L"\\%s\\OnlyCarPlay-meter-" METER_VERSION ".txt", stick);
   if (!write_file(path, text, text_len)) return 0;
   file_name(path, L"meter-before.txt");
   u32 n = read_file(path, text, TEXT);
-  wsprintfW(path, L"\\%s\\iPlayView-meter-" METER_VERSION "-before.txt", stick);
+  wsprintfW(path, L"\\%s\\OnlyCarPlay-meter-" METER_VERSION "-before.txt", stick);
   return !n || write_file(path, text, n);
 }
 

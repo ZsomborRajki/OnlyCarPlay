@@ -995,6 +995,7 @@ static DWORD carplay_worker(void *unused)
       looked = now - 250;
     }
     if (!look(now)) continue;
+    if (polled) dipo_end_left_call(now);
     pinch_poll(now);
     map_poll(now);
     reconnect_poll(now);

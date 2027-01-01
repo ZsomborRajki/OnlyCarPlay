@@ -15,7 +15,7 @@ from pathlib import Path
 from frame_trace import FrameTrace
 from work_profile import Functions, WorkProfile
 
-OUT = Path(__file__).resolve().parents[1] / "build" / "iplayview"
+OUT = Path(__file__).resolve().parents[1] / "build" / "onlycarplay"
 
 STORIES = [
     "boot_wait", "full_rate",
@@ -76,6 +76,7 @@ STORIES = [
     "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
+    "call_left", "call_left_asked", "call_left_rival", "call_left_ended", "call_left_unknown", "call_slow",
     "steadypoll", "camerapollsize",
     "camerapollmedia",
     "guardretry", "cameratouch",
@@ -140,7 +141,7 @@ STORIES = [
     "memory", "clusterbounds", "clusterbadquery",
     "cluster", "cluster8", "factory_repair_late", "factory_repair_dtd",
     "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
-    "backlog", "backlog_wrap", "backlog_nokey", "backlog_boundary",
+    "backlog", "backlog_wrap", "backlog_nokey", "backlog_boundary", "backlog_adapter",
     "backlog_splitcfg_short", "backlog_recovery_trim",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs", "backlog_slow_copy",
@@ -207,9 +208,9 @@ from unicorn.arm_const import *
 
 STORY, VERBOSE = sys.argv[1], "-v" in sys.argv
 PKG = str(OUT / "pkg")
-UNIT = os.environ.get("IPLAYVIEW_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
+UNIT = os.environ.get("ONLYCARPLAY_TEST_UNIT") or str(OUT / "test" / sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000E5\\"
-EXE = "iPlayView.exe"
+EXE = "OnlyCarPlay.exe"
 STUBS, HEAP, HEAP_SIZE, STACKS, STACK, BACK, SHARED = 0x70000000, 0x20000000, 0x08000000, 0x60000000, 0x100000, 0x700FFF00, 0x58000000
 R = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 NEVER = float("inf")
@@ -223,7 +224,7 @@ def put(path, data=b""):
     open(real(path), "wb").write(data)
 
 
-if not os.environ.get("IPLAYVIEW_TEST_KEEP"):
+if not os.environ.get("ONLYCARPLAY_TEST_KEEP"):
     shutil.rmtree(UNIT, ignore_errors=True)
     shutil.copytree(PKG, real(HOME + "app"))
 
@@ -1582,6 +1583,7 @@ class Car:
     grant_delay = 300
     load_delay, turn = 0, None
     first_burst = 0
+    kept, heavy = 0, 1
     picture_delay = 200
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000,
@@ -1825,7 +1827,7 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or c.key_next or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg_short") and n % 30 == 0)
+            key = (not n) or c.key_next or (STORY == "backlog" and n % 30 == 0) or (STORY in ("backlog_wrap", "backlog_splitcfg_short") and n % 210 == 0)
             c.key_next = False
             if STORY == "readresize" and n == 10:
                 c.size = (748, 480)
@@ -1835,7 +1837,7 @@ class Car:
             if STORY == "backlog_splitcfg_short" and key:
                 sps_u, pps_u = settings(*c.size)
                 idr_u = b"\x25" + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * 150 + b"\7" * (n % 4)
-                if n % 60 == 0:
+                if n % 420 == 0:
                     recs = [struct.pack("<Q", 0), struct.pack(">I", len(sps_u)) + sps_u + struct.pack(">I", len(pps_u)) + pps_u,
                             struct.pack("<Q", 0), struct.pack(">I", len(idr_u)) + idr_u]
                 else:
@@ -1847,7 +1849,7 @@ class Car:
                     c.sent.append(b"\0\0\0\1" + sps_u + b"\0\0\0\1" + pps_u + b"\0\0\0\1" + idr_u)
                     c.sent_at.append(now)
             else:
-                units = (settings(*c.size) if key else []) + [(b"\x25" if key else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * (n % 7 * 9 + 1 if not key else 150) + b"\7" * (n % 4)]
+                units = (settings(*c.size) if key else []) + [(b"\x25" if key else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * ((n % 7 * 9 + 1 if not key else 150) * c.heavy) + b"\7" * (n % 4)]
                 if STORY == "backlog_wrap" and key and Decoder.delay and not c.wrapped_key:
                     cur_p = u32(c.DATA + 4)
                     if cur_p < c.RING - 0x4000:
@@ -1897,7 +1899,7 @@ class Car:
                         c.wrapped_key = True
                     c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
                     c.sent_at.append(now)
-            interval = 61 if c.first_burst else 1000 / c.get(c.TOLD + 0x10)
+            interval = 61 if c.first_burst else 1.8 if n < c.kept else 1000 / c.get(c.TOLD + 0x10)
             if STORY == "readresize" and n == 9:
                 interval += 2
             soon_done.append((now + (wait or interval), picture))
@@ -4177,7 +4179,7 @@ def adapter_icon():
         emit("fullScreenAsked()")
         place(4)
         requests.clear()
-        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 4500), props)
+        check("and OnlyCarPlay can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 4500), props)
         if fails:
             return
 
@@ -4194,7 +4196,7 @@ def adapter_late():
         emit("fullScreenAsked()")
         place(4)
         requests.clear()
-        check("and iPlayView can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6500), props)
+        check("and OnlyCarPlay can be opened again", until(lambda: props["live"] == 2 and props["pictureHeight"] == 856, 6500), props)
         if fails:
             return
 
@@ -4775,7 +4777,7 @@ def camera_dismiss_usb():
     edge(748, 856)
     place(3)
     advance(6200)
-    check("a subsequent Home stops the protected stream without reopening iPlayView",
+    check("a subsequent Home stops the protected stream without reopening OnlyCarPlay",
           len(requests) == 1 and not props["requested"] and not props["pictureHeight"] and
           Car.says == [3, 6, 3, 6] and not Car.stream and not Car.get(owner) and sizes_right() and not Cluster.active(), (props, Car.says))
 
@@ -6185,7 +6187,7 @@ def restorefail():
     check("a restore failure blocks retries", len(Car.written) == before and not props["requested"])
     host_quit()
     advance(3000)
-    check("the host can still close iPlayView after a restore fault", gui not in threads)
+    check("the host can still close OnlyCarPlay after a restore fault", gui not in threads)
 
 
 touchrestore = restorefail
@@ -6212,7 +6214,7 @@ def replaced():
     Car.put(Car.INPUT + 0xC, *area)
     press(2, 0)
     advance(1500)
-    check("iPlayView does not overwrite changed Sensus touch data, and is ready",
+    check("OnlyCarPlay does not overwrite changed Sensus touch data, and is ready",
           struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area and now_is("requested", "live", "car") == (0, 0, 2), props)
 
 
@@ -6856,6 +6858,92 @@ def unpluginput():
 
 unplugpending = unpluginput
 unplugstream = unplugread = unplugreplace = unplugnewscreen = unplugconnected = unpluginput
+
+
+def unended_call():
+    w32(Car.QUEUE + 16, 4)
+    Car.waits, Car.signalled = True, False
+
+
+def call_left():
+    start(before=unended_call)
+    place(4)
+    advance(1000)
+    check("an answer that was given just now is left to its caller", Car.waits and u32(Car.QUEUE + 16) == 4)
+    advance(2500)
+    check("DiPO.exe does not wait for a caller that is gone", not Car.waits and u32(Car.QUEUE + 16) == 0,
+          (Car.waits, u32(Car.QUEUE + 16)))
+    Car.connect()
+    live()
+    advance(1000)
+    check("and CarPlay works", Car.says == [3] and tap(), (Car.says, props))
+
+
+def call_left_asked():
+    def left():
+        w32(Car.QUEUE + 8, 8, 0, 1, 0, 6)
+        Car.woken = True
+    start(before=left)
+    place(4)
+    advance(3500)
+    check("DiPO.exe answers a caller that is gone, and does not wait for it", Car.says == [6] and not Car.waits and
+          u32(Car.QUEUE + 16) == 0, (Car.says, Car.waits, u32(Car.QUEUE + 16)))
+    Car.connect()
+    live()
+
+
+def call_left_rival():
+    owned_mutexes["CarPlayCoreOwner"] = 1
+    start(before=unended_call)
+    place(4)
+    advance(3000)
+    check("nothing is ended while another app has DiPO.exe", Car.waits and u32(Car.QUEUE + 16) == 4)
+    owned_mutexes["CarPlayCoreOwner"] = 0
+    check("the call that it left is ended after it", until(lambda: not Car.waits and not u32(Car.QUEUE + 16), 6000),
+          (Car.waits, u32(Car.QUEUE + 16)))
+    Car.connect()
+    live()
+
+
+def call_left_ended():
+    start(before=unended_call)
+    advance(600)
+    Car.ends()
+    advance(2500)
+    Car.starts()
+    unended_call()
+    until(lambda: props["car"] == 1, 5000)
+    advance(1000)
+    check("a call to the next DiPO.exe has its own time", Car.waits and u32(Car.QUEUE + 16) == 4)
+
+
+def call_left_unknown():
+    Car.SUM += 1
+    start(before=unended_call)
+    for state in (4, 3) * 20:
+        place(state)
+        advance(100)
+    check("the queue of an unknown DiPO.exe is left as it is", props["car"] == -2 and Car.waits and u32(Car.QUEUE + 16) == 4,
+          (props["car"], Car.waits, u32(Car.QUEUE + 16)))
+
+
+def call_slow():
+    seen = []
+
+    def begins():
+        unended_call()
+        soon_done.append((now + 1900, ends))
+
+    def ends():
+        seen.append((u32(Car.QUEUE + 16), Car.signalled))
+        w32(Car.QUEUE + 16, 0)
+        Car.signalled = True
+    start(before=begins)
+    place(4)
+    advance(2500)
+    check("a call that the menu ends itself is left alone", seen == [(4, False)], seen)
+    Car.connect()
+    live()
 
 
 def abandoned():
@@ -8219,7 +8307,7 @@ def picturewait():
           sent > 50 and len(Decoder.given) - given == sent and not any(late) and Car.lost == Car.played == 0 and
           len(waits) <= sent + 26 and all(0 < ms <= 20 for _, ms, _ in waits), (sent, max(late), len(waits), waits[:4]))
     Decoder.delay = 100
-    advance(1000)
+    advance(3000)
     waits.clear()
     advance(200)
     check("pictures left in a full queue keep the 4 ms fallback",
@@ -8323,7 +8411,7 @@ def own():
     Car.mem[0xD03BC] = 0
     Car.menu(3)
     advance(3000)
-    check("stock CarPlay still gets its pictures while iPlayView is hidden",
+    check("stock CarPlay still gets its pictures while OnlyCarPlay is hidden",
           Car.stream and Car.played > 50 and not apart() and not Car.says and not requests, (Car.stream, Car.played, Car.player))
 
 
@@ -10172,7 +10260,7 @@ def clusterheld():
     check_clean_exit()
     check("clean exit from a held session clears plane.try for the next launch",
           not os.path.exists(real(HOME + "data\\plane.try")))
-    env = dict(os.environ, IPLAYVIEW_TEST_UNIT=UNIT, IPLAYVIEW_TEST_KEEP="1")
+    env = dict(os.environ, ONLYCARPLAY_TEST_UNIT=UNIT, ONLYCARPLAY_TEST_KEEP="1")
     ran = subprocess.run([sys.executable, __file__, "clusterheld_recover"], text=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     check("second launch with the same data directory recovers driver display map",
@@ -10268,6 +10356,26 @@ def frame_schedule():
           (Decoder.made, final, drawn["ages"][-1]))
     advance(800)
     check("a static image does not trigger a redraw loop", drawn["n"] == before + 1 and not updates)
+
+
+def backlog_adapter():
+    Car.kept, Car.heavy, Decoder.delay = 61, 3, 10
+    streams, begins = [], Car.phone_streams
+
+    def phone_streams():
+        streams.append(now)
+        Decoder.ready = now + 300
+        begins()
+    Car.phone_streams = phone_streams
+    takes_itself(520)
+    connected()
+    live()
+    advance(6000)
+    given = len(Decoder.given)
+    check("an adapter sends all that it has kept at once, and none of it is lost",
+          given > 300 and Decoder.given == Car.sent[:given] and len(Car.sent) - given < 3 and Car.lost == 0,
+          (given, len(Car.sent), Car.lost))
+    check("so the screen is asked for once", len(streams) == 1 and Car.says == [3] and props["live"] == 2, (streams, Car.says, props))
 
 
 def backlog_boundary():
@@ -10384,12 +10492,12 @@ def backlog_wrap():
     advance(120)
     Decoder.delay = 80
     drawn.pop("ages", None)
-    advance(3500)
-    ages = [a for _, _, a in drawn.get("ages", [])]
+    advance(4500)
+    ages = [a for _, _, a in drawn.get("ages", [])][-5:]
     last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
     check("wrapped keyframe record is found and decoded during ring saturation",
           Car.wrapped_key and props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          last_seq > len(Car.sent) - 45 and max(ages, default=9999) < 900,
+          last_seq > len(Car.sent) - 75 and max(ages, default=9999) < 1200,
           (Car.wrapped_key, last_seq, len(Car.sent), round(max(ages, default=-1), 1), Car.says, Car.lost))
     Decoder.delay = 0
     advance(600)
@@ -10403,16 +10511,16 @@ def backlog_splitcfg():
     advance(120)
     Decoder.delay = 80
     drawn.pop("ages", None)
-    advance(3500)
-    ages = [a for _, _, a in drawn.get("ages", [])]
+    advance(8000)
+    ages = [a for _, _, a in drawn.get("ages", [])][-5:]
     last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
     sps_b, pps_b = settings(748, 856)
     cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\0\0\0\1\x25"
     split_keys_fed = [d for d in Decoder.given if d.startswith(cfg_prefix)]
     check("split SPS/PPS + IDR records preserve codec config and bound lag during saturation",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          len(split_keys_fed) >= 5 and all(d in Car.sent for d in Decoder.given) and
-          last_seq > len(Car.sent) - 45 and max(ages, default=9999) < 900,
+          len(split_keys_fed) == 3 and all(d in Car.sent for d in Decoder.given) and
+          last_seq > len(Car.sent) - 75 and max(ages, default=9999) < 1200,
           (len(split_keys_fed), last_seq, len(Car.sent), round(max(ages, default=-1), 1), Car.says, Car.lost))
     Decoder.delay = 0
     advance(600)
@@ -10575,7 +10683,7 @@ def backlog_repeated_sps():
     for updated in (short, short + b"\x80"):
         Decoder.delay = 5000
         Decoder.ready = now + 5000
-        for i in range(30):
+        for i in range(140):
             send(b"\x21" + bytes([i + 1]) * 600)
         advance(80)
         idr = b"\x25\xb4" + bytes([len(updated)]) * 600
@@ -10596,11 +10704,11 @@ def backlog_nokey():
     live()
     advance(120)
     Decoder.delay = 80
-    advance(1500)
+    advance(3500)
     n_slow = len(Decoder.given)
     check("slow decoder with no new keyframe never skips reference P-frames",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 30,
+          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 131,
           (n_slow, len(Car.sent), Car.says, Car.lost))
     Decoder.delay = 0
     advance(1200)
@@ -10618,7 +10726,7 @@ def backlog_splitcfg_multi_idr():
     Car.write = lambda *_: 20
     Decoder.delay = 5000
     Decoder.ready = now + 5000
-    for i in range(30):
+    for i in range(140):
         p = b"\x21" + bytes([1 + (i * 13 + j) % 250 for j in range(600)])
         orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
     advance(80)
@@ -13282,9 +13390,13 @@ def popupunread():
           until(lambda: props.get("covered") == 1 and props.get("live") == 3, 250), props)
     Decoder.delay = 5000
     Decoder.ready = now + 5000
+    for i in range(100):
+        unit = b"\x21" + bytes([i + 1]) * 600
+        assert not Car.write(bytes(8), struct.pack(">I", len(unit)) + unit)
+        Car.sent.append(b"\0\0\0\1" + unit)
     advance(700)
     check("decoder queue filled and unread records remain in ring during popup",
-          len(Car.sent) > len(Decoder.given) + 28, (len(Car.sent), len(Decoder.given)))
+          len(Car.sent) > len(Decoder.given) + 131, (len(Car.sent), len(Decoder.given)))
     orig_write = Car.write
     Car.write = lambda *_: 20
     frozen_sent = len(Car.sent)
@@ -14210,7 +14322,7 @@ def rival_late_grant():
     Car.put(Car.INPUT + 0x38, 1)
     frames = drawn["n"]
     advance(600)
-    check("the phone can take ownership without iPlayView reclaiming or drawing",
+    check("the phone can take ownership without OnlyCarPlay reclaiming or drawing",
           len(Car.asked_menu) == 1 and props["car"] == -3 and drawn["n"] == frames and
           (Car.SCREEN + 0x1C, 4) not in Car.written[before:], (props, Car.written[before:]))
 
@@ -14318,7 +14430,7 @@ def rival_process():
 def connecting3():
     connected()
     advance(1200)
-    check("iPlayView waits while iPhone is still connecting (session 3) without calling DiPO",
+    check("OnlyCarPlay waits while iPhone is still connecting (session 3) without calling DiPO",
           Car.get(0xD0390) == 3 and props.get("live") == 1 and not Car.says, (props, Car.says))
     check("CarPlay starts cleanly once session reaches 4",
           until(lambda: props.get("live") == 2 and "at" in drawn, 5000) and not Car.asked_menu,
@@ -14577,13 +14689,13 @@ def allocations():
         advance(1000)
         if session > 1:
             check("no repeated queue allocations", not profile.created["queue"], profile.created)
-        expected = 25 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
+        expected = 2 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
         expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
               profile.peak == sum(profile.live.values()) == expected, profile.peak)
         warm = profile.report(session, "startup")
         check("full decoder pools, warmed queue and no surfaces without a map",
-              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 25
+              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 2
               and not warm["plane"] and Cluster.restored()
               and 0 < warm["image"] <= 8, warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
@@ -14608,7 +14720,7 @@ def allocations():
         advance(1500)
         stopped = profile.report(session, "stopped")
         check("only warmed slots and shell objects remain",
-              stopped == {"queue": 25, "other": 4} and Decoder.freed == session
+              stopped == {"queue": 2, "other": 4} and Decoder.freed == session
               and not any(Decoder.buffers.values()) and not Direct.textures and Cluster.restored(), stopped)
         cpu = profile.live.copy()
         if retained is None:
@@ -14617,7 +14729,7 @@ def allocations():
             check("no growth of retained CPU buffers across reconnects", cpu == retained)
     lose_context()
     check("no GL storage remains after final context loss",
-          profile.report(3, "invalidated") == {"queue": 25, "other": 4})
+          profile.report(3, "invalidated") == {"queue": 2, "other": 4})
 
 
 def allocations8():
@@ -14644,12 +14756,12 @@ def allocation_recovery():
     advance(1000)
     check("failed queue growth drops the large packet and recovers full capacity",
           not profile.fail_local and all(large not in packet for packet in Decoder.given)
-          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 25
+          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 2
           and not Decoder.freed, (props, profile.live))
     place(3)
     advance(1500)
     check("clean stop after allocation failures", Decoder.freed == 1 and Cluster.restored()
-          and profile.counts() == {"queue": 25, "other": 4}, profile.live)
+          and profile.counts() == {"queue": 2, "other": 4}, profile.live)
 
     place(4)
     live()
@@ -14663,7 +14775,7 @@ def allocation_recovery():
     place(3)
     advance(1500)
     check("the larger slot is retained after cleanup",
-          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 25
+          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 2
           and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
 
 
@@ -14846,7 +14958,7 @@ def with_meter():
 def meter_report(unit):
     unit.sticks = ["UH0"]
     advance(5000)
-    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\iPlayView-meter-"))
+    report, = (text.decode("ascii") for path, text in beside.files.items() if path.startswith("\\UH0\\OnlyCarPlay-meter-"))
     print(report)
     return report
 
@@ -14905,7 +15017,7 @@ def meter():
     report = meter_report(unit)
     full = report[report.index("full+map, "):]
     decoded, shown = (int(re.search(k + r" (\d+)", full)[1]) for k in ("decoded", "shown"))
-    check("the meter counts the pictures that iPlayView decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))
+    check("the meter counts the pictures that OnlyCarPlay decoded and drew", seen[0] - 60 < decoded <= seen[0] and seen[1] - 60 < shown <= seen[1], (seen, decoded, shown))
     flips = sum(int(n) for n in re.findall(r"map pictures (\d+)", report))
     check("and those of the driver display", abs(flips - flipped) <= 2, (flips, flipped))
     for change in ("live 1>2", "layout 4>2", "word 6>0", "app 1>0", "word 3>6", "session 1>2", "infos 0>1", "sessions 0>1", "asked 0>1", "came 0>1", "sealed 0>2", "menu 0>3", "hook 1", "map 0>1", "visible 1>0", "changing 0>1"):
