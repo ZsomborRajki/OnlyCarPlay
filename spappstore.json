@@ -6,17 +6,27 @@
     {
       "id": "0x000000E5",
       "name": "OnlyCarPlay",
-      "version": "1.8.3",
-      "versionCode": 40,
+      "version": "1.8.4",
+      "versionCode": 42,
       "summary": "Full-screen Apple CarPlay for Sensus IHU 3.2.",
       "author": "ZsomborRajki",
       "ihu": [
         "3.2"
       ],
-      "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.8.3/OnlyCarPlay_v1.8.3.vbf",
-      "size": 410082,
-      "sha256": "6db939ba58ad18dd2ef6a3188533f0cfe4443d526f40f1901ab0d44237d25c6b",
+      "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.8.4/OnlyCarPlay_v1.8.4.vbf",
+      "size": 410261,
+      "sha256": "ef3929697c79535e4913da0ce370d4e3eba6ca7d1c4099f3df266539c1a31ba9",
       "versions": [
+        {
+          "version": "1.8.3",
+          "versionCode": 40,
+          "url": "https://github.com/ZsomborRajki/OnlyCarPlay/releases/download/v1.8.3/OnlyCarPlay_v1.8.3.vbf",
+          "size": 410082,
+          "sha256": "6db939ba58ad18dd2ef6a3188533f0cfe4443d526f40f1901ab0d44237d25c6b",
+          "ihu": [
+            "3.2"
+          ]
+        },
         {
           "version": "1.8.2",
           "versionCode": 39,
