@@ -129,6 +129,10 @@ STORIES = [
     "map_source", "map_call", "map_unplug", "map_gone", "map_gone_unseen", "map_silent", "map_lost_junk", "map_lost_middle", "map_lost_deaf", "map_lost_camera", "map_lost_often", "map_overrun", "map_restart", "map_restart_killed", "map_restart_stale", "map_left_refused", "map_left_killed", "map_left_version", "map_left_unnoted", "map_left_foreign", "map_sockets", "map_tries", "map_drops", "map_slow", "map_late", "map_rests", "map_rests_deaf", "map_leftover", "map_update_1_4_0", "map_update_1_5_0", "map_early_crash", "map_early_crash_seen", "map_swapped", "map_display_late", "map_crash", "map_crash_twice", "map_key_mark", "map_absent", "map_early", "map_bar", "map_bar_restart", "map_adapter", "map_adapter_short", "map_adapter_shortmap", "map_library", "map_restore_retry", "map_allocation", "map_room", "map_room_ring", "map_room_last",
     "map_update_1_5_1", "map_update_1_7_1",
     "map_race", "map_cadence", "map_order", "map_load",
+    "song", "song_street", "song_other_calls", "song_between", "song_unread", "song_directions", "song_map_gone", "song_unplug", "song_fault", "song_crash", "song_crash_asked",
+    "song_killed", "song_killed_asked", "song_killed_restart", "song_killed_directions", "song_held",
+    "song_other_table", "song_other_draw", "song_other_code", "song_busy", "song_locked", "song_no_answer", "song_late_answer", "song_new_dipo", "song_titles",
+    "song_followed", "song_back", "song_just_before", "song_held_asked", "song_first", "song_first_street", "song_odd", "song_state_2", "song_state_3", "song_slow", "song_taken", "song_late_gone", "song_exit_asked", "song_killed_way", "song_five",
     "slowdecoder", "decodertimeout",
     "autolaunch_direct_hide",
     "starttimeout", "bufferfail", "handlefail", "deinitfail", "reopen", "redraw",
@@ -423,10 +427,10 @@ touch_import_available = STORY != "missingtouch"
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
-running = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE]
+running = ["DIMManager.exe", "QtArbiter.exe", "DiPO.exe", EXE]
 ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try|song\.own))?",
     re.I,
 )
 
@@ -711,6 +715,9 @@ def on_call(_uc, at, _size, _):
             Car.signalled = True
         if files[arg(0)] == "event EVHANDLER_EVNAME_7":
             Car.woken = True
+        if files[arg(0)] in Dim.BELLS:
+            Dim.touched += 1
+            Dim.rung(files[arg(0)])
     elif n in ("CreateProcessW", "TerminateProcess"):
         raise AssertionError("unexpected process control")
     elif n == "WaitForSingleObject":
@@ -726,6 +733,13 @@ def on_call(_uc, at, _size, _):
                 held.append(files[e])
                 return 0x80 if STORY == "abandoned" else 0
             return pause("Wait", now + ms, lambda: not Car.locked, lambda: 258 if Car.locked else ours())
+        Dim.touched += files[e] == Dim.LOCK
+        if files[e] == Dim.LOCK and Dim.comes_between:
+            Dim.comes_between, comes = None, Dim.comes_between
+            comes()
+        if files[e] == Dim.LOCK and Dim.locked:
+            Dim.refused.append(now)
+            return pause("Wait", now + ms, then=lambda: 258)
         if files[e][:5] == "mutex":
             held.append(files[e])
             uc.reg_write(R[0], 0x80 if STORY == "abandoned" else 0)
@@ -994,8 +1008,14 @@ def on_call(_uc, at, _size, _):
             a = arg(1)
             assert u32(a) == 564, u32(a)
             r = 1
-            w32(a + 8, 0x100 + have[i][0])
+            w32(a + 8, Dim.ID if have[i][1] == "DIMManager.exe" else 0x100 + have[i][0])
             wput(a + 36, have[i][1])
+    elif n == "OpenProcess" and arg(2) == Dim.ID:
+        r = handle("DIMManager.exe")
+    elif n == "ReadProcessMemory" and files.get(arg(0)) == "DIMManager.exe":
+        uc.mem_write(arg(2), Dim.read(arg(1), arg(3)))
+        w32(arg(4), arg(3))
+        r = 1
     elif n == "OpenProcess":
         assert arg(2) == Car.ID
         r = 0 if STORY == "closed" else handle("DiPO.exe")
@@ -1559,7 +1579,8 @@ class Car:
     first_burst = 0
     picture_delay = 200
     interface, event_set, player, played = 0, False, "none", 0
-    shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000}
+    shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000,
+              "UI_FUNCDB_QUEUE_FUNCTION_14": SHARED + 0x98000}
     LISTED, QUEUE, DATA = SHARED + 4, SHARED + 0x8000, SHARED + 0x20000
     normalized = []
     at, keeps_passed = {}, False
@@ -1599,11 +1620,11 @@ class Car:
         c.put(c.INPUT + 0xC, 10, 424, 748, 480)
         c.locked, c.waits, c.todo = False, False, []
         c.hum()
-        w32(c.LISTED + 0x80, 9)
-        for i in range(9):
+        w32(c.LISTED + 0x80, 16)
+        for i in range(16):
             wput(c.LISTED + 0x88 + 128 * i, "DIPO" if i == 7 else "PROGRAM%d" % i)
             wput(c.LISTED + 0x1488 + 128 * i, "EVHANDLER_EVNAME_%d" % i)
-            w32(c.LISTED + 0x2888 + 4 * i, c.ID if i == 7 else 0x200 + i)
+            w32(c.LISTED + 0x2888 + 4 * i, {7: c.ID, 14: Dim.ID}.get(i, 0x200 + i))
         w32(c.QUEUE, 0x10410, 0x10400, 12, 12, 0)
         w32(c.DATA, 0x11435612, 0x70700, 0x70700, 0, 2)
 
@@ -2477,6 +2498,184 @@ class Library:
     CALLS = {}
 
 
+class Dim:
+    ID, QUEUE, LOCK = 0xD14, SHARED + 0x98000, "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_14"
+    BELLS = ("event UI_FUNCDB_SERVER_FUNCWAIT_14", "event EVHANDLER_EVNAME_14")
+    TABLE = [0x17204, 0x17338, 0x174F0, 0x17624, 0x17764, 0x178A4, 0x17A50, 0x168DC, 0x16920, 0x16964,
+             0x169A4, 0x169EC, 0x16A94, 0x17D14, 0x17090, 0x170B8, 0x170FC, 0x1713C, 0x1717C, 0x171BC, 0, 0]
+    CODE = {(0x17764, 0x178A4): 0xDE8C749F, (0x34EE4, 0x350C4): 0x063A2CF1}
+    mem, reads = {}, []
+    locked, refused, touched = False, [], 0
+    answers, unanswered, slow, reading, comes_between, ends = True, 0, 2, 3, None, 4
+    asked = calling = False
+    shows, drawn, signs = {}, [], set()
+    last, before, waited = None, 0, []
+
+    @classmethod
+    def begin(cls):
+        cls.mem = {0xBE878 + 4 * i: v for i, v in enumerate(cls.TABLE)}
+        for (start_, end), want in cls.CODE.items():
+            total = 0x811C9DC5
+            for a in range(start_, end - 4, 4):
+                cls.mem[a] = a * 0x9E3779B1 & 0xFFFFFFFF
+                total = (total ^ cls.mem[a]) * 0x01000193 & 0xFFFFFFFF
+            cls.mem[end - 4] = total ^ (want * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF)
+        w32(cls.QUEUE, 0x10410, 0x10400, 24, 24, 0, 3, 1, 2, 3, 4, 5)
+        cls.shows = {0: cls.look(cls.message(["Position", "---"]))}
+
+    @classmethod
+    def read(cls, a, n):
+        cls.reads.append((a, n))
+        cls.looked = now
+        return struct.pack("<%dI" % (n // 4), *[cls.mem[a + 4 * i] for i in range(n // 4)])
+
+    @staticmethod
+    def message(texts, act=0, gone=0, kinds=(1, 1, 0x25, 0), aligns=3, trims=2, cross=-1):
+        rows = [[i + 1 for i in range(len(kinds))], kinds, [aligns] * len(kinds), [trims] * len(kinds), [], [len(t) for t in texts]]
+        words = [act, gone, len(kinds)]
+        for row in rows:
+            words += [*row, *[0] * (16 - len(row))]
+        for t in [*texts, *[""] * (16 - len(texts))]:
+            units = [*struct.unpack("<%dH" % (len(t.encode("utf-16le")) // 2), t.encode("utf-16le")), 0]
+            words += [len(units) - 1] + [units[i] | units[i + 1] << 16 for i in range(0, len(units) - 1, 2)]
+        return [w & 0xFFFFFFFF for w in words + [7, cross, 9, 10, 0]]
+
+    @staticmethod
+    def look(words):
+        many, rows, at, texts = words[2], [words[3 + 16 * k:19 + 16 * k] for k in range(6)], 99, []
+        for i in range(16):
+            n = words[at]
+            assert n < 0x32000
+            raw = struct.pack("<%dI" % ((n + 1) // 2), *words[at + 1:at + 1 + (n + 1) // 2])
+            texts.append(raw[:2 * rows[5][i]].decode("utf-16le"))
+            at += 1 + (n + 1) // 2
+        assert at + 5 == len(words), (at, len(words))
+        return [(texts[i], rows[1][i], rows[2][i], rows[3][i]) for i in range(many)]
+
+    @classmethod
+    def rung(cls, bell=None):
+        assert not bell or cls.LOCK in held or u32(cls.QUEUE + 16) != 1, "a call without the lock"
+        if not cls.asked and u32(cls.QUEUE + 16) == 1:
+            cls.asked = True
+            soon_done.append((now + cls.slow, cls.serve))
+
+    @classmethod
+    def serve(cls):
+        q = cls.QUEUE
+        cls.asked = False
+        if not cls.answers:
+            cls.unanswered += 1
+        if not cls.answers or u32(q + 16) != 1:
+            return
+        assert cls.LOCK not in held
+        put_, got = u32(q + 8), u32(q + 12)
+        assert not got and put_ % 4 == 0 and put_ <= 0x10400
+        words = struct.unpack("<%dI" % (put_ // 4), uc.mem_read(q + 20, put_))
+        if words[0] & 0xFFFF == 4:
+            assert words[0] == 0xE0004 and words[1] and words[5]
+            answer = [*words[2:5], *words[6:]]
+            seen, kinds, cross = cls.look(answer), answer[19:35], answer[-4]
+            assert seen and answer[2] < 16
+            if kinds[3] in (5, 0xFF) or cross == 0xFFFFFFFF or cross in cls.signs:
+                cls.shows.pop(answer[1], None)
+                cls.shows[answer[0]] = seen
+                cls.drawn.append((now, [t for t, *_ in seen], cls.calling))
+        else:
+            assert cls.calling, "a function that is not ours: %x" % words[0]
+            answer = words[1:2] if words[0] & 0xFFFF == 13 else words[1:]
+        w32(q + 8, 4 * len(answer), 0)
+        w32(q + 20, *answer)
+        w32(q + 16, 4 if cls.calling else cls.ends)
+
+    @classmethod
+    def hmi(cls, words, since=None):
+        q, since = cls.QUEUE, since or now
+        if u32(q + 16) or cls.calling or cls.locked:
+            assert now - since < 3000, "the menu gave its call up"
+            soon_done.append((now + 2, lambda: cls.hmi(words, since)))
+            return
+        cls.waited.append(now - since)
+        cls.calling = True
+        w32(q + 8, 0, 0)
+        w32(q + 20, *words)
+        w32(q + 8, 4 * len(words))
+        w32(q + 16, 1)
+        cls.rung()
+
+        def takes():
+            if u32(q + 16) != 4:
+                soon_done.append((now + 1, takes))
+                return
+            answer = [0 for _ in words] if words[0] & 0xFFFF != 4 else [*words[2:5], *words[6:]]
+            n = u32(q + 8)
+            w32(q + 16, 0)
+
+            def reads_():
+                if words[0] & 0xFFFF == 4:
+                    assert list(struct.unpack("<%dI" % (n // 4), uc.mem_read(q + 20, n))) == answer, "the menu's answer was changed"
+                w32(q + 12, n)
+                cls.calling = False
+            soon_done.append((now + cls.reading, reads_))
+        soon_done.append((now + 1, takes))
+
+    @classmethod
+    def writes(cls, texts, act=0, **how):
+        words = cls.message(texts, act, cls.before, **how)
+        cls.before, cls.last = act, words
+        cls.hmi([0xE0004, 1, *words[:3], 1, *words[3:]])
+
+    @classmethod
+    def street(cls, name, **how):
+        cls.writes(["Position", name, "sign", ""], **how)
+
+    @classmethod
+    def directions(cls, *texts):
+        cls.writes([*texts, "arrow"], 1, kinds=(1,) * len(texts) + (0,))
+
+    @classmethod
+    def line(cls):
+        return {act: [t for t, *_ in seen] for act, seen in cls.shows.items()}
+
+
+class Song:
+    MANAGER, DATA, TEXTS = Car.CLIENT + 0x7000, Car.CLIENT + 0x7100, 0x210000
+    count = 0
+
+    @classmethod
+    def text(cls, at, text):
+        old = Car.get(at + 4)
+        if old:
+            Car.mem[old:old + 0x20] = b"\xDD" * 0x20
+        cls.count += 1
+        to = cls.TEXTS + cls.count % 64 * 0x800
+        raw = text.encode("utf-16le")
+        Car.put(to, 0, 0, len(raw) // 2)
+        Car.mem[to + 12:to + 12 + len(raw)] = raw
+        Car.put(at, 0x51234, to)
+
+    @classmethod
+    def next(cls, title, artist="", plays=1, ours=True):
+        Car.put(0xD0574, cls.MANAGER)
+        Car.put(cls.MANAGER, cls.DATA)
+        Car.put(cls.MANAGER + 8, 1)
+        number = (Car.get(cls.MANAGER + 12) + 1) % 5
+        Car.put(cls.MANAGER + 12, number)
+        place_ = cls.DATA + 0x2C + 0x30 * number
+        Car.put(place_ + 4, 1)
+        for at, text in ((8, title), (0x10, artist), (0x18, "Album"), (0x20, "Composer")):
+            cls.text(place_ + at, text)
+        cls.plays(plays)
+        cls.ours(ours)
+
+    @classmethod
+    def plays(cls, how):
+        Car.put(cls.MANAGER + 0x20, how)
+
+    @classmethod
+    def ours(cls, how):
+        Car.mem[cls.MANAGER + 0x2D] = how
+
+
 Library.CALLS.update({
     "accept": Library.accept, "select": Library.select, "recv": Library.recv, "closesocket": Library.closesocket,
     "ioctlsocket": lambda: 0, "VirtualAllocEx": Library.allocate, "FlushInstructionCache": lambda: 1,
@@ -2725,9 +2924,10 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
     wput(cmd, '0x00000004 0x000000E5 "" "" %d:3:1:0:0x0a:2' % by_unit)
     if not again:
         Car.begin()
+        Dim.begin()
         if Library.there:
             Library.server()
-    if STORY.startswith(("cluster", "map_", "rival_cluster", "reconnect")) or STORY in (
+    if STORY.startswith(("cluster", "map_", "song", "rival_cluster", "reconnect")) or STORY in (
         "reopen_cluster", "boot_worker_failed", "boot_touch_failed", "autolaunch", "speed", "speed8", "meter", "popupshort", "popupwrap", "unplugcluster",
         "frame_delay8"
     ):
@@ -8664,6 +8864,654 @@ def map_crash():
 
 
 map_crash_twice = map_crash
+
+
+CARS_LINE = {0: ["Position", "---", "", ""]}
+
+
+def song_line(*texts, ms=3500):
+    return until(lambda: Dim.line() == {0: [*texts, "", ""]}, ms)
+
+
+def song_shown(title="Title", artist="Artist"):
+    connected()
+    live()
+    check("map starts", map_shown())
+    Song.next(title, artist)
+    check("the song stands under it", song_line(title, artist, ms=14000), Dim.line())
+
+
+def song():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Song.next("Title", "Artist")
+    check("then the song stands there, once", song_line("Title", "Artist", ms=12000) and len(Dim.drawn) == 1, Dim.drawn)
+    check("as nothing was known of the car's line, it was watched for ten seconds before", 10000 <= Dim.drawn[0][0] - Dim.looked < 10200, (Dim.drawn, Dim.looked))
+    check("a note of it is kept for the next start", Path(real(HOME + "data\\song.own")).read_bytes() == struct.pack("<I", Dim.ID))
+    check("the memory of the calls is free again", [u32(Dim.QUEUE + a) for a in (8, 12, 16)] == [0, 0, 0])
+    calls_, flips_ = Dim.touched, len(Cluster.flips)
+    advance(10000)
+    check("while it plays on, nothing is written, locked or rung", len(Dim.drawn) == 1 and Dim.touched == calls_, (Dim.drawn, Dim.touched, calls_))
+    check("and the map goes on", len(Cluster.flips) - flips_ >= 145, len(Cluster.flips) - flips_)
+    for title, artist in (("Next", "Band"), ("Without an artist", ""), ("Next", "Band"), ("a", "b"), ("ab", "cd")):
+        Song.next(title, artist)
+        check("the next song: " + title, song_line(title, artist), Dim.line())
+    check("each was written once", len(Dim.drawn) == 6, Dim.drawn)
+    for n in range(5):
+        Song.next("Skipped %d" % n, "Artist")
+        advance(1000)
+    check("five songs skipped in five seconds: the last one, though it lies where the first did", song_line("Skipped 4", "Artist"), Dim.line())
+    Song.next("ab", "cd")
+    check("and the next", song_line("ab", "cd"), Dim.line())
+    Song.plays(2)
+    check("paused: the car's line is back", until(lambda: Dim.line() == CARS_LINE, 3500), Dim.line())
+    check("and no note is left", until(lambda: not os.path.exists(real(HOME + "data\\song.own")), 200))
+    Song.plays(1)
+    check("goes on: the song is back", song_line("ab", "cd"), Dim.line())
+    Song.plays(0)
+    check("stopped: the car's line", until(lambda: Dim.line() == CARS_LINE, 3500), Dim.line())
+    Song.next("Last", "One")
+    check("another begins", song_line("Last", "One"), Dim.line())
+    host_quit()
+    advance(4000)
+    check_clean_exit()
+    check("the app closes: the car's line, and no note", Dim.line() == CARS_LINE and not os.path.exists(real(HOME + "data\\song.own")), Dim.line())
+
+
+def song_street():
+    song_shown()
+    for name in ("Main Street", "A4", "---"):
+        before = len(Dim.drawn)
+        Dim.street(name)
+        check("a new street: it is never held up", until(lambda: len(Dim.drawn) > before, 200) and Dim.drawn[before][1][:2] == ["Position", name], Dim.drawn[before:])
+        check("and the song is written again after it, once", until(lambda: Dim.line() == {0: ["Title", "Artist", "", ""]}, 300) and len(Dim.drawn) == before + 2, Dim.drawn[before:])
+        check("as the car writes there", {s[2:] for s in Dim.shows[0]} == {(3, 2)}, Dim.shows)
+    Dim.signs.add(77)
+    Dim.street("Ring", cross=77)
+    advance(400)
+    check("the song stands there", Dim.line() == {0: ["Title", "Artist", "", ""]}, Dim.line())
+    Song.ours(False)
+    check("another source plays: exactly what the car wrote last, with its road sign",
+          until(lambda: Dim.shows == {0: Dim.look(Dim.last)}, 3500) and Dim.line()[0][2] == "sign", Dim.shows)
+    Dim.street("Other street")
+    advance(3000)
+    check("the next street stays", Dim.line() == {0: ["Position", "Other street", "sign", ""]}, Dim.line())
+    Song.ours(True)
+    check("CarPlay plays again: the song", song_line("Title", "Artist"), Dim.line())
+    for n in range(20):
+        Dim.street("Street %d" % n)
+        advance(37 * (n % 5) + 5)
+    advance(500)
+    check("many streets in a row: the song in the end", Dim.line() == {0: ["Title", "Artist", "", ""]}, Dim.line())
+    check("and the menu waited for its calls only for moments", max(Dim.waited) <= 40, Dim.waited)
+
+
+def song_other_calls():
+    song_shown()
+    for n in range(40):
+        Dim.hmi([0xE0003, *range(1, 2 + n % 7)])
+        if n % 4 == 0:
+            Song.next("Title %d" % n, "Artist")
+        advance(700)
+    check("the menu's other calls and the song do not disturb each other", song_line("Title 36", "Artist"), Dim.line())
+    check("the menu waited only for moments", max(Dim.waited) <= 40, Dim.waited)
+
+
+def song_between():
+    song_shown()
+    for n in range(6):
+        before = len(Dim.drawn)
+        Dim.comes_between = lambda: Dim.directions("%d m" % n, "Main Street") if n % 2 else Dim.street("Street %d" % n)
+        Song.next("Between %d" % n, "Artist")
+        check("the menu's call comes just before the song's", until(lambda: len(Dim.drawn) > before, 3500) and Dim.drawn[before][2], Dim.drawn[before:])
+        if n % 2:
+            advance(2000)
+            check("directions stay", Dim.line() == {1: ["%d m" % n, "Main Street", "arrow"]}, Dim.line())
+            Dim.street("---")
+        check("the song comes after it", song_line("Between %d" % n, "Artist"), Dim.line())
+
+
+def song_unread():
+    song_shown()
+    Dim.reading = 900
+    for n in range(6):
+        Song.next("Unread %d" % n, "Artist")
+        advance(700 + 150 * n)
+        Dim.street("Street %d" % n)
+        advance(890)
+        check("while the menu has not read its answer, the song waits", Dim.line()[0][1] == "Street %d" % n, Dim.line())
+        check("then it comes", song_line("Unread %d" % n, "Artist"), Dim.line())
+
+
+def song_directions():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Song.next("Title", "Artist")
+    advance(4000)
+    Dim.directions("300 m", "Main Street")
+    advance(15000)
+    way = {1: ["300 m", "Main Street", "arrow"]}
+    check("directions of the car: the song waits, however long they stay the same", Dim.line() == way and len(Dim.drawn) == 1, Dim.line())
+    Dim.street("Main Street")
+    check("they are over: the song comes", song_line("Title", "Artist", ms=1000), Dim.line())
+    for n in range(10):
+        before = len(Dim.drawn)
+        Dim.directions("%d m" % (100 - n), "Side Street")
+        check("directions go first at once, and nothing of ours stays beside them" if not n else "the next ones, too",
+              until(lambda: len(Dim.drawn) > before, 200) and Dim.line() == {1: ["%d m" % (100 - n), "Side Street", "arrow"]}, Dim.line())
+        Song.next("Song %d" % n, "Artist")
+        advance(1500)
+        check("a new song leaves them there", len(Dim.drawn) == before + 1, Dim.drawn[before:])
+    Library.alive = False
+    advance(2000)
+    check("the map goes while they stand: nothing is written", Dim.line() == {1: ["91 m", "Side Street", "arrow"]} and Cluster.restored(), Dim.line())
+    check("and no note is left", not os.path.exists(real(HOME + "data\\song.own")))
+
+
+def song_map_gone():
+    song_shown()
+    Library.alive = False
+    check("the map goes, and with it the song", until(lambda: Cluster.restored() and Dim.line() == CARS_LINE, 1500), Dim.line())
+    written = len(Dim.drawn)
+    advance(15000)
+    check("nothing more is written", len(Dim.drawn) == written)
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    check("and the song", song_line("Title", "Artist", ms=14000), Dim.line())
+    if map_behind():
+        check("the map gives way to the middle screen: the car's line", until(lambda: Dim.line() == CARS_LINE, 500), Dim.line())
+        check("both come back", map_shown(14000) and song_line("Title", "Artist", ms=14000), Dim.line())
+
+
+def song_unplug():
+    song_shown()
+    for title in ("Second phone", "Third phone"):
+        Car.unplug()
+        check("the iPhone leaves: the car's line is back", until(lambda: Dim.line() == CARS_LINE, 1000), Dim.line())
+        advance(2500)
+        Song.ours(False)
+        Car.connect()
+        check("the next iPhone brings its map", map_shown(6000))
+        advance(12000)
+        check("but no song until it plays one", Dim.line() == CARS_LINE, Dim.line())
+        Song.next(title, "Artist")
+        check("then its song", song_line(title, "Artist"), Dim.line())
+    Car.ends()
+    check("DiPO.exe ends: the car's line is back", until(lambda: Dim.line() == CARS_LINE, 1500), Dim.line())
+
+
+def song_fault():
+    song_shown()
+    for _ in range(2):
+        fault()
+        advance(60)
+        check("an exception: the car's line is back at once, and no note is left",
+              Dim.line() == CARS_LINE and not os.path.exists(real(HOME + "data\\song.own")), Dim.line())
+        advance(1500)
+        check("and stays for a while", Dim.line() == CARS_LINE)
+        check("somebody has dealt with it: the song comes back with the map", song_line("Title", "Artist", ms=14000) and Cluster.active(), Dim.line())
+
+
+def song_crash():
+    song_shown()
+    if STORY == "song_crash_asked":
+        Dim.slow = 80
+        Song.next("Second", "Artist")
+        check("the program is in the middle of a call", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000))
+    before = dict(locks)
+    locks.update(dict.fromkeys(locks, (gui, 1)))
+    first = fault()
+    for t in [t for t in threads if not t.foreign and t is not first]:
+        threads.remove(t)
+    timers.clear()
+    links.clear()
+    advance(400)
+    locks.update(before)
+    check("a crash is dealt with", first not in threads)
+    check("the program is gone: the car's line is back", Dim.line() == CARS_LINE, Dim.line())
+    check("and the menu can put its calls", [u32(Dim.QUEUE + a) for a in (8, 12, 16)] == [0, 0, 0])
+    Dim.street("Main Street")
+    advance(100)
+    check("which arrive", Dim.line() == {0: ["Position", "Main Street", "sign", ""]}, Dim.line())
+
+
+song_crash_asked = song_crash
+
+
+def song_killed():
+    song_shown()
+    place(3)
+    advance(1500)
+    if STORY == "song_killed_asked":
+        Dim.slow = 80
+        Song.next("Second", "Artist")
+        check("the program is killed in the middle of a call", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000))
+    if STORY == "song_killed_restart":
+        Dim.ID = 0xD18
+        w32(Car.LISTED + 0x2888 + 4 * 14, Dim.ID)
+        Dim.begin()
+        Dim.drawn.clear()
+    Song.ours(False)
+    relaunch(killed=True)
+    if STORY == "song_killed_directions":
+        Dim.directions("300 m", "Main Street")
+    place(4)
+    advance(1000)
+    note = os.path.exists(real(HOME + "data\\song.own"))
+    if STORY == "song_killed_restart":
+        check("the unit has started anew since: only the note goes", not note and not Dim.drawn and Dim.line() == CARS_LINE, Dim.drawn)
+        return
+    if STORY == "song_killed_directions":
+        advance(12000)
+        check("the car's own directions stand there by now: they stay", Dim.line() == {1: ["300 m", "Main Street", "arrow"]}, Dim.line())
+        check("and the note goes", not os.path.exists(real(HOME + "data\\song.own")))
+        return
+    if STORY == "song_killed_asked":
+        check("the memory of the calls is freed for the menu", until(lambda: not u32(Dim.QUEUE + 16), 2000))
+    check("a run that was killed left its song: the next one puts the car's line back", until(lambda: Dim.line() == CARS_LINE, 13000), Dim.line())
+    check("and its note goes", until(lambda: not os.path.exists(real(HOME + "data\\song.own")), 500))
+    check("the map starts", map_shown())
+    Song.ours(True)
+    check("and the song comes", until(lambda: Dim.line()[0][1] == "Artist", 14000), Dim.line())
+
+
+song_killed_asked = song_killed_restart = song_killed_directions = song_killed
+
+
+def song_held():
+    put(HOME + "data\\plane.try", b"1")
+    put(HOME + "data\\song.own", struct.pack("<I", Dim.ID))
+    Dim.shows = {}
+    connected()
+    Dim.shows = {0: Dim.look(Dim.message(["Old", "Song"], kinds=(1, 1, 0, 0)))}
+    live()
+    check("the map is held back, and the old song still goes", until(lambda: Dim.line() == CARS_LINE, 13000) and not Cluster.writes, Dim.line())
+    host_quit()
+    advance(3000)
+    check_clean_exit()
+
+
+def song_other_dim():
+    def other():
+        if STORY == "song_other_table":
+            Dim.mem[0xBE878 + 4 * 4] = 0x17A50
+        elif STORY == "song_other_draw":
+            Dim.mem[0x34F00] ^= 1
+        else:
+            Dim.mem[0x17800] ^= 1
+    put(HOME + "data\\song.own", struct.pack("<I", Dim.ID))
+    start_ = Dim.begin
+    Dim.begin = lambda: (start_(), other())
+    connected()
+    live()
+    check("map starts", map_shown())
+    Song.next("Title", "Artist")
+    advance(20000)
+    check("a DIMManager.exe that is not the known one is looked at once and left alone",
+          Dim.reads and len(Dim.reads) <= 3 and not Dim.drawn and "UI_FUNCDB_QUEUE_FUNCTION_14" not in files.values(), (Dim.reads, Dim.drawn))
+    check("and the map goes on", Map.flips(2000) >= 29)
+
+
+song_other_table = song_other_draw = song_other_code = song_other_dim
+
+
+def song_busy():
+    song_shown()
+    if STORY == "song_locked":
+        Dim.locked = True
+    elif STORY == "song_no_answer":
+        Dim.answers = False
+    else:
+        w32(Dim.QUEUE + 16, 1)
+    refused, flips_, shown = len(Dim.refused), len(Cluster.flips), drawn["n"]
+    Song.next("Second", "Artist")
+    states = set()
+    for _ in range(300):
+        advance(50)
+        states.add(u32(Dim.QUEUE + 16))
+    check("nothing is written", Dim.line() == {0: ["Title", "Artist", "", ""]} and len(Dim.drawn) == 1, Dim.line())
+    check("the map and the middle go on meanwhile", len(Cluster.flips) - flips_ >= 210 and drawn["n"] - shown >= 895, (len(Cluster.flips) - flips_, drawn["n"] - shown))
+    if STORY == "song_no_answer":
+        check("a call without an answer is taken back, for the menu's sake", states == {0, 1} and not u32(Dim.QUEUE + 16), states)
+        Dim.answers = True
+        advance(5000)
+        check("and after three of them it is given up", Dim.unanswered == 3 and len(Dim.drawn) == 1, (Dim.unanswered, Dim.drawn))
+        Dim.street("Main Street")
+        advance(5000)
+        check("the car goes on by itself", Dim.line() == {0: ["Position", "Main Street", "sign", ""]}, Dim.line())
+        return
+    if STORY == "song_locked":
+        check("the lock is asked for once a second", 10 <= len(Dim.refused) - refused <= 16, len(Dim.refused) - refused)
+        Dim.locked = False
+    else:
+        check("the call of another is not touched", states == {1}, states)
+        w32(Dim.QUEUE + 16, 0)
+    check("then the song comes", song_line("Second", "Artist"), Dim.line())
+    if STORY == "song_locked":
+        Dim.locked = True
+    else:
+        w32(Dim.QUEUE + 16, 1)
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("busy at the exit: the note stays for the next start", os.path.exists(real(HOME + "data\\song.own")))
+
+
+song_locked = song_no_answer = song_busy
+
+
+def song_late_answer():
+    song_shown()
+    Dim.slow = 1500
+    Song.next("Second", "Artist")
+    check("a call is not answered in time", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000) and until(lambda: not u32(Dim.QUEUE + 16), 1200))
+    w32(Dim.QUEUE + 16, 4)
+    Dim.slow = 2
+    check("the answer comes after all: it does not stand in the menu's way", until(lambda: not u32(Dim.QUEUE + 16), 1500))
+    Dim.street("Main Street")
+    check("whose streets arrive", until(lambda: any("Main Street" in texts for _, texts, _ in Dim.drawn), 200), Dim.drawn)
+    check("and the song after them", song_line("Second", "Artist"), Dim.line())
+
+
+WAY = {1: ["300 m", "Side Street", "arrow"]}
+
+
+def calls(*made, gap=2):
+    for call_ in made:
+        until(lambda: not Dim.calling, 200)
+        advance(gap)
+        call_()
+
+
+def way():
+    Dim.directions("300 m", "Side Street")
+
+
+def deletes():
+    Dim.hmi([0xE000F, 1, 2, 3])
+
+
+def makes(n=700):
+    Dim.hmi([0xE000D, *(0x9E3779B1 * i & 0xFFFFFFFF if i % 37 else 0 for i in range(1, n))])
+
+
+def song_followed():
+    song_shown()
+    for gap in (0, 2, 9, 30, 50, 90):
+        calls(lambda: Dim.street("Main Street"), deletes, gap=gap)
+        check("a street with another call %d ms behind it: the song comes back" % gap, song_line("Title", "Artist"), Dim.line())
+        calls(deletes)
+        advance(300)
+        calls(way, deletes, gap=gap)
+        advance(1500)
+        check("directions with another call behind them", Dim.line() == WAY, Dim.line())
+        Song.next("Second", "Artist")
+        advance(3000)
+        check("a new song leaves them there", Dim.line() == WAY, Dim.line())
+        Song.next("Title", "Artist")
+        Song.plays(2)
+        advance(3000)
+        check("a pause, too", Dim.line() == WAY, Dim.line())
+        Song.plays(1)
+    Library.sends = False
+    advance(1500)
+    for n in range(6):
+        Dim.street("Side Street")
+        check("while the map stands still, too: the song", song_line("Title", "Artist"), Dim.line())
+        calls(deletes)
+        advance(400 + 17 * n)
+        calls(way, deletes)
+        Song.next("Still", "Artist")
+        advance(2500)
+        check("directions between two calls that are the same", Dim.line() == WAY, Dim.line())
+        Song.next("Title", "Artist")
+        advance(2500)
+    Library.sends = True
+    calls(lambda: Dim.street("Side Street"), deletes)
+    advance(3000)
+    check("they are over: the song", Dim.line() == {0: ["Title", "Artist", "", ""]}, Dim.line())
+    calls(makes, deletes)
+    Song.next("Third", "Artist")
+    check("a picture that the menu had made does not look like directions", song_line("Third", "Artist"), Dim.line())
+    calls(lambda: Dim.street("Last Street"), makes)
+    Song.plays(2)
+    check("a pause: the car's street", until(lambda: Dim.line()[0][0] == "Position", 3500), Dim.line())
+
+
+def song_back():
+    song_shown()
+    way()
+    advance(3000)
+    Library.alive = False
+    advance(6000)
+    check("directions stay without the map", Dim.line() == WAY and Cluster.restored(), Dim.line())
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    advance(20000)
+    check("they stay, though they have not changed", Dim.line() == WAY, Dim.line())
+    if map_behind():
+        advance(30000)
+        check("also after the map gave way to the middle screen", Cluster.active() and Dim.line() == WAY, Dim.line())
+    Library.alive = False
+    advance(2000)
+    Dim.street("Main Street")
+    advance(3000)
+    Library.open_map(Library.told["displays"][1:])
+    check("they ended while the map was away: the song comes with it", map_shown(6000) and song_line("Title", "Artist"), Dim.line())
+    Library.alive = False
+    advance(4000)
+    Library.open_map(Library.told["displays"][1:])
+    check("nothing has changed meanwhile: the song need not wait", map_shown(6000) and song_line("Title", "Artist"), Dim.line())
+    Song.plays(2)
+    advance(3000)
+    Library.alive = False
+    advance(4000)
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    Song.plays(1)
+    check("nor if it was paused before", song_line("Title", "Artist"), Dim.line())
+    way()
+    advance(2000)
+    Library.alive = False
+    advance(4000)
+    makes()
+    Library.open_map(Library.told["displays"][1:])
+    check("the map comes again", map_shown(6000))
+    advance(20000)
+    check("directions of before stay, whatever other call came meanwhile", Dim.line() == WAY, Dim.line())
+
+
+def was_written(words):
+    Dim.shows, Dim.before = {words[0]: Dim.look(words)}, words[0]
+    w32(Dim.QUEUE + 20, *words)
+    w32(Dim.QUEUE + 20, 1, 2, 3)
+    w32(Dim.QUEUE + 8, 12, 12)
+
+
+def stood(message):
+    begins = Dim.begin
+    Dim.begin = lambda: (begins(), was_written(message()))
+    connected()
+    live()
+    check("map starts", map_shown())
+    Song.next("Title", "Artist")
+
+
+def song_just_before():
+    song_shown()
+    calls(lambda: Dim.street("Main Street"))
+    check("the song", song_line("Title", "Artist"))
+    calls(deletes)
+    advance(500)
+    Dim.comes_between = lambda: was_written(Dim.message(["300 m", "Side Street", "arrow"], 1, kinds=(1, 1, 0)))
+    Song.next("Second", "Artist")
+    advance(4000)
+    check("directions and another call that come and go just before the song's: they stay", not Dim.comes_between and Dim.line() == WAY, Dim.line())
+
+
+def song_first():
+    stood(lambda: Dim.message(["300 m", "Side Street", "arrow"], 1, kinds=(1, 1, 0)))
+    advance(20000)
+    check("directions with another call behind them stood there before the map: they stay", Dim.line() == WAY, Dim.line())
+    Dim.street("Main Street")
+    check("they are over: the song", song_line("Title", "Artist"), Dim.line())
+
+
+def song_first_street():
+    stood(lambda: Dim.message(["Position", "F\u0151 utca", "sign", ""]))
+    check("the street that stood there is known: no need to watch for ten seconds", song_line("Title", "Artist", ms=5000), Dim.line())
+    Song.plays(2)
+    check("and comes back", until(lambda: Dim.line()[0][:2] == ["Position", "F\u0151 utca"], 3500), Dim.line())
+
+
+def song_odd():
+    song_shown()
+    Dim.directions("x" * 256, "Side Street")
+    advance(2000)
+    Song.next("Second", "Artist")
+    advance(4000)
+    check("directions with a text of 256 letters stay", 1 in Dim.line() and 0 not in Dim.line(), Dim.line())
+
+
+def song_state():
+    song_shown()
+    Dim.ends = int(STORY[-1])
+    Song.next("Second", "Artist")
+    check("a call ends in another way", until(lambda: u32(Dim.QUEUE + 16) == Dim.ends, 3000))
+    check("the call memory is free again within moments", until(lambda: not u32(Dim.QUEUE + 16), 1200))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("also after the exit", not u32(Dim.QUEUE + 16), u32(Dim.QUEUE + 16))
+
+
+song_state_2 = song_state_3 = song_state
+
+
+def song_slow():
+    song_shown()
+    for slow in (40, 80, 150):
+        Dim.slow = slow
+        Song.next("Song %d" % slow, "Artist")
+        check("a call is put", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000))
+        while u32(Dim.QUEUE + 16) == 1:
+            advance(1)
+        lay = 0
+        while u32(Dim.QUEUE + 16) and lay < 99:
+            advance(1)
+            lay += 1
+        check("its answer after %d ms does not lie in the menu's way" % slow, lay <= 5, lay)
+
+
+def song_taken():
+    song_shown()
+    after = Dim.serve
+    def taken():
+        after()
+        w32(Dim.QUEUE + 16, 0)
+        w32(Dim.QUEUE + 12, u32(Dim.QUEUE + 8))
+    Dim.serve = taken
+    Song.next("Second", "Artist")
+    advance(4000)
+    Dim.serve = after
+    check("somebody else takes our answer: the song stands", Dim.line() == {0: ["Second", "Artist", "", ""]}, Dim.line())
+    Song.plays(2)
+    check("and is not taken for the car's line", until(lambda: Dim.line() == CARS_LINE, 3500), Dim.line())
+
+
+def song_late_gone():
+    connected()
+    live()
+    check("map starts", map_shown())
+    Dim.slow = 1200
+    Song.next("Title", "Artist")
+    check("the first call is not answered in time", until(lambda: u32(Dim.QUEUE + 16) == 1, 14000))
+    Library.alive = False
+    check("and is taken back", until(lambda: not u32(Dim.QUEUE + 16), 1500))
+    Dim.slow = 2
+    Dim.shows = {0: Dim.look(Dim.message(["Title", "Artist"], kinds=(1, 1, 0, 0)))}
+    w32(Dim.QUEUE + 8, 4 * 120, 0, 4)
+    check("the answer comes after the map has gone: it is taken away", until(lambda: not u32(Dim.QUEUE + 16), 2500), u32(Dim.QUEUE + 16))
+    check("and the car's line is back", until(lambda: Dim.line() == CARS_LINE, 14000), Dim.line())
+    check("without a note", until(lambda: not os.path.exists(real(HOME + "data\\song.own")), 500))
+
+
+def song_exit_asked():
+    song_shown()
+    Dim.answers = False
+    Song.next("Second", "Artist")
+    check("a call has no answer", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000) and until(lambda: not u32(Dim.QUEUE + 16), 1500))
+    host_quit()
+    advance(5000)
+    check_clean_exit()
+    check("the app has closed, and no call of it lies there", not u32(Dim.QUEUE + 16), u32(Dim.QUEUE + 16))
+
+
+def song_held_asked():
+    put(HOME + "data\\plane.try", b"1")
+    put(HOME + "data\\song.own", struct.pack("<I", Dim.ID))
+    connected()
+    live()
+    Dim.locked, Dim.answers = True, False
+    check("an old song shall go, and the lock is not free", until(lambda: Dim.refused, 14000))
+    advance(900)
+    Dim.locked = False
+    check("then it is, but there is no answer", until(lambda: u32(Dim.QUEUE + 16) == 1, 3000))
+    advance(8000)
+    check("the last call is taken back, too", not u32(Dim.QUEUE + 16), u32(Dim.QUEUE + 16))
+
+
+def song_killed_way():
+    song_shown()
+    place(3)
+    way()
+    advance(1500)
+    check("directions stand: no note of a song", not os.path.exists(real(HOME + "data\\song.own")))
+    makes()
+    advance(500)
+    Song.ours(False)
+    relaunch(killed=True)
+    advance(15000)
+    check("a run that was killed meanwhile: the next one leaves them there", Dim.line() == WAY, Dim.line())
+
+
+def song_five():
+    song_shown()
+    for n in range(5):
+        Song.next("Skipped %d" % n, "Artist")
+    check("five changes at once, so that the place is the same: the last one", song_line("Skipped 4", "Artist"), Dim.line())
+
+
+def song_new_dipo():
+    song_shown()
+    Car.ends()
+    check("DiPO.exe ends: the car's line is back", until(lambda: Dim.line() == CARS_LINE, 1500), Dim.line())
+    advance(3000)
+    Song.MANAGER, Song.DATA = Car.CLIENT + 0x7800, Car.CLIENT + 0x7900
+    Car.starts()
+    comes_back("the new DiPO.exe", 9000, plug=True)
+    check("and its map", map_shown(20000))
+    Song.next("New", "Song")
+    check("and its songs, which lie elsewhere now", song_line("New", "Song", ms=14000), Dim.line())
+
+
+def song_titles():
+    song_shown("\u00c1rv\u00edzt\u0171r\u0151 t\u00fck\u00f6rf\u00far\u00f3g\u00e9p", "\u6771\u4eac\u4e8b\u5909")
+    long_ = "".join(chr(65 + i % 26) for i in range(500))
+    for title, artist, shown in (
+        (long_, long_[1:], (long_[:60], long_[1:61])),
+        ("x" * 60, "y" * 61, ("x" * 60, "y" * 60)),
+        ("x" * 59 + "\U0001f3b5", "\U0001f3b5" * 30, ("x" * 59, "\U0001f3b5" * 30)),
+        ("\u0420\u0443\u0441", "", ("\u0420\u0443\u0441", "")),
+    ):
+        Song.next(title, artist)
+        check("%d and %d letters" % (len(title), len(artist)), song_line(*shown), Dim.line())
+    Song.next("", "An artist without a title")
+    check("no title: the car's line", until(lambda: Dim.line() == CARS_LINE, 3500), Dim.line())
+    Song.next("Title", "Artist")
+    check("the next one with a title", song_line("Title", "Artist"), Dim.line())
 
 
 def map_key_mark():

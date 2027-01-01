@@ -23,6 +23,7 @@ static LONG on_fault(void **info)
   if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return 0;
   cluster_emergency_restore();
   dipo_emergency_restore();
+  song_emergency_restore();
   __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
   return 0;
 }

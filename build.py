@@ -34,6 +34,7 @@ SOURCES = (
     "decoder.c",
     "gl_view.c",
     "cluster.c",
+    "song.c",
     "dipo.c",
     "inside.c",
     "into.c",
