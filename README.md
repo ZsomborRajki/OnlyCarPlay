@@ -7,6 +7,23 @@ Full-screen Apple CarPlay for Volvo head units with Sensus IHU 3.2.
 
 Not affiliated with Volvo Cars or Apple.
 
+## Features
+
+| Feature | Worked in a car |
+| --- | --- |
+| CarPlay on the full screen | Cable and wireless adapter |
+| Full screen without unplugging an iPhone that is already connected | Cable and wireless adapter |
+| Pinch to zoom | Yes |
+| Opens with the car, if it was the last app in its tile | Yes |
+| CarPlay returns after the reversing camera | Yes |
+| The iPhone's map on the 12-inch driver display | Cable only |
+| Title and artist of the song under that map | Cable only |
+| Camera icon in CarPlay that opens the car's camera | Yes, with a 360° camera |
+| CarPlay returns after calls and messages of the car | Not confirmed yet |
+| Recovers by itself after a fault | Not confirmed yet |
+
+Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0.
+
 ## Install
 
 Install only while parked. You need [Homebrew (SPAppstore)](https://github.com/aaayd/SPAppstore#install) on the head unit.
