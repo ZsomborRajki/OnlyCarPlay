@@ -38,6 +38,7 @@ SOURCES = (
     "dipo.c",
     "inside.c",
     "into.c",
+    "menu.c",
     "ring.c",
     "pinch.c",
     "reconnect.c",

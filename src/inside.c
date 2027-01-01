@@ -65,7 +65,7 @@ enum {
 };
 
 enum { NO_MEANING = 4, PHONE_AWAITED = 2, SETTINGS_SIZES = 0x60, FULL_MM = 153, STOCK_MM = 86 };
-enum { ALREADY_THERE = 183, NOT_YET = 258, CAMERA_ON = 2 };
+enum { ALREADY_THERE = 183, NOT_YET = 258 };
 enum { ENDS_MS = 25000, PAUSE_MS = 3500, COVERED_MS = 30000, TAP_MS = 2000 };
 
 typedef struct { u32 finger, time, down, x, y; } touch;
@@ -535,7 +535,7 @@ HOOK(inside_tap)
   p->tapped = now;
   CAR(TEXT_NEW, service + 2, p->module);
   CAR(TEXT_NEW, event, p->event);
-  CAR(POST_NUMBER, service, event, CAMERA_ON, 0);
+  CAR(POST_NUMBER, service, event, ASK_CAMERA, 0);
   CAR(TEXT_END, event);
   CAR(TEXT_END, service + 2);
   return 0;

@@ -59,6 +59,8 @@ STORIES = [
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
+    "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_piece",
+    "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late",
     "touchorder",
     "touchhistory",
     "library",
@@ -426,10 +428,10 @@ touch_import_available = STORY != "missingtouch"
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 cluster_kind_reads = []
-running = ["DIMManager.exe", "QtArbiter.exe", "DiPO.exe", EXE]
+running = ["DIMManager.exe", "QtArbiter.exe", "DiPO.exe", EXE, "HMIManager.exe"]
 ENDED = "a DiPO.exe that has ended"
 MAY_WRITE = re.compile(
-    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try|song\.own))?",
+    r"\\HDD3\\Qt\\0x000000E5\\data(?:\\(?:start-try|surface|plane\.(?:try|own|fix)|map\.(?:try|key|off)|reconnect\.try|menu\.try|song\.own))?",
     re.I,
 )
 
@@ -721,6 +723,8 @@ def on_call(_uc, at, _size, _):
         raise AssertionError("unexpected process control")
     elif n == "WaitForSingleObject":
         e, ms = arg(0), arg(1)
+        if files[e] in ("HMIManager.exe", Menu.ENDED):
+            return pause("Wait", NEVER if ms == 0xFFFFFFFF else now + ms, lambda: files[e] == Menu.ENDED, lambda: 0 if files[e] == Menu.ENDED else 258)
         if files[e] in ("DiPO.exe", ENDED):
             assert not ms
             uc.reg_write(R[0], 0 if files[e] == ENDED else 258)
@@ -1005,7 +1009,7 @@ def on_call(_uc, at, _size, _):
             a = arg(1)
             assert u32(a) == 564, u32(a)
             r = 1
-            w32(a + 8, Dim.ID if have[i][1] == "DIMManager.exe" else 0x100 + have[i][0])
+            w32(a + 8, {"DIMManager.exe": Dim.ID, "HMIManager.exe": Menu.ID}.get(have[i][1], 0x100 + have[i][0]))
             wput(a + 36, have[i][1])
     elif n == "OpenProcess" and arg(2) == Dim.ID:
         r = handle("DIMManager.exe")
@@ -1013,6 +1017,15 @@ def on_call(_uc, at, _size, _):
         uc.mem_write(arg(2), Dim.read(arg(1), arg(3)))
         w32(arg(4), arg(3))
         r = 1
+    elif n == "OpenProcess" and arg(2) == Menu.ID:
+        r = handle("HMIManager.exe")
+    elif n in ("ReadProcessMemory", "WriteProcessMemory") and files.get(arg(0)) in ("HMIManager.exe", Menu.ENDED):
+        r = files[arg(0)] != Menu.ENDED and Menu.reached(n[0] == "W", arg(1), arg(2), arg(3))
+        w32(arg(4), arg(3) * r)
+    elif n in ("VirtualAllocEx", "FlushInstructionCache") and files.get(arg(0)) in ("HMIManager.exe", Menu.ENDED):
+        r = Menu.allocate(arg(2), arg(3), arg(4)) if n[0] == "V" else 1
+    elif n in Menu.CALLS:
+        r = Menu.CALLS[n]()
     elif n == "OpenProcess":
         assert arg(2) == Car.ID
         r = 0 if STORY == "closed" else handle("DiPO.exe")
@@ -1143,8 +1156,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?PostChartEventInt@UI_ServiceUtility@"):
         assert current.foreign, "only DiPO.exe tells the car's menu"
         Library.posts.append((Arbiter.names[arg(0) + 8], Arbiter.names[arg(1)], arg(2), arg(3)))
-        if Library.opens:
-            soon_done.append((now + 400, lambda: Car.menu(0)))
+        soon_done.append((now + 5, lambda number=arg(2): Menu.camera_says(number)))
     elif n == "OMX_Deinit" and Decoder.fail_once("deinit"):
         r = 1
     elif n == "OMX_FreeHandle" and Decoder.fail_once("release"):
@@ -2043,7 +2055,7 @@ class Library:
     answers = "map"
     ended = 0
     keys, calls = [], []
-    posts, opens = [], True
+    posts = []
     comes, ends_in, session = True, 300, 4
 
     class Data(bytes):
@@ -2494,6 +2506,137 @@ class Library:
     CALLS = {}
 
 
+def adds_up(count, to):
+    words, total = [i * 0x9E3779B1 & 0xFFFFFFFF for i in range(count - 1)], 0x811C9DC5
+    for w in words:
+        total = (total ^ w) * 0x01000193 & 0xFFFFFFFF
+    return struct.pack("<%dI" % count, *words, total ^ (to * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF))
+
+
+class Menu:
+    ID, ROOM, ENDED, THIS, EVENT = 0x06B40012, 0x2C000000, "an HMIManager.exe that has ended", 0x1D2A0000, 0x1D2B0000
+    NUMBER, READS, SAYS, BUTTON = 0x28A9B58, 0x28A9B48, 0x28A9A44, 0x3DCECC
+    HANDLER, AFTER, ENDS, OTHER = 0x11D2580, 0x11D25A0, 0x11D30A8, 0x11D2000
+    SUMS = {0x11D2414: (101, 0x3B84F0A8), ENDS: (24, 0xE9F4A4E9), BUTTON: (120, 0x8291BCA3), 0x3DDC84: (120, 0x5AC0F8A7)}
+    CARS, STRANGE = stub("the number of an event"), 0x2D000009
+    SIZE, rooms, page, camera, number = 128, 0, 5, 1, 0
+    opens, has_room, lost = True, True, ()
+    looks, written, did = 0, [], []
+
+    @classmethod
+    def begin(cls):
+        for at in {a & ~0xFFF for a in (cls.NUMBER, cls.READS, cls.SAYS, cls.BUTTON, cls.HANDLER, cls.ENDS, cls.OTHER)}:
+            if not (Library.there and Library.LIB <= at < Library.END):
+                uc.mem_map(at, 0x1000)
+        uc.mem_map(cls.ROOM, 0x10000)
+        cls.starts()
+        w32(cls.READS, stub("a number of the menu"))
+        w32(cls.SAYS, stub("the menu tells its parts"))
+        w32(cls.BUTTON, 0xE51FF004, stub("the menu's camera button"))
+        w32(cls.HANDLER, 0xE92D4FF0, 0xE1A08000, 0xE1A09001, 0xE1A04002, 0xE59F301C, 0xE1A00009, 0xE5933000, 0xE12FFF33,
+            0xE1540000, 0x1A0002BF, 0xE59F3008, 0xE12FFF33, 0xEA0002BC, cls.NUMBER, stub("the menu opens the camera itself"))
+        w32(cls.ENDS, 0xE8BD8FF0)
+        w32(cls.OTHER, 0xE92D4010, 0xE59F3008, 0xE5933000, 0xE12FFF33, 0xE8BD8010, cls.NUMBER)
+
+    @classmethod
+    def starts(cls):
+        w32(cls.NUMBER, cls.CARS)
+
+    @classmethod
+    def ends(cls):
+        running.remove("HMIManager.exe")
+        files.update({h: cls.ENDED for h, f in files.items() if f == "HMIManager.exe"})
+
+    @classmethod
+    def led(cls):
+        return u32(cls.NUMBER) != cls.CARS
+
+    @classmethod
+    def reached(cls, writes, a, mine, n):
+        assert not current.foreign and current is not gui or exiting
+        room = cls.ROOM <= a < a + n <= cls.ROOM + cls.SIZE * cls.rooms
+        if writes:
+            assert room or (a, n) == (cls.NUMBER, 4), "it writes to %x of the menu" % a
+            if a in cls.lost:
+                return cls.lost[a]
+            cls.written.append(a)
+            uc.mem_write(a, bytes(uc.mem_read(mine, n)))
+            return 1
+        cls.looks += 1
+        if a in cls.SUMS:
+            assert n == 4 * cls.SUMS[a][0]
+            uc.mem_write(mine, adds_up(*cls.SUMS[a]))
+            return 1
+        if a == cls.STRANGE - 9:
+            uc.mem_write(mine, bytes(n))
+            return 1
+        assert room or (a, n) == (cls.NUMBER, 4), "%x of the menu is read, %d bytes" % (a, n)
+        uc.mem_write(mine, bytes(uc.mem_read(a, n)))
+        return 1
+
+    @classmethod
+    def allocate(cls, n, kind, protect):
+        assert (n, kind, protect) == (cls.SIZE, 0x3000, 0x40)
+        cls.rooms += cls.has_room
+        return cls.ROOM + cls.SIZE * (cls.rooms - 1) if cls.has_room else 0
+
+    @classmethod
+    def runs(cls, at, *args):
+        global current
+        before = current
+        t = Thread(at, args, "the car's menu")
+        t.foreign = True
+        uc.context_restore(t.ctx)
+        uc.reg_write(UC_ARM_REG_CPSR, uc.reg_read(UC_ARM_REG_CPSR) & ~0x20)
+        t.ctx = uc.context_save()
+        assert run(t) == "ended"
+        current = before
+        return uc.reg_read(R[0])
+
+    @classmethod
+    def camera_says(cls, number):
+        if "HMIManager.exe" in running:
+            cls.number = number
+            cls.runs(cls.HANDLER, cls.THIS, cls.EVENT, cls.camera)
+
+    @classmethod
+    def other_reads(cls, number):
+        cls.number = number
+        return cls.runs(cls.OTHER, cls.EVENT)
+
+    def number_of_event():
+        assert current.foreign and arg(0) == Menu.EVENT
+        return Menu.number
+
+    def number_of_menu():
+        assert current.foreign and (arg(0), arg(1), arg(2)) == (Menu.THIS, 0x2070454, 0x2070430)
+        return Menu.page
+
+    def tells_parts():
+        assert current.foreign and (arg(0), arg(1)) == (0x205979C, 0x22D3844)
+        Menu.did.append("tells its parts")
+        return 1
+
+    def shows_camera():
+        if Menu.opens:
+            soon_done.append((now + 400, lambda: Car.menu(0)))
+        return 1
+
+    def camera_button():
+        assert current.foreign and arg(0) == Menu.THIS and uc.reg_read(UC_ARM_REG_LR) == Menu.ENDS
+        Menu.did.append("camera button")
+        return Menu.shows_camera()
+
+    def opens_itself():
+        Menu.did.append("opens it itself")
+        return Menu.shows_camera()
+
+    CALLS = {
+        "the number of an event": number_of_event, "a number of the menu": number_of_menu, "the menu tells its parts": tells_parts,
+        "the menu's camera button": camera_button, "the menu opens the camera itself": opens_itself
+    }
+
+
 class Dim:
     ID, QUEUE, LOCK = 0xD14, SHARED + 0x98000, "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_14"
     BELLS = ("event UI_FUNCDB_SERVER_FUNCWAIT_14", "event EVHANDLER_EVNAME_14")
@@ -2929,6 +3072,8 @@ def start(before=lambda: None, initial_state=3, wait_ms=600, during_qt=None, aga
     ):
         Map.install()
     before()
+    if not again:
+        Menu.begin()
     failed = STORY in ("noivi", "nogl", "noqml", "nocommand", "direct_no_egl") or STORY in MISSING_RENDERER
     Car.delay_qt = failed or during_qt is not None
     gui = Thread(base + entry, (1, 0, cmd), "first thread")
@@ -11558,23 +11703,26 @@ def icon_there():
     check("and gets its picture whole", bytes(icon["imageData"]) == (Path(__file__).parents[1] / "assets" / "camera.png").read_bytes())
 
 
-OPEN = ("Camera", "ActivateStatus", 2, 0)
+ASK_CAMERA = 0x69504C56
+OPEN = ("Camera", "ActivateStatus", ASK_CAMERA, 0)
+PRESSED = ["tells its parts", "camera button"]
 
 
 def camera_holds():
     return Car.get(Car.SCREEN + 0x58) == 0 and Car.get(Car.SCREEN + 0x1C) == 2 and props.get("covered") == 1
 
 
-def posted(what, count):
-    check(what, Library.posts == [OPEN] * count and not Arbiter.names, (Library.posts, Arbiter.names))
+def posted(what, count, did=PRESSED):
+    check(what, Library.posts == [OPEN] * count and Menu.did == did * count and not Arbiter.names, (Library.posts, Menu.did, Arbiter.names))
     Library.posts.clear()
+    Menu.did.clear()
 
 
 def icon_opens():
     check("the car's own way out of CarPlay is not taken", Library.tap_icon() == [])
-    check("the camera is over CarPlay", until(camera_holds, 5000), (Library.posts, props))
+    check("the camera is over CarPlay", until(camera_holds, 5000), (Library.posts, Menu.did, props))
     advance(6000)
-    posted("the car's menu is asked once for its camera page", 1)
+    posted("the car's menu presses its own camera button once", 1)
     check("and it stays", camera_holds(), props)
     Car.menu(6)
     check("CarPlay is back after it, on the full screen", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
@@ -11596,7 +11744,7 @@ def icon_address():
 
 
 def icon_twice():
-    Library.opens = False
+    Menu.opens = False
     icon_there()
     for _ in range(3):
         check("no tap takes the car's own way", Library.tap_icon() == [])
@@ -11604,15 +11752,16 @@ def icon_twice():
     posted("quick taps ask once", 1)
     advance(1000)
     Library.tap_icon()
+    advance(100)
     posted("and a later one asks again", 1)
 
 
 def icon_nothing():
-    Library.opens = False
+    Menu.opens = False
     icon_there()
     Library.tap_icon()
     advance(9000)
-    posted("the menu does not answer: nothing more is asked", 1)
+    posted("the camera does not come: nothing more is asked", 1)
     check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
     Library.tap_icon()
     advance(500)
@@ -11627,12 +11776,169 @@ def icon_closed():
     host_quit()
     advance(4000)
     check("the app ends as it should", exit_state.get("rc") == 0, exit_state)
+    check("the menu is the car's own again", not Menu.led() and not os.path.exists(real(HOME + "data\\menu.try")))
     Car.menu(3)
     advance(1500)
     Library.tap_icon()
     advance(3000)
-    posted("in the car's own CarPlay the icon works on while the iPhone stays", 1)
-    check("and the camera is there", Car.get(Car.STATUS) == 0)
+    posted("in the car's own CarPlay the menu does not know the icon", 1, [])
+    check("and CarPlay plays on", Car.get(Car.STATUS) == 3, Car.get(Car.STATUS))
+
+
+def icon_dead(what):
+    icon_there()
+    Library.tap_icon()
+    advance(5000)
+    posted(what, 1, [])
+    check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
+
+
+def camera_comes():
+    check("the camera comes at once", until(camera_holds, 1500), (Menu.did, props))
+    Car.menu(6)
+    check("and CarPlay after it", until(lambda: now_is("live", "pictureHeight") == (2, 856), 8000), props)
+    advance(1000)
+
+
+def menu_passes():
+    icon_there()
+    check("every other part of the menu reads its numbers as before", all(Menu.other_reads(n) == n for n in (0, 1, 7, 0xFFFFFFFF, ASK_CAMERA)))
+    Menu.camera_says(2)
+    Menu.camera_says(0)
+    check("an event for another camera does nothing, as before", not Menu.did, Menu.did)
+    for _ in range(2):
+        Menu.camera_says(1)
+        check("reverse gear: the menu opens the camera its own way", Menu.did == ["opens it itself"], Menu.did)
+        camera_comes()
+        Menu.did.clear()
+        icon_opens()
+
+
+def menu_reversing():
+    icon_there()
+    Library.tap_icon()
+    Menu.page = 2
+    advance(3000)
+    posted("the reversing camera is faster than the tap: its page is left alone", 1, [])
+    Menu.page = 5
+    advance(1000)
+    icon_opens()
+
+
+def menu_other_handler():
+    Menu.SUMS = dict(Menu.SUMS)
+    at = list(Menu.SUMS)[("menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view").index(STORY)]
+    Menu.SUMS[at] = Menu.SUMS[at][0], Menu.SUMS[at][1] ^ 1
+    icon_dead("another menu program: the icon does nothing")
+    looks = Menu.looks
+    advance(60000)
+    check("nothing is written to it, and it is not looked at again", not Menu.written and not Menu.rooms and Menu.looks == looks, (Menu.written, Menu.looks - looks))
+
+
+menu_other_end = menu_other_button = menu_other_view = menu_other_handler
+
+
+def menu_other_piece():
+    Menu.starts = classmethod(lambda cls: w32(cls.NUMBER, cls.STRANGE))
+    Library.begin()
+    start()
+    place(4)
+    advance(20000)
+    check("somebody else leads the menu there: that stays", not Menu.written and not Menu.rooms, Menu.written)
+    host_quit()
+    advance(4000)
+    check("also when the app ends", exit_state.get("rc") == 0 and u32(Menu.NUMBER) == Menu.STRANGE, exit_state)
+
+
+def menu_lost_piece():
+    Menu.has_room = STORY != "menu_no_room"
+    at = Menu.NUMBER if STORY == "menu_lost_lead" else Menu.ROOM
+    Menu.lost = {at: 1}
+    icon_dead("the piece does not get into the menu: the icon does nothing")
+    check("and the menu is as it was", not Menu.led() and Menu.NUMBER not in Menu.written, Menu.written)
+    Menu.camera_says(1)
+    camera_comes()
+
+
+menu_lost_lead = menu_no_room = menu_lost_piece
+
+
+def menu_restart():
+    icon_there()
+    host_quit()
+    advance(4000)
+    check("the app ends: the menu is its own again", not Menu.led())
+    relaunch()
+    place(4)
+    check("the next start leads it again", until(Menu.led, 3000) and Menu.written.count(Menu.NUMBER) == 3, Menu.written)
+    Car.connect()
+    live()
+    advance(1000)
+    icon_opens()
+
+
+def menu_killed():
+    icon_there()
+    relaunch(killed=True)
+    place(4)
+    advance(5000)
+    check("a run that was killed left its piece: it is used again", Menu.rooms == 1 and Menu.led(), Menu.written)
+    Car.connect()
+    live()
+    advance(1000)
+    icon_opens()
+    Menu.camera_says(1)
+    camera_comes()
+    host_quit()
+    advance(4000)
+    check("and taken out at the end", exit_state.get("rc") == 0 and not Menu.led(), exit_state)
+
+
+def menu_ends():
+    icon_there()
+    advance(11000)
+    mark = real(HOME + "data\\menu.try")
+    check("after ten seconds the menu runs well with it", Menu.led() and not os.path.exists(mark))
+    Menu.ends()
+    Menu.starts()
+    advance(20000)
+    check("the menu ends: CarPlay plays on", props["live"] == 2 and Menu.rooms == 1, props)
+    running.append("HMIManager.exe")
+    advance(6000)
+    check("the next one is led too", Menu.led() and Menu.rooms == 2, Menu.written)
+    icon_opens()
+    Menu.ends()
+    host_quit()
+    advance(4000)
+    check("the app ends while the menu is away", exit_state.get("rc") == 0, exit_state)
+
+
+def menu_breaks():
+    icon_there()
+    for n in range(1, 4):
+        check("the menu is led", until(Menu.led, 11000) and Menu.rooms == n, Menu.rooms)
+        advance(3000)
+        Menu.ends()
+        Menu.starts()
+        running.append("HMIManager.exe")
+    advance(60000)
+    check("three times it ended soon after: it is left alone", not Menu.led() and Menu.rooms == 3, Menu.rooms)
+    relaunch()
+    place(4)
+    advance(60000)
+    check("also after the next start", not Menu.led() and Menu.rooms == 3, Menu.rooms)
+    Menu.camera_says(1)
+    check("and reverse gear opens the camera", Menu.did == ["opens it itself"], Menu.did)
+
+
+def menu_late():
+    running.remove("HMIManager.exe")
+    icon_there()
+    advance(20000)
+    check("the menu is not there yet", not Menu.written)
+    running.append("HMIManager.exe")
+    advance(6000)
+    icon_opens()
 
 
 def leftover(version, killed):

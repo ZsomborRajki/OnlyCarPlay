@@ -4,10 +4,11 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D87,
+  INSIDE_MAGIC = 0x50414D89,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
-  INSIDE_SETTINGS = 512
+  INSIDE_SETTINGS = 512,
+  ASK_CAMERA = 0x69504C56
 };
 
 enum { MAP_W = 640, MAP_H = 384, MAP_RATE = 15 };
