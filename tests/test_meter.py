@@ -178,7 +178,7 @@ class MeterTests(unittest.TestCase):
         self.leave(unit, meter)
 
     def test_beside_the_real_program(self):
-        for story in ("meter", "reconnect_meter"):
+        for story in ("meter", "reconnect_meter", "camera_meter"):
             done = subprocess.run([sys.executable, ROOT / "tests" / "test_unit.py", story], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertEqual(done.returncode, 0, done.stdout)
 

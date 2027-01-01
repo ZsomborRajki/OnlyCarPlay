@@ -3,6 +3,9 @@
 
 enum {
   DIPO_KEY = 0xBF138,
+  DIPO_TEXT_END = 0xC18A4,
+  DIPO_TEXT_NEW = 0xC1948,
+  DIPO_POST_NUMBER = 0xC1B20,
   DIPO_AWAY = 0xC2AD8,
   DIPO_STATUS = 0xC2ADC,
   DIPO_CLIENT = 0xD038C,
@@ -99,6 +102,8 @@ int dipo_check_status(u32 expected, int recheck);
 int dipo_poll(int refused, int recheck);
 void dipo_poll_cover(void);
 int dipo_read_process(HANDLE process, u32 addr, void *dst, u32 n);
+int dipo_write_process(HANDLE process, u32 addr, const void *src, u32 n);
+int dipo_code_is(HANDLE process, u32 at, u32 words, u32 is);
 HANDLE dipo_open_program(const wchar_t *exe, u32 *pid);
 int dipo_open_queue(u32 pid, ipc_link *to);
 void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);

@@ -155,6 +155,10 @@ enum { SONG_ASKED = 2 };
 int song_poll(int shown, u32 now);
 void song_emergency_restore(void);
 
+void menu_init(void);
+void menu_begin(void);
+void menu_close(void);
+
 void dipo_emergency_restore(void);
 
 #ifdef __cplusplus

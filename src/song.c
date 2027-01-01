@@ -33,7 +33,6 @@ static const u32 TABLE[] = {
   0x17204, 0x17338, 0x174F0, 0x17624, 0x17764, 0x178A4, 0x17A50, 0x168DC, 0x16920, 0x16964,
   0x169A4, 0x169EC, 0x16A94, 0x17D14, 0x17090, 0x170B8, 0x170FC, 0x1713C, 0x1717C, 0x171BC
 };
-static const struct { u32 at, words, sum; } CODE[] = { { 0x17764, 80, 0xDE8C749F }, { 0x34EE4, 120, 0x063A2CF1 } };
 static const u32 NO_STREET[NO_STREET_TAIL + TAIL] = {
   0, 0, 4,
   [IDS] = 1, 2, 3, 4,
@@ -78,15 +77,9 @@ int song_init(void)
 
 static int is_known(HANDLE process)
 {
-  u32 table[sizeof TABLE / sizeof *TABLE], code[120];
-  if (!dipo_read_process(process, FUNCTIONS, table, sizeof table) || memcmp(table, TABLE, sizeof table)) return 0;
-  for (int k = 0; k < 2; k++) {
-    u32 sum = 0x811C9DC5u;
-    if (!dipo_read_process(process, CODE[k].at, code, 4 * CODE[k].words)) return 0;
-    for (u32 i = 0; i < CODE[k].words; i++) sum = (sum ^ code[i]) * 0x01000193u;
-    if (sum != CODE[k].sum) return 0;
-  }
-  return 1;
+  u32 table[sizeof TABLE / sizeof *TABLE];
+  return dipo_read_process(process, FUNCTIONS, table, sizeof table) && !memcmp(table, TABLE, sizeof table) &&
+         dipo_code_is(process, 0x17764, 80, 0xDE8C749F) && dipo_code_is(process, 0x34EE4, 120, 0x063A2CF1);
 }
 
 static int open_dim(u32 now)

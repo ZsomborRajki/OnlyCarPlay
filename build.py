@@ -37,6 +37,7 @@ SOURCES = (
     "dipo.c",
     "inside.c",
     "into.c",
+    "menu.c",
     "ring.c",
     "pinch.c",
     "reconnect.c",
@@ -76,7 +77,7 @@ def build_binary():
     tc.imports("coredll", [SDK / "spec" / "coredll.spec", SRC / "coredll_extra.spec"])
     tc.cxx_imports("qt", SRC / "qt.imports")
     flags = tc.cflags + [
-        "-Wall", "-Wextra", "-Wframe-larger-than=3900",
+        "-Wall", "-Wextra", "-Wno-c23-extensions", "-Wframe-larger-than=3900",
         "-ffile-prefix-map=%s=." % HERE,
         '-DAPP_NAME="%s"' % CONF["ApplicationName"],
         '-DAPP_VERSION="%s"' % CONF["VersionName"],

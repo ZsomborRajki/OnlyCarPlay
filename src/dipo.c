@@ -77,6 +77,20 @@ int dipo_read_process(HANDLE process, u32 addr, void *dst, u32 n)
   return fn_read_mem(process, (const void *)addr, dst, n, &got) && got == n;
 }
 
+int dipo_write_process(HANDLE process, u32 addr, const void *src, u32 n)
+{
+  DWORD put = 0;
+  return fn_write_mem(process, (void *)addr, src, n, &put) && put == n;
+}
+
+int dipo_code_is(HANDLE process, u32 at, u32 words, u32 is)
+{
+  u32 sum = 0x811C9DC5u, code[120];
+  if (!dipo_read_process(process, at, code, 4 * words)) return 0;
+  for (u32 i = 0; i < words; i++) sum = (sum ^ code[i]) * 0x01000193u;
+  return sum == is;
+}
+
 int dipo_read(u32 addr, void *dst, u32 n)
 {
   sys_lock_enter(&dipo_lock);
@@ -101,10 +115,8 @@ u32 dipo_u32(u32 addr)
 
 int dipo_write(u32 addr, const void *src, u32 n)
 {
-  DWORD put = 0;
-  int ok = 0;
   sys_lock_enter(&dipo_lock);
-  if (dipo_proc) ok = fn_write_mem(dipo_proc, (void *)addr, src, n, &put) && put == n;
+  int ok = dipo_proc && dipo_write_process(dipo_proc, addr, src, n);
   sys_lock_leave(&dipo_lock);
   return ok;
 }
