@@ -79,7 +79,7 @@ static int is_known(HANDLE process)
 {
   u32 table[sizeof TABLE / sizeof *TABLE];
   return dipo_read_process(process, FUNCTIONS, table, sizeof table) && !memcmp(table, TABLE, sizeof table) &&
-         dipo_code_is(process, 0x17764, 80, 0xDE8C749F) && dipo_code_is(process, 0x34EE4, 120, 0x063A2CF1);
+         dipo_code_sum(process, 0x17764, 80) == 0xDE8C749F && dipo_code_sum(process, 0x34EE4, 120) == 0x063A2CF1;
 }
 
 static int open_dim(u32 now)

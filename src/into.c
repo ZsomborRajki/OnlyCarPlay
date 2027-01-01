@@ -76,7 +76,7 @@ static const char *const DOES_NAME[DOES] = {
 
 u32 into_at;
 static u32 lib, room;
-static int refused, failures;
+static int refused, failures, waits_led;
 
 int into_same(u32 from, const into_code *code, u32 parts, u32 is)
 {
@@ -124,7 +124,7 @@ static int retire(u32 block, const u32 *head, u32 server)
 static u32 write_block(void)
 {
   void (*const hook[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, (void (*)(void))inside_reader,
-                                     inside_button, (void (*)(void))inside_again, inside_tap };
+                                     inside_button, (void (*)(void))inside_again, inside_tap, inside_wait };
   u32 from = (u32)inside_begin & ~1u, code = ((u32)inside_end & ~1u) - from;
   u32 data = (sizeof(inside) + 15) & ~15u, bytes = data + code, at = room ? room : (room = into_room(bytes));
   HANDLE core = sys_load_dll("coredll.dll"), net = sys_load_dll("ws2.dll");
@@ -136,6 +136,7 @@ static u32 write_block(void)
     memcpy(mine + data, (const void *)from, code);
     p->input = DIPO_INPUT;
     p->lib = lib;
+    ok = (p->waits = dipo_u32(DIPO_WAIT)) != 0;
     for (int i = 0; i < HOOKS; i++) {
       p->thunk[i][0] = LOAD_IP;
       p->thunk[i][1] = LOAD_PC;
@@ -172,6 +173,12 @@ static void install(void)
   attach();
 }
 
+static int lead_wait(void)
+{
+  u32 leads = dipo_u32(DIPO_WAIT), cars = dipo_u32(INSIDE(into_at, waits));
+  return leads && cars && (leads != cars || dipo_write_u32(DIPO_WAIT, INSIDE(into_at, thunk[HOOK_WAIT])));
+}
+
 u32 into_room(u32 bytes)
 {
   return (u32)VirtualAllocEx(dipo_process(), 0, bytes, 0x3000, 0x40);
@@ -184,6 +191,7 @@ int into_ready(u32 now)
     tried = now | 1;
     if (into_at) attach();
     else install();
+    if (into_at && !waits_led) waits_led = lead_wait();
   }
   return into_at != 0;
 }
@@ -191,5 +199,5 @@ int into_ready(u32 now)
 void into_gone(void)
 {
   into_at = room = 0;
-  refused = failures = 0;
+  refused = failures = waits_led = 0;
 }

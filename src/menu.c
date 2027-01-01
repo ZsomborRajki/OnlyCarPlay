@@ -66,6 +66,7 @@ static const struct { u32 handler, handler_sum, button, button_sum; } KNOWN[] = 
   { 0x11FFAF8, 0x15B36CE5, 0x3F5FB8, 0x4F0180C9 }
 };
 
+volatile u32 menu_unknown;
 static sys_lock lock;
 static HANDLE menu;
 static wchar_t mark[320];
@@ -81,22 +82,27 @@ static int put(u32 at, const void *from, u32 bytes)
 
 static int find(u32 *place)
 {
+  u32 unknown = 0;
   for (u32 i = 0; i < sizeof KNOWN / sizeof *KNOWN; i++) {
-    u32 handler = KNOWN[i].handler, button = KNOWN[i].button, near[7], far[3];
-    if (!dipo_code_is(menu, handler, 101, KNOWN[i].handler_sum) || !dipo_code_is(menu, handler + 0x280, 7, 0x4B897F12) ||
-        !dipo_code_is(menu, handler + 0x714, 11, 0xF52B8D9D) || !dipo_code_is(menu, handler + 0xC94, 24, 0xE9F4A4E9) ||
-        !dipo_code_is(menu, button, 120, KNOWN[i].button_sum) || !dipo_code_is(menu, button + 0xDB8, 120, 0x5AC0F8A7)) continue;
-    if (!dipo_read_process(menu, handler + 0x330, near, sizeof near) || !dipo_read_process(menu, handler + 0x12C0, far, sizeof far) ||
-        !dipo_read_process(menu, handler + 0x1344, place + OPENS_CAMERA, 4)) return 0;
+    u32 handler = KNOWN[i].handler, button = KNOWN[i].button, k = 0, sum;
+    const struct { u32 at, words, sum; } part[] = {
+      { handler, 101, KNOWN[i].handler_sum }, { handler + 0xC94, 24, 0xE9F4A4E9 }, { button, 120, KNOWN[i].button_sum },
+      { button + 0xDB8, 120, 0x5AC0F8A7 }, { handler + 0x280, 7, 0x4B897F12 }, { handler + 0x714, 11, 0xF52B8D9D }
+    };
+    while (k < sizeof part / sizeof *part && (sum = dipo_code_sum(menu, part[k].at, part[k].words)) == part[k].sum) k++;
+    if (k < sizeof part / sizeof *part) {
+      if (!i) unknown = sum;
+      continue;
+    }
+    menu_unknown = 0;
     place[HANDLER] = handler + 0x18C;
     place[HANDLER_ENDS] = handler + 0xC94;
-    memcpy(place + PAGE, near, 3 * sizeof *near);
-    place[CHART] = far[0];
-    place[SAYS] = far[2];
     place[CAMERA_BUTTON] = button;
-    number = near[6];
-    return 1;
+    return dipo_read_process(menu, handler + 0x330, place + PAGE, 12) && dipo_read_process(menu, handler + 0x12C0, place + CHART, 4) &&
+           dipo_read_process(menu, handler + 0x1344, place + OPENS_CAMERA, 4) && dipo_read_process(menu, handler + 0x12C8, place + SAYS, 4) &&
+           dipo_read_process(menu, handler + 0x348, &number, sizeof number);
   }
+  menu_unknown = unknown;
   return 0;
 }
 

@@ -21,6 +21,7 @@ Item {
     property int pictureHeight: 0
     property int launching: 0
     property int fault: 0
+    property int unknownMenu: 0
 
     signal fullScreenAsked()
     signal touched(int at)
@@ -109,6 +110,20 @@ Item {
                 color: "#b8cbd4"
                 wrapMode: Text.WordWrap
                 font.pixelSize: view.compact ? 22 : 29
+            }
+
+            Text {
+                objectName: "camera"
+                visible: view.unknownMenu !== 0
+                x: view.compact ? 28 : 40
+                width: parent.width - 2 * x
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: view.compact ? 112 : 46
+                horizontalAlignment: title.horizontalAlignment
+                text: "The Camera icon does not support this version of Sensus: " + ("0000000" + (view.unknownMenu >>> 0).toString(16).toUpperCase()).slice(-8)
+                color: "#b8cbd4"
+                wrapMode: Text.WordWrap
+                font.pixelSize: view.compact ? 20 : 24
             }
 
             Rectangle {

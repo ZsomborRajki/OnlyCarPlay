@@ -225,6 +225,20 @@ for state, name in ((4, "full"), (3, "tile")):
     check("a failed restore asks for nothing (%s)" % name,
           says() == "Getting CarPlay back..." and not part("action").isEnabled())
 
+for code, text in ((0x1A2B3C4D, "1A2B3C4D"), (0x00C0FFEE, "00C0FFEE"), (0xE9F4A4E9 - (1 << 32), "E9F4A4E9")):
+    tell(live=0, car=2, size=0, requested=0, unknownMenu=code)
+    for state in (4, 3):
+        place(state)
+        look("unknown-menu-%s-%d" % (text, state))
+        check("the page shows the code of a menu that is not known (%s, %d)" % (text, state),
+              part("camera").isVisible() and part("camera").property("text").endswith(" " + text))
+    check("and it stands above the button", part("camera").y() + part("camera").height() <= part("action").y(), part("camera").y())
+place(4)
+tell(live=2, size=2, requested=1, pictureHeight=856)
+check("and never over CarPlay", not part("camera").isVisible())
+tell(live=0, requested=0, pictureHeight=0, unknownMenu=0)
+check("and nothing for the known one", not part("camera").isVisible())
+
 tell(live=0, car=-3)
 place(4)
 look("rival-full")

@@ -2,15 +2,20 @@
 #include "app.h"
 
 enum {
+  DIPO_SOUND_WAITS = 0x18C0C,
+  DIPO_START = 0x21BB8,
+  DIPO_SOURCE = 0x21DF4,
   DIPO_KEY = 0xBF138,
   DIPO_TEXT_END = 0xC18A4,
   DIPO_TEXT_NEW = 0xC1948,
+  DIPO_WAIT = 0xC1958,
   DIPO_POST_NUMBER = 0xC1B20,
   DIPO_AWAY = 0xC2AD8,
   DIPO_STATUS = 0xC2ADC,
   DIPO_CLIENT = 0xD038C,
   DIPO_SESSION = 0xD0390,
   DIPO_ASK_KIND = 0xD0398,
+  DIPO_SOUND = 0xD03A4,
   DIPO_SCREEN = 0xD03A8,
   DIPO_INPUT = 0xD03AC,
   DIPO_ASK = 0xD03B9,
@@ -103,7 +108,7 @@ int dipo_poll(int refused, int recheck);
 void dipo_poll_cover(void);
 int dipo_read_process(HANDLE process, u32 addr, void *dst, u32 n);
 int dipo_write_process(HANDLE process, u32 addr, const void *src, u32 n);
-int dipo_code_is(HANDLE process, u32 at, u32 words, u32 is);
+u32 dipo_code_sum(HANDLE process, u32 at, u32 words);
 HANDLE dipo_open_program(const wchar_t *exe, u32 *pid);
 int dipo_open_queue(u32 pid, ipc_link *to);
 void *dipo_open_shared(const wchar_t *name, HANDLE *map_out);

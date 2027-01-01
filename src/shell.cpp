@@ -156,7 +156,7 @@ public:
   enum PropId {
     P_SAFE_X, P_SAFE_Y, P_SAFE_W, P_SAFE_H, P_FREE_Y, P_LAYOUT,
     P_CAR, P_SIZE, P_REQUESTED, P_STOPPING, P_COVERED, P_LIVE, P_PIC_H,
-    P_LAUNCHING, P_RECONNECTING, P_FAULT,
+    P_LAUNCHING, P_RECONNECTING, P_FAULT, P_UNKNOWN_MENU,
     P_COUNT
   };
 
@@ -538,6 +538,7 @@ private:
     setProp(P_REQUESTED, "requested", carplay_requested());
     setProp(P_CAR, "car", carplay_link);
     setProp(P_SIZE, "size", carplay_size);
+    setProp(P_UNKNOWN_MENU, "unknownMenu", (int)menu_unknown);
     setProp(P_LIVE, "live", carplay_live);
   }
 
