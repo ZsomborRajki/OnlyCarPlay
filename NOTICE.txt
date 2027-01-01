@@ -14,6 +14,9 @@ Credits and prior work:
 - Wireless adapter display ownership approach by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/5).
 - That a message of the car moves the app out of full view was found by alew3 in CarPlay Core (https://github.com/nis057489/Sensus-CarPlay-Core/pull/7).
 - Giving the car its sizes back after a crash, too (https://github.com/nis057489/Sensus-CarPlay-Core/pull/8).
+- That a wireless adapter sends more than 24 pictures at once was found by alew3 in CarPlay Core
+  (https://github.com/nis057489/Sensus-CarPlay-Core/pull/19), and that an emptied queue should begin at its first place
+  again by dkholode (Mjolnir 0.1.32), through CarPlay Core's commit a1a1d29.
 - The song under the map: that function 4 of DIMManager.exe writes that line, how its message is laid out, the two parts of
   its code to check and their sums, the limits of 60 letters and 10 seconds, that an answer must not lie in the call memory,
   and where DiPO.exe keeps title and artist were found by klusekP (https://github.com/klusekP/SensusCarPlay-Source, GPL-3.0).

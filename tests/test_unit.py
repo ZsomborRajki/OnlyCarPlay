@@ -138,7 +138,7 @@ STORIES = [
     "memory", "clusterbounds", "clusterbadquery",
     "cluster", "cluster8", "factory_repair_late", "factory_repair_dtd",
     "clusterrepair_mixed", "clusterrepair_failed", "clusterrepair_limit", "clusterrepair_held", "clusterhandoff", "clusterheld",
-    "backlog", "backlog_wrap", "backlog_nokey", "backlog_boundary",
+    "backlog", "backlog_wrap", "backlog_nokey", "backlog_boundary", "backlog_adapter",
     "backlog_splitcfg_short", "backlog_recovery_trim",
     "splitcfg_reopen", "splitcfg_prefix", "backlog_repeated_sps",
     "backlog_splitcfg_multi_idr", "backlog_inline_cfg_trim", "backlog_configured_idrs", "backlog_slow_copy",
@@ -1563,6 +1563,7 @@ class Car:
     grant_delay = 300
     load_delay, turn = 0, None
     first_burst = 0
+    kept, heavy = 0, 1
     picture_delay = 200
     interface, event_set, player, played = 0, False, "none", 0
     shared = {"UI_FUNCDB_SHAREDINFO_MEMORY": SHARED, "UI_FUNCDB_QUEUE_FUNCTION_07": SHARED + 0x8000, "DIPOQUEUEMEM": SHARED + 0x20000,
@@ -1803,7 +1804,7 @@ class Car:
                 return
             n = sent[0]
             sent[0] += 1
-            key = (not n) or c.key_next or (STORY in ("backlog", "backlog_wrap", "backlog_splitcfg_short") and n % 30 == 0)
+            key = (not n) or c.key_next or (STORY == "backlog" and n % 30 == 0) or (STORY in ("backlog_wrap", "backlog_splitcfg_short") and n % 210 == 0)
             c.key_next = False
             if STORY == "readresize" and n == 10:
                 c.size = (748, 480)
@@ -1813,7 +1814,7 @@ class Car:
             if STORY == "backlog_splitcfg_short" and key:
                 sps_u, pps_u = settings(*c.size)
                 idr_u = b"\x25" + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * 150 + b"\7" * (n % 4)
-                if n % 60 == 0:
+                if n % 420 == 0:
                     recs = [struct.pack("<Q", 0), struct.pack(">I", len(sps_u)) + sps_u + struct.pack(">I", len(pps_u)) + pps_u,
                             struct.pack("<Q", 0), struct.pack(">I", len(idr_u)) + idr_u]
                 else:
@@ -1825,7 +1826,7 @@ class Car:
                     c.sent.append(b"\0\0\0\1" + sps_u + b"\0\0\0\1" + pps_u + b"\0\0\0\1" + idr_u)
                     c.sent_at.append(now)
             else:
-                units = (settings(*c.size) if key else []) + [(b"\x25" if key else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * (n % 7 * 9 + 1 if not key else 150) + b"\7" * (n % 4)]
+                units = (settings(*c.size) if key else []) + [(b"\x25" if key else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * ((n % 7 * 9 + 1 if not key else 150) * c.heavy) + b"\7" * (n % 4)]
                 if STORY == "backlog_wrap" and key and Decoder.delay and not c.wrapped_key:
                     cur_p = u32(c.DATA + 4)
                     if cur_p < c.RING - 0x4000:
@@ -1875,7 +1876,7 @@ class Car:
                         c.wrapped_key = True
                     c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
                     c.sent_at.append(now)
-            interval = 61 if c.first_burst else 1000 / c.get(c.TOLD + 0x10)
+            interval = 61 if c.first_burst else 1.8 if n < c.kept else 1000 / c.get(c.TOLD + 0x10)
             if STORY == "readresize" and n == 9:
                 interval += 2
             soon_done.append((now + (wait or interval), picture))
@@ -8137,7 +8138,7 @@ def picturewait():
           sent > 50 and len(Decoder.given) - given == sent and not any(late) and Car.lost == Car.played == 0 and
           len(waits) <= sent + 26 and all(0 < ms <= 20 for _, ms, _ in waits), (sent, max(late), len(waits), waits[:4]))
     Decoder.delay = 100
-    advance(1000)
+    advance(3000)
     waits.clear()
     advance(200)
     check("pictures left in a full queue keep the 4 ms fallback",
@@ -10188,6 +10189,26 @@ def frame_schedule():
     check("a static image does not trigger a redraw loop", drawn["n"] == before + 1 and not updates)
 
 
+def backlog_adapter():
+    Car.kept, Car.heavy, Decoder.delay = 61, 3, 10
+    streams, begins = [], Car.phone_streams
+
+    def phone_streams():
+        streams.append(now)
+        Decoder.ready = now + 300
+        begins()
+    Car.phone_streams = phone_streams
+    takes_itself(520)
+    connected()
+    live()
+    advance(6000)
+    given = len(Decoder.given)
+    check("an adapter sends all that it has kept at once, and none of it is lost",
+          given > 300 and Decoder.given == Car.sent[:given] and len(Car.sent) - given < 3 and Car.lost == 0,
+          (given, len(Car.sent), Car.lost))
+    check("so the screen is asked for once", len(streams) == 1 and Car.says == [3] and props["live"] == 2, (streams, Car.says, props))
+
+
 def backlog_boundary():
     connected()
     live()
@@ -10302,12 +10323,12 @@ def backlog_wrap():
     advance(120)
     Decoder.delay = 80
     drawn.pop("ages", None)
-    advance(3500)
-    ages = [a for _, _, a in drawn.get("ages", [])]
+    advance(4500)
+    ages = [a for _, _, a in drawn.get("ages", [])][-5:]
     last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
     check("wrapped keyframe record is found and decoded during ring saturation",
           Car.wrapped_key and props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          last_seq > len(Car.sent) - 45 and max(ages, default=9999) < 900,
+          last_seq > len(Car.sent) - 75 and max(ages, default=9999) < 1200,
           (Car.wrapped_key, last_seq, len(Car.sent), round(max(ages, default=-1), 1), Car.says, Car.lost))
     Decoder.delay = 0
     advance(600)
@@ -10321,16 +10342,16 @@ def backlog_splitcfg():
     advance(120)
     Decoder.delay = 80
     drawn.pop("ages", None)
-    advance(3500)
-    ages = [a for _, _, a in drawn.get("ages", [])]
+    advance(8000)
+    ages = [a for _, _, a in drawn.get("ages", [])][-5:]
     last_seq = Car.sent.index(Decoder.given[-1]) + 1 if Decoder.given[-1] in Car.sent else -1
     sps_b, pps_b = settings(748, 856)
     cfg_prefix = b"\0\0\0\1" + sps_b + b"\0\0\0\1" + pps_b + b"\0\0\0\1\x25"
     split_keys_fed = [d for d in Decoder.given if d.startswith(cfg_prefix)]
     check("split SPS/PPS + IDR records preserve codec config and bound lag during saturation",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          len(split_keys_fed) >= 5 and all(d in Car.sent for d in Decoder.given) and
-          last_seq > len(Car.sent) - 45 and max(ages, default=9999) < 900,
+          len(split_keys_fed) == 3 and all(d in Car.sent for d in Decoder.given) and
+          last_seq > len(Car.sent) - 75 and max(ages, default=9999) < 1200,
           (len(split_keys_fed), last_seq, len(Car.sent), round(max(ages, default=-1), 1), Car.says, Car.lost))
     Decoder.delay = 0
     advance(600)
@@ -10493,7 +10514,7 @@ def backlog_repeated_sps():
     for updated in (short, short + b"\x80"):
         Decoder.delay = 5000
         Decoder.ready = now + 5000
-        for i in range(30):
+        for i in range(140):
             send(b"\x21" + bytes([i + 1]) * 600)
         advance(80)
         idr = b"\x25\xb4" + bytes([len(updated)]) * 600
@@ -10514,11 +10535,11 @@ def backlog_nokey():
     live()
     advance(120)
     Decoder.delay = 80
-    advance(1500)
+    advance(3500)
     n_slow = len(Decoder.given)
     check("slow decoder with no new keyframe never skips reference P-frames",
           props["live"] == 2 and Car.says == [3] and Car.lost == 0 and
-          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 30,
+          Decoder.given == Car.sent[:n_slow] and len(Car.sent) - n_slow > 131,
           (n_slow, len(Car.sent), Car.says, Car.lost))
     Decoder.delay = 0
     advance(1200)
@@ -10536,7 +10557,7 @@ def backlog_splitcfg_multi_idr():
     Car.write = lambda *_: 20
     Decoder.delay = 5000
     Decoder.ready = now + 5000
-    for i in range(30):
+    for i in range(140):
         p = b"\x21" + bytes([1 + (i * 13 + j) % 250 for j in range(600)])
         orig_write(struct.pack("<Q", 0), struct.pack(">I", len(p)) + p)
     advance(80)
@@ -12876,9 +12897,13 @@ def popupunread():
           until(lambda: props.get("covered") == 1 and props.get("live") == 3, 250), props)
     Decoder.delay = 5000
     Decoder.ready = now + 5000
+    for i in range(100):
+        unit = b"\x21" + bytes([i + 1]) * 600
+        assert not Car.write(bytes(8), struct.pack(">I", len(unit)) + unit)
+        Car.sent.append(b"\0\0\0\1" + unit)
     advance(700)
     check("decoder queue filled and unread records remain in ring during popup",
-          len(Car.sent) > len(Decoder.given) + 28, (len(Car.sent), len(Decoder.given)))
+          len(Car.sent) > len(Decoder.given) + 131, (len(Car.sent), len(Decoder.given)))
     orig_write = Car.write
     Car.write = lambda *_: 20
     frozen_sent = len(Car.sent)
@@ -14170,13 +14195,13 @@ def allocations():
         advance(1000)
         if session > 1:
             check("no repeated queue allocations", not profile.created["queue"], profile.created)
-        expected = 25 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
+        expected = 2 * 65536 + 4 * 524288 + 8 * 768 * 864 * 3 // 2
         expected += profile.sizes()["other"]
         check("peak requested storage matches the warmed video pools",
               profile.peak == sum(profile.live.values()) == expected, profile.peak)
         warm = profile.report(session, "startup")
         check("full decoder pools, warmed queue and no surfaces without a map",
-              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 25
+              warm["input"] == 4 and warm["output"] == 8 and warm["queue"] == 2
               and not warm["plane"] and Cluster.restored()
               and 0 < warm["image"] <= 8, warm)
         sent, made, shown = len(Car.sent), Decoder.made, drawn["n"]
@@ -14201,7 +14226,7 @@ def allocations():
         advance(1500)
         stopped = profile.report(session, "stopped")
         check("only warmed slots and shell objects remain",
-              stopped == {"queue": 25, "other": 4} and Decoder.freed == session
+              stopped == {"queue": 2, "other": 4} and Decoder.freed == session
               and not any(Decoder.buffers.values()) and not Direct.textures and Cluster.restored(), stopped)
         cpu = profile.live.copy()
         if retained is None:
@@ -14210,7 +14235,7 @@ def allocations():
             check("no growth of retained CPU buffers across reconnects", cpu == retained)
     lose_context()
     check("no GL storage remains after final context loss",
-          profile.report(3, "invalidated") == {"queue": 25, "other": 4})
+          profile.report(3, "invalidated") == {"queue": 2, "other": 4})
 
 
 def allocations8():
@@ -14237,12 +14262,12 @@ def allocation_recovery():
     advance(1000)
     check("failed queue growth drops the large packet and recovers full capacity",
           not profile.fail_local and all(large not in packet for packet in Decoder.given)
-          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 25
+          and drawn["n"] >= before + 59 and profile.counts()["queue"] == 2
           and not Decoder.freed, (props, profile.live))
     place(3)
     advance(1500)
     check("clean stop after allocation failures", Decoder.freed == 1 and Cluster.restored()
-          and profile.counts() == {"queue": 25, "other": 4}, profile.live)
+          and profile.counts() == {"queue": 2, "other": 4}, profile.live)
 
     place(4)
     live()
@@ -14256,7 +14281,7 @@ def allocation_recovery():
     place(3)
     advance(1500)
     check("the larger slot is retained after cleanup",
-          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 25
+          Decoder.freed == 2 and Cluster.restored() and profile.counts()["queue"] == 2
           and sum(n == 131072 for n in profile.live.values()) == 1, profile.live)
 
 
