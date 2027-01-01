@@ -501,6 +501,7 @@ void dipo_end_left_call(u32 now)
   static int settled;
   static u32 since;
   if (settled) return;
+  if (!ipc.q) since = 0;
   if ((!ipc.q && !connect_ipc()) || ipc.q->state == IPC_FREE) settled = 1;
   else if (ipc.q->state < IPC_ANSWERED) since = 0;
   else if (!since) since = now | 1;

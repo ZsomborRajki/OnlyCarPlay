@@ -73,7 +73,7 @@ STORIES = [
     "pendingoverlap", "pendingexhausted", "steadyprevious",
     "pendingprevious", "pendingecho", "pendingrace", "pendingqueue", "pendinggap",
     "cameratake", "cameragive", "cancelrace", "unplugthread", "abandoned", "slowexit",
-    "call_left", "call_left_asked", "call_slow",
+    "call_left", "call_left_asked", "call_left_rival", "call_left_ended", "call_left_unknown", "call_slow",
     "steadypoll", "camerapollsize",
     "camerapollmedia",
     "guardretry", "cameratouch",
@@ -6720,6 +6720,41 @@ def call_left_asked():
           u32(Car.QUEUE + 16) == 0, (Car.says, Car.waits, u32(Car.QUEUE + 16)))
     Car.connect()
     live()
+
+
+def call_left_rival():
+    owned_mutexes["CarPlayCoreOwner"] = 1
+    start(before=unended_call)
+    place(4)
+    advance(3000)
+    check("nothing is ended while another app has DiPO.exe", Car.waits and u32(Car.QUEUE + 16) == 4)
+    owned_mutexes["CarPlayCoreOwner"] = 0
+    check("the call that it left is ended after it", until(lambda: not Car.waits and not u32(Car.QUEUE + 16), 6000),
+          (Car.waits, u32(Car.QUEUE + 16)))
+    Car.connect()
+    live()
+
+
+def call_left_ended():
+    start(before=unended_call)
+    advance(600)
+    Car.ends()
+    advance(2500)
+    Car.starts()
+    unended_call()
+    until(lambda: props["car"] == 1, 5000)
+    advance(1000)
+    check("a call to the next DiPO.exe has its own time", Car.waits and u32(Car.QUEUE + 16) == 4)
+
+
+def call_left_unknown():
+    Car.SUM += 1
+    start(before=unended_call)
+    for state in (4, 3) * 20:
+        place(state)
+        advance(100)
+    check("the queue of an unknown DiPO.exe is left as it is", props["car"] == -2 and Car.waits and u32(Car.QUEUE + 16) == 4,
+          (props["car"], Car.waits, u32(Car.QUEUE + 16)))
 
 
 def call_slow():
