@@ -8,7 +8,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from ihu import manifest, toolchain
 
@@ -18,7 +18,6 @@ SRC = HERE / "src"
 THIRD_PARTY = HERE / "third_party"
 FFMPEG = THIRD_PARTY / "ffmpeg"
 APP = HERE / "app"
-ICON_SRC = HERE / "assets" / "icon.png"
 OUT = HERE / "build" / "onlycarplay"
 PKG = OUT / "pkg"
 METER = OUT / "meter"
@@ -101,15 +100,20 @@ def build_binary():
 
 
 def render_icon(side, share):
-    with Image.open(ICON_SRC).convert("RGBA") as raw:
-        alpha = raw.getchannel("A")
+    glyph = Image.new("L", (1080, 1080))
+    draw = ImageDraw.Draw(glyph)
+    draw.arc((20, 10, 1080, 1070), 40, 320, 255, 104)
+    for end in ((916, 233), (916, 847)):
+        draw.circle(end, 52, 255)
+    triangle = [(454, 384), (728, 540), (454, 696)]
+    draw.polygon(triangle, 255)
+    draw.line(triangle + triangle[:2], 255, 64, "curve")
     inner = round(side * share)
-    mask = alpha.resize((inner, inner), Image.Resampling.LANCZOS)
-    canvas_a = Image.new("L", (side, side), 0)
-    canvas_a.paste(mask, ((side - inner) // 2, (side - inner) // 2))
-    canvas = Image.new("RGBA", (side, side), (255, 255, 255, 0))
-    canvas.putalpha(canvas_a)
-    return canvas
+    mask = Image.new("L", (side, side))
+    mask.paste(glyph.resize((inner, inner), Image.Resampling.LANCZOS), ((side - inner) // 2, (side - inner) // 2))
+    icon = Image.new("RGBA", (side, side), "white")
+    icon.putalpha(mask)
+    return icon
 
 
 def package():
