@@ -232,6 +232,7 @@ for code, text in ((0x1A2B3C4D, "1A2B3C4D"), (0x00C0FFEE, "00C0FFEE"), (0xE9F4A4
         look("unknown-menu-%s-%d" % (text, state))
         check("the page shows the code of a menu that is not known (%s, %d)" % (text, state),
               part("camera").isVisible() and part("camera").property("text").endswith(" " + text))
+    check("and it stands above the button", part("camera").y() + part("camera").height() <= part("action").y(), part("camera").y())
 place(4)
 tell(live=2, size=2, requested=1, pictureHeight=856)
 check("and never over CarPlay", not part("camera").isVisible())

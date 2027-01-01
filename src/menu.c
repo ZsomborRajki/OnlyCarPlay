@@ -88,6 +88,7 @@ static int lead(void)
     menu_unknown = sum;
     return 0;
   }
+  menu_unknown = 0;
   if (!dipo_read_process(menu, EVENT_NUMBER, &slot, sizeof slot)) return 0;
   int led = slot < LIBRARIES;
   if (led && !dipo_read_process(menu, slot - 4 * CODE - 1, is, sizeof is)) return 0;

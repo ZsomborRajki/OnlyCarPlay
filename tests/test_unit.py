@@ -59,7 +59,7 @@ STORIES = [
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
-    "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_piece",
+    "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_first", "menu_other_piece", "menu_unseen",
     "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_no_mark", "menu_arrived", "menu_replaced", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late", "menu_starting", "menu_closing",
     "touchorder",
     "touchhistory",
@@ -2522,6 +2522,7 @@ class Menu:
     CARS, STRANGE, UNBOUND = stub("the number of an event"), 0x2D000009, 0x289F1A2
     SIZE, rooms, page, camera, number = 128, 0, 5, 1, 0
     slot, opens, has_room, lost = CARS, True, True, {}
+    unread = ()
     looks, looked_at, written, flushed, did = 0, 0, [], [], []
 
     @classmethod
@@ -2566,6 +2567,8 @@ class Menu:
                 uc.mem_write(a, bytes(uc.mem_read(mine, n)))
             return said
         cls.looks, cls.looked_at = cls.looks + 1, now
+        if a in cls.unread:
+            return 0
         if a in cls.SUMS:
             assert n == 4 * cls.SUMS[a][0]
             uc.mem_write(mine, adds_up(*cls.SUMS[a]))
@@ -11957,6 +11960,25 @@ def menu_other_handler():
 
 
 menu_other_end = menu_other_button = menu_other_view = menu_other_handler
+
+
+def menu_other_first():
+    sums = Menu.SUMS
+    Menu.SUMS = {at: (words, total ^ 1) for at, (words, total) in sums.items()}
+    icon_there()
+    check("the first look finds another menu", until(lambda: props["unknownMenu"], 3000) and not Menu.led(), props)
+    Menu.SUMS = sums
+    check("the second one the known menu: it is led", until(Menu.led, 11000), Menu.written)
+    advance(1000)
+    check("and the page says nothing more", props["unknownMenu"] == 0, props)
+    icon_opens()
+
+
+def menu_unseen():
+    Menu.unread = tuple(Menu.SUMS)
+    icon_dead("a menu that cannot be read: the icon does nothing")
+    advance(20000)
+    check("and the page shows no code for it", props["unknownMenu"] == 0 and Menu.looks > 1 and not Menu.written, (props, Menu.looks))
 
 
 def menu_other_piece():
