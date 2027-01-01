@@ -74,7 +74,7 @@ static u32 buf_phys[2], car_phys[2];
 static volatile int owning, writing_regs, stopping;
 static int surfaces_in_use;
 static volatile int dev_state, worker_done;
-static int held, playback, repair_pending, buf_idx, try_marked, own_marked;
+static int playback, repair_pending, buf_idx, try_marked, own_marked;
 static u32 frame_count, last_flip;
 
 static void path_try(wchar_t *w) { wsprintfW(w, L"%splane.try", g_data_dir); }
@@ -569,7 +569,7 @@ void cluster_init(void)
   path_own(w);
   repair_pending = ihu_file_exists(w);
   path_try(w);
-  held = ihu_file_exists(w);
+  int held = DeleteFileW(w);
   playback = map_init() && !held;
   if (!song_init() && !repair_pending && !playback) return;
   worker_event = CreateEventW(0, 0, 0, 0);
@@ -587,15 +587,6 @@ int cluster_shutdown(u32 start)
   if (worker_event && !worker_done) {
     cluster_emergency_restore();
     return 0;
-  }
-  if (held) {
-    wchar_t w[320];
-    path_own(w);
-    if (!ihu_file_exists(w)) {
-      path_try(w);
-      DeleteFileW(w);
-      held = 0;
-    }
   }
   return !owning;
 }
