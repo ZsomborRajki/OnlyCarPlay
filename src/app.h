@@ -149,6 +149,7 @@ enum { SONG_ASKED = 2 };
 int song_poll(int shown, u32 now);
 void song_emergency_restore(void);
 
+extern volatile u32 menu_unknown;
 void menu_init(void);
 void menu_begin(void);
 void menu_close(void);

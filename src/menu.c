@@ -61,6 +61,11 @@ __asm__(
 
 extern const u32 menu_piece[PIECE_WORDS];
 
+static const struct { u32 at, words, sum; } KNOWN[] = {
+  { 0x11D2414, 101, 0x3B84F0A8 }, { 0x11D30A8, 24, 0xE9F4A4E9 }, { 0x3DCECC, 120, 0x8291BCA3 }, { 0x3DDC84, 120, 0x5AC0F8A7 }
+};
+
+volatile u32 menu_unknown;
 static sys_lock lock;
 static HANDLE menu;
 static wchar_t mark[320];
@@ -77,9 +82,14 @@ static int put(u32 at, const void *from, u32 bytes)
 static int lead(void)
 {
   u32 slot, at, is[PIECE_WORDS], piece[PIECE_WORDS];
-  if (!dipo_code_is(menu, 0x11D2414, 101, 0x3B84F0A8) || !dipo_code_is(menu, 0x11D30A8, 24, 0xE9F4A4E9) ||
-      !dipo_code_is(menu, 0x3DCECC, 120, 0x8291BCA3) || !dipo_code_is(menu, 0x3DDC84, 120, 0x5AC0F8A7) ||
-      !dipo_read_process(menu, EVENT_NUMBER, &slot, sizeof slot)) return 0;
+  for (u32 i = 0; i < sizeof KNOWN / sizeof *KNOWN; i++) {
+    u32 sum = dipo_code_sum(menu, KNOWN[i].at, KNOWN[i].words);
+    if (sum == KNOWN[i].sum) continue;
+    menu_unknown = sum;
+    return 0;
+  }
+  menu_unknown = 0;
+  if (!dipo_read_process(menu, EVENT_NUMBER, &slot, sizeof slot)) return 0;
   int led = slot < LIBRARIES;
   if (led && !dipo_read_process(menu, slot - 4 * CODE - 1, is, sizeof is)) return 0;
   memcpy(piece, menu_piece, sizeof piece);
