@@ -196,7 +196,7 @@ MISSING_RENDERER = {
     "direct_no_sampler": "glBindSampler", "direct_no_finish": "glFinish", "direct_no_destroy": "eglDestroyImageKHR",
 }
 
-INTERNAL_STORIES = {"speed", "speed8", "clusterheld_recover", "meter", "reconnect_meter", "camera_meter"}
+INTERNAL_STORIES = {"speed", "speed8", "meter", "reconnect_meter", "camera_meter"}
 
 if len(sys.argv) < 2 or (sys.argv[1] not in STORIES and sys.argv[1] not in INTERNAL_STORIES):
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:
@@ -10370,38 +10370,33 @@ def clusterrepair_held():
 
 
 def clusterheld():
+    def tried(): return os.path.exists(real(HOME + "data\\plane.try"))
+
+    def again():
+        relaunch(killed=True)
+        place(4)
+        advance(3000)
+        Car.unplug()
+        advance(20000)
+        Car.connect()
+        live()
+
     put(HOME + "data\\plane.try", b"1")
     connected()
     live()
     advance(600)
     check("leftover plane.try holds driver display without touching DTD1: or cluster config",
-          not Cluster.opened_dtd and not Cluster.writes and not Cluster.reserved and not cluster_kind_reads and
-          os.path.exists(real(HOME + "data\\plane.try")), (cluster_kind_reads, props))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
-    check("clean exit from a held session clears plane.try for the next launch",
-          not os.path.exists(real(HOME + "data\\plane.try")))
-    env = dict(os.environ, ONLYCARPLAY_TEST_UNIT=UNIT, ONLYCARPLAY_TEST_KEEP="1")
-    ran = subprocess.run([sys.executable, __file__, "clusterheld_recover"], text=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    check("second launch with the same data directory recovers driver display map",
-          ran.returncode == 0, ran.stdout)
-
-
-def clusterheld_recover():
-    check("second launch starts with plane.try cleared",
-          not os.path.exists(real(HOME + "data\\plane.try")))
-    connected()
-    live()
-    advance(2800)
-    check("recovered launch presents the map and clears plane.try after bring-up",
-          Cluster.active() and len(Cluster.writes) >= 30 and
-          os.path.exists(real(HOME + "data\\plane.own")) and not os.path.exists(real(HOME + "data\\plane.try")),
-          (len(Cluster.writes), hex(Cluster.regs[0x1B6])))
-    host_quit()
-    advance(3000)
-    check_clean_exit()
+          not Cluster.opened_dtd and not Cluster.writes and not Cluster.reserved and not cluster_kind_reads, (cluster_kind_reads, props))
+    check("and is gone, whatever ends this start", not tried())
+    again()
+    check("the start after a held one that was killed has the map", until(Cluster.active, 10000), (tried(), props))
+    check("killed while the map comes up, the mark stays", tried())
+    again()
+    advance(10000)
+    check("so the next start is held", not Cluster.active() and not tried(), (tried(), props))
+    again()
+    check("and the one after that has the map again", until(Cluster.active, 10000), (tried(), props))
+    check("which leaves no mark", until(lambda: not tried(), 5000))
 
 
 def bounded_frames(height, marker):
