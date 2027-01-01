@@ -52,7 +52,7 @@ typedef char check_omx_comp[
 ];
 
 enum {
-  QUEUE_SLOTS = 24,
+  QUEUE_SLOTS = 128,
   PORT_WORDS = 24,
   MAX_BUFS = DECODER_MAX_DIRECT,
   OUT_QUEUE = 64,
@@ -580,7 +580,7 @@ static DWORD decoder_thread(void *unused)
       sys_lock_enter(&dec_lock);
       if (seen_gen == gen_asked) {
         if (accepted_unsorted) unsorted_input = 1;
-        q_out++;
+        if (++q_out == q_in) q_out = q_in = 0;
       }
       int more = q_out != q_in || rejected_outputs;
       sys_lock_leave(&dec_lock);
