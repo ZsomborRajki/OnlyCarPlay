@@ -4,7 +4,7 @@
 #define INSIDE(block, what) ((block) + (u32)__builtin_offsetof(inside, what))
 
 enum {
-  INSIDE_MAGIC = 0x50414D8A,
+  INSIDE_MAGIC = 0x50414D8B,
   INSIDE_ROOM = 512 << 10,
   INSIDE_RING = 1 << 20,
   INSIDE_SETTINGS = 512,
@@ -67,7 +67,7 @@ enum {
   LIB_LEFT = 0xA2FFC
 };
 
-enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOK_TAP, HOOKS };
+enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_READER, HOOK_BUTTON, HOOK_AGAIN, HOOK_TAP, HOOK_WAIT, HOOKS };
 
 enum {
   DO_CREATE_THREAD,
@@ -132,7 +132,7 @@ typedef struct {
   u8 key[32], iv[16], nonce[8];
   char image_data[12], prerendered[12], label[8];
   wchar_t module[8], event[16];
-  u32 icon_bytes;
+  u32 waits, icon_bytes;
   u8 icon[ICON_ROOM];
 } inside;
 
@@ -145,4 +145,5 @@ u32 inside_reader(inside *p);
 void inside_button(void);
 u32 inside_again(inside *p);
 void inside_tap(void);
+void inside_wait(void);
 void inside_end(void);
