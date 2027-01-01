@@ -64,7 +64,7 @@ typedef struct {
   int owner_pending, selected;
 } dipo_state;
 
-enum { IPC_ROOM = 0x10400, IPC_FREE = 0, IPC_CALLED = 1, IPC_DONE = 4 };
+enum { IPC_ROOM = 0x10400, IPC_FREE = 0, IPC_CALLED = 1, IPC_ANSWERED = 3, IPC_DONE = 4 };
 
 typedef struct {
   u32 bytes, room, put, got, state, data[4];
@@ -88,6 +88,7 @@ int dipo_rival_running(void);
 void dipo_close(void);
 void dipo_release_owner(void);
 int dipo_cover_last(void);
+void dipo_end_left_call(u32 now);
 int dipo_read(u32 addr, void *dst, u32 n);
 u32 dipo_u32(u32 addr);
 HANDLE dipo_process(void);

@@ -29,7 +29,8 @@ December 2026 for the IHU 3.2 only. The iPhone's map on the driver display is fr
 second finger was found by mazzarin: Stormbreaker 0.1.14 (https://github.com/mazzarin/sensus-apps, GPL-2.0). That
 the second screen is named with its type for wireless adapters was found by ppftt and by BlazingUFO, in the pull
 requests 11 and 12 of CarPlay Core. That the map comes back by itself ten seconds after it gave way to the middle
-screen is from neexbeast, in its pull request 14. The handling of a finger that stays in src/touch.c follows CarPlay Core's
+screen is from neexbeast, in its pull request 14. That a call to DiPO.exe whose caller is gone has to be ended at the
+next start was found by danlovegrove, in its pull request 22. The handling of a finger that stays in src/touch.c follows CarPlay Core's
 core/carplay.c, and the removal of the two-finger Home gesture is its a62ac742bca98ed83584305b17cd41362e021b88.
 That an iPhone's session can be ended and the next one begun with the cable left in, and how long the pause between
 them has to be, is from CarPlay Core's work for the IHU 3.0; src/reconnect.c and its part of src/inside.c follow it.
