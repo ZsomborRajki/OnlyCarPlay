@@ -226,9 +226,8 @@ def put(path, data=b""):
     open(real(path), "wb").write(data)
 
 
-if not os.environ.get("ONLYCARPLAY_TEST_KEEP"):
-    shutil.rmtree(UNIT, ignore_errors=True)
-    shutil.copytree(PKG, real(HOME + "app"))
+shutil.rmtree(UNIT, ignore_errors=True)
+shutil.copytree(PKG, real(HOME + "app"))
 
 uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
 uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
@@ -10393,7 +10392,7 @@ def clusterheld():
     check("killed while the map comes up, the mark stays", tried())
     again()
     advance(10000)
-    check("so the next start is held", not Cluster.active() and not tried(), (tried(), props))
+    check("so the next start is held, and the car has its display", Cluster.restored() and not tried(), (tried(), props))
     again()
     check("and the one after that has the map again", until(Cluster.active, 10000), (tried(), props))
     check("which leaves no mark", until(lambda: not tried(), 5000))
