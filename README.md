@@ -16,12 +16,12 @@ Not affiliated with Volvo Cars or Apple.
 | Pinch to zoom | Yes |
 | Opens with the car, if it was the last app in its tile | Yes |
 | CarPlay returns after the reversing camera | Yes |
-| The iPhone's map on the 12-inch driver display | Cable only |
-| Title and artist of the song under that map | Cable only |
+| The iPhone's map on the 12-inch driver display | Cable, and one of two wireless adapters: Ottocast Mini CP88 (USB-C) |
+| Title and artist of the song under that map | Cable, not known with an adapter |
 | Camera icon in CarPlay that opens the car's camera | Cable and wireless adapter, with a 360° camera |
 | CarPlay returns after calls and messages of the car | Not confirmed yet |
 
-Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0.
+Everything is tested in an emulator. The results from a car are from one car and from test builds before v1.8.0, except the map with the Ottocast: that was reported from a 2020 XC60 with v1.8.3, for Apple Maps, Google Maps and Waze, but not TomTom ([#185](https://github.com/ZsomborRajki/OnlyCarPlay/issues/185)).
 
 ## Install
 
