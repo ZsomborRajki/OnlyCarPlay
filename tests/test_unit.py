@@ -58,7 +58,7 @@ STORIES = [
     "reconnect", "reconnect_adapter", "reconnect_lost", "reconnect_leaves", "reconnect_late", "reconnect_small", "reconnect_page", "reconnect_new_dipo", "reconnect_exception", "reconnect_crash", "reconnect_unplug", "reconnect_replug", "reconnect_camera", "reconnect_call", "reconnect_covered",
     "reconnect_in_a_call", "reconnect_closed", "reconnect_killed", "reconnect_restarted", "reconnect_unknown", "reconnect_state", "reconnect_button",
     "reconnect_silent", "reconnect_full", "reconnect_reopened", "reconnect_same_place", "reconnect_key", "reconnect_led", "reconnect_dipo",
-    "sound_missed", "sound_answered", "sound_radio", "sound_other_waits", "sound_unplug", "sound_closed", "sound_restart", "sound_new_dipo", "sound_update",
+    "sound_missed", "sound_answered", "sound_radio", "sound_other_waits", "sound_unplug", "sound_closed", "sound_refused", "sound_restart", "sound_new_dipo", "sound_update",
     "icon", "icon_address", "icon_twice", "icon_nothing", "icon_closed",
     "menu_passes", "menu_reversing", "menu_other_handler", "menu_other_end", "menu_other_button", "menu_other_view", "menu_other_piece",
     "menu_lost_piece", "menu_lost_lead", "menu_no_room", "menu_no_mark", "menu_arrived", "menu_replaced", "menu_restart", "menu_killed", "menu_ends", "menu_breaks", "menu_late", "menu_starting", "menu_closing",
@@ -2837,7 +2837,7 @@ class Sound:
     def code(cls, there):
         if not cls.there:
             return
-        for at, words in ((0x41DAC, (0xE51FF004, stub("the source is"))), (0x41BF8, (0xE51FF004, stub("the sound starts"))),
+        for at, words in ((0x21DF4, (0xE51FF004, stub("the source is"))), (0x21BB8, (0xE51FF004, stub("the sound starts"))),
                           (cls.WAITS_FROM, (0xE59FE004, 0xE59FF004, 0, BACK | 1, stub("the sound goes on")))):
             if there:
                 uc.mem_protect(at & ~0xFFF, 0x1000, UC_PROT_ALL)
@@ -12014,7 +12014,7 @@ def camera_comes():
     advance(1000)
 
 
-MISSED = [(3000, 1)], [("source", 3000), ("starts", 3000)], [3000, 12000]
+MISSED = [(4000, 1)], [("source", 4000), ("starts", 4000)], [4000, 11000]
 
 
 def sound_on():
@@ -12026,7 +12026,7 @@ def sound_missed():
     sound_on()
     Sound.play()
     advance(20000)
-    check("the car does not answer: music starts after 3 s, with the car's own two messages", *Sound.same(MISSED))
+    check("the car does not answer: music starts after 4 s, with the car's own two messages", *Sound.same(MISSED))
     check("the sound is CarPlay's from then on", Car.get(Sound.IS + 0x44) == 1)
     check("and CarPlay plays on", props["live"] == 2 and pinch_tap(), props)
 
@@ -12034,8 +12034,8 @@ def sound_missed():
 def sound_answered():
     sound_on()
     for what, source, starts, goes in (("at once", 7, 551, (551, 1)), ("late", 7, 12000, (12000, 1)),
-                                       ("just in time", 2990, 3400, (3400, 1)), ("but never starts", 7, 99000, (15000, 0))):
-        Sound.source(1, Sound.RADIO)
+                                       ("just in time", 3990, 4400, (4400, 1)), ("but never starts", 7, 99000, (15000, 0))):
+        Car.put(Sound.IS + 0x44, 2, 0, 0)
         Sound.play((source, Sound.source, Sound.CARPLAY), (starts, Sound.starts, Sound.CARPLAY))
         advance(20000)
         got = Sound.heard()
@@ -12048,6 +12048,10 @@ def sound_radio():
     advance(20000)
     got = Sound.heard()
     check("the radio is chosen meanwhile: nothing is said", got[:2] == ([(15000, 0)], []), got)
+    Sound.play()
+    advance(20000)
+    got = Sound.heard()
+    check("the radio plays and the car does not answer: nothing is said", got[:2] == ([(15000, 0)], []), got)
 
 
 def sound_other_waits():
@@ -12079,6 +12083,19 @@ def sound_closed():
     advance(20000)
     check("the app ends meanwhile, and music starts", *Sound.same(MISSED))
     check("and it ended well", exit_state.get("rc") == 0, exit_state)
+
+
+def sound_refused():
+    Car.blocked_write = Sound.SLOT
+    sound_on()
+    check("the place cannot be written yet", Car.get(Sound.SLOT) < Library.LIB or Car.get(Sound.SLOT) >= Library.END)
+    Car.unplug()
+    advance(1000)
+    Car.blocked_write = None
+    check("it is tried again", until(lambda: Library.ROOM <= Car.get(Sound.SLOT) < Library.END, 3000), hex(Car.get(Sound.SLOT)))
+    Sound.play()
+    advance(20000)
+    check("and music starts", *Sound.same(MISSED))
 
 
 def sound_restart():
@@ -12128,6 +12145,13 @@ def sound_update():
     advance(20000)
     got = Sound.heard()
     check("and music starts once", got[:2] == MISSED[:2], got)
+    for what, car, goes in (("the radio is chosen", [(1000, Sound.source, Sound.RADIO)], (15000, 0)),
+                            ("the car is slow", [(7, Sound.source, Sound.CARPLAY), (12000, Sound.starts, Sound.CARPLAY)], (12000, 1))):
+        Car.put(Sound.IS + 0x44, 2, 0, 0)
+        Sound.play(*car)
+        advance(20000)
+        got = Sound.heard()
+        check(what + ": neither of the two versions says anything", got[:2] == ([goes], []), got)
 
 
 def menu_passes():

@@ -76,7 +76,7 @@ static const char *const DOES_NAME[DOES] = {
 
 u32 into_at;
 static u32 lib, room;
-static int refused, failures;
+static int refused, failures, waits_led;
 
 int into_same(u32 from, const into_code *code, u32 parts, u32 is)
 {
@@ -153,7 +153,7 @@ static u32 write_block(void)
 
 static void install(void)
 {
-  u32 hook[3], thunk[4], head[3] = {0}, left, is, cars, server = server_now(hook);
+  u32 hook[3], thunk[4], head[3] = {0}, left, is, server = server_now(hook);
   if (!server) return;
   if (failures < 7) failures++;
   if (!dipo_read(hook[2], thunk, sizeof thunk) ||
@@ -171,8 +171,12 @@ static void install(void)
   menu_begin();
   if (into_at != left && (!left || is >> 8 == INSIDE_MAGIC >> 8)) dipo_write_u32(lib + LIB_LEFT, into_at);
   attach();
-  cars = dipo_u32(DIPO_WAIT);
-  if (cars && cars == dipo_u32(INSIDE(into_at, waits))) dipo_write_u32(DIPO_WAIT, INSIDE(into_at, thunk[HOOK_WAIT]));
+}
+
+static int lead_wait(void)
+{
+  u32 leads = dipo_u32(DIPO_WAIT), cars = dipo_u32(INSIDE(into_at, waits));
+  return leads && cars && (leads != cars || dipo_write_u32(DIPO_WAIT, INSIDE(into_at, thunk[HOOK_WAIT])));
 }
 
 u32 into_room(u32 bytes)
@@ -187,6 +191,7 @@ int into_ready(u32 now)
     tried = now | 1;
     if (into_at) attach();
     else install();
+    if (into_at && !waits_led) waits_led = lead_wait();
   }
   return into_at != 0;
 }
@@ -194,5 +199,5 @@ int into_ready(u32 now)
 void into_gone(void)
 {
   into_at = room = 0;
-  refused = failures = 0;
+  refused = failures = waits_led = 0;
 }
