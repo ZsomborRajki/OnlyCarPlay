@@ -26,7 +26,7 @@ Not affiliated with Volvo Cars or Apple.
 | Ottocast Mini CP88 (CP88-TC2 and CP88-TC3) | Yes | Yes | Yes |
 | FEXIER X1 | Yes | No | Yes |
 | CarlinKit Mini X, CarlinKit 4.0 (CP2A-T) | Since v1.8.4 | No | Yes |
-| CarlinKit Mini Ultra | Yes | No | Not confirmed yet |
+| CarlinKit Mini Ultra | Yes | No | Yes |
 | IJEUF GC6 | Does not connect | No | No |
 
 Apple Maps, Google Maps and Waze show their map on the driver display. TomTom does not, not even by cable.
