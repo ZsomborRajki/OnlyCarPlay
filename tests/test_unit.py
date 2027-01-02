@@ -15381,7 +15381,7 @@ frame_delay8 = frame_delay
 
 def speed():
     def on_block(_uc, at, size, _):
-        work["code"] += size
+        work["code"] += work_profile.cost(at, size)
         work_profile.blocks[current, at, size] += 1
         if at in loops:
             work_profile.copies[current, "own loop", uc.reg_read(UC_ARM_REG_LR), arg(2)] += 1

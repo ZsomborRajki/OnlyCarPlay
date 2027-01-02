@@ -46,6 +46,11 @@ class WorkProfile:
     def clear(self):
         self.blocks, self.copies, self.calls, self.wakes = Counter(), Counter(), Counter(), Counter()
 
+    def cost(self, at, size):
+        if (at, size) not in self.length:
+            self.length[at, size] = instructions(self.read(at, size))
+        return self.length[at, size]
+
     def thread(self, t):
         if t.foreign:
             return "in DiPO.exe"
@@ -55,9 +60,7 @@ class WorkProfile:
     def report(self, phase, frames, seconds):
         work = Counter()
         for (t, at, size), n in self.blocks.items():
-            if (at, size) not in self.length:
-                self.length[at, size] = instructions(self.read(at, size))
-            work[self.thread(t), self.name(at)] += n * self.length[at, size]
+            work[self.thread(t), self.name(at)] += n * self.cost(at, size)
         copied, calls, wakes = Counter(), Counter(), Counter()
         for (t, how, back, size), n in self.copies.items():
             copied[self.thread(t), self.name(back) + " by " + how] += n * size

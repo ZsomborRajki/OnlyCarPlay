@@ -15,7 +15,7 @@ PHASES = {
     "full view (8-inch cluster)": (2, 120, 1, False),
 }
 METRICS = {
-    "code": "bytes of code run",
+    "code": "instructions run",
     "copied": "bytes copied by memcpy",
     "gl": "OpenGL calls",
     "redraws": "redraws requested",
