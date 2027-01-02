@@ -1,18 +1,18 @@
 {
   "waiting": {
-    "code": 402110,
+    "code": 169411,
     "copied": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 1353,
-    "wakes": 120,
+    "calls": 1315,
+    "wakes": 100,
     "looks": 807,
     "cluster_writes": 0
   },
   "full view": {
-    "code": 340011964,
-    "copied": 2030100,
-    "gl": 2760,
+    "code": 107531062,
+    "copied": 1353720,
+    "gl": 2640,
     "redraws": 120,
     "calls": 8334,
     "wakes": 1074,
@@ -20,29 +20,29 @@
     "cluster_writes": 30
   },
   "hidden, with the map": {
-    "code": 704585304,
+    "code": 225998065,
     "copied": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 2245,
-    "wakes": 172,
+    "calls": 2214,
+    "wakes": 152,
     "looks": 457,
     "cluster_writes": 60
   },
   "hidden": {
-    "code": 47182,
+    "code": 19741,
     "copied": 0,
     "gl": 0,
     "redraws": 0,
-    "calls": 182,
-    "wakes": 33,
+    "calls": 144,
+    "wakes": 13,
     "looks": 69,
     "cluster_writes": 0
   },
   "full view (8-inch cluster)": {
-    "code": 1397562,
-    "copied": 2030100,
-    "gl": 2760,
+    "code": 526954,
+    "copied": 1353720,
+    "gl": 2640,
     "redraws": 120,
     "calls": 7357,
     "wakes": 1015,
