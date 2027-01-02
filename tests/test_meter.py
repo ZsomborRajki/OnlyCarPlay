@@ -31,7 +31,7 @@ class Unit:
     def __init__(self, app=True, dipo=True):
         self.now, self.clock, self.sticks, self.lost, self.shared = 1000, 9 * 3600000, [], False, {}
         self.image, self.base = load(OUT / "OnlyCarPlay.exe")[:2]
-        self.app, self.dipo, self.swaps, self.made, self.decoded, self.drawn, self.events = app, dipo, 0, 0, 0, 0, []
+        self.asked, self.app, self.dipo, self.swaps, self.made, self.decoded, self.drawn, self.events = 0, app, dipo, 0, 0, 0, 0, []
         self.places = {name: int(at, 0) for name, at in re.findall(r"DIPO_(\w+) = (0x\w+)", (ROOT / "src" / "dipo.h").read_text())}
         total = int(re.search(r"DIPO_CODE_SUM = (\w+)", (ROOT / "src" / "dipo.c").read_text())[1], 0)
         self.car, kept = bytearray(0xE0000), 0x811C9DC5
@@ -65,7 +65,10 @@ class Unit:
     def read(self, pid, at, n):
         if pid == APP and self.app:
             if at >= SHELL:
-                return struct.pack("<I", self.swaps if at == SHELL + defined("SHELL_FRAMES") else 0)[:n]
+                shell = bytearray(256)
+                struct.pack_into("<I", shell, defined("SHELL_FRAMES"), self.swaps)
+                struct.pack_into("<I", shell, defined("SHELL_RENDER_PENDING"), self.asked)
+                return bytes(shell[at - SHELL:at - SHELL + n])
             return self.image[at - self.base:at - self.base + n] if self.base <= at and at + n <= self.base + len(self.image) else None
         return self.car[at:at + n] if pid == DIPO and self.dipo and at + n <= len(self.car) else None
 
@@ -86,16 +89,28 @@ class Unit:
         self.set("frame_count", self.get("frame_count") + 1)
         self.set("last_flip", self.now)
 
-    def draws(self):
-        self.set("slot_gl", self.newest)
-        self.swaps += 1
+    def asks(self): self.asked = 1
 
-    def picture(self, came, decode=10, draw=6):
+    def draws(self):
+        self.asked = 0
+        self.set("slot_gl", self.newest)
+        self.set("rendering", 1)
+
+    def drew(self): self.set("rendering", 0)
+    def swaps_it(self): self.swaps += 1
+
+    def presses(self):
+        seq = self.get("press_seq") + 1
+        self.set("presses", self.now, (seq & 1) * 3)
+        self.set("press_seq", seq)
+
+    def picture(self, came, decode=10, draw=6, screen=2):
         self.decoded = max(came + decode, self.decoded + 2)
         self.events += [(came, self.arrives), (self.decoded, lambda: self.decodes(came))]
         if draw is not None:
             self.drawn = max(self.decoded + draw, self.drawn + 2)
-            self.events.append((self.drawn, self.draws))
+            begins = self.drawn - screen - 1
+            self.events += [(self.decoded, self.asks), (begins, self.draws), (begins + 1, self.drew), (self.drawn, self.swaps_it)]
 
     def play(self):
         for name, value in dict(app_layout=4, carplay_live=2, carplay_link=3, usb_phase=0).items():
@@ -173,8 +188,57 @@ class MeterTests(unittest.TestCase):
         self.assertIn("from the phone 2, from the decoder 1, from drawing 1", got)
         worst = got.split("longest delays of our own")[1].split("processor")[0].splitlines()[2:4]
         self.assertEqual(len([w for w in worst if " full " in w]), 2, worst)
-        self.assertRegex(got, r"OnlyCarPlay\.exe 251 +#1553 .* (7\.9|8\.0)")
-        self.assertRegex(got, r"OnlyCarPlay\.exe 246 decoder_thread .* (1\.9|2\.0)")
+        self.assertRegex(got, r"OnlyCarPlay\.exe 251 +#1553 .* (7\.9|8\.0) +- +(24|25)%")
+        self.assertRegex(got, r"OnlyCarPlay\.exe 246 decoder_thread .* (1\.9|2\.0) +- +(24|25)%")
+        self.leave(unit, meter)
+
+    def test_picture_drawn_right_after_the_one_before(self):
+        unit = Unit()
+        meter = Meter(unit)
+        run(unit, meter, 500)
+        unit.play()
+        for i in range(600):
+            unit.picture(unit.now + 1500 + 17 * i, draw=18, screen=15)
+        run(unit, meter, 1500 + 17 * 600 + 100)
+        got = self.plug(unit, meter)
+        self.assertRegex(got, r"shown (599|600) .* never shown 0 \(0\.0%\).*, drawn again 0,")
+        mean = lambda name: float(re.search(name + r" +(\d+\.\d)", got)[1])
+        self.assertLess(abs(mean("for the screen") - 15), 2.5)
+        self.assertLess(mean("for its turn") + mean("for Qt") + mean("in drawing"), 5)
+        self.assertLess(abs(mean("decoded to shown") - 18), 2)
+        self.assertRegex(got.split("the last pictures")[1], r"(?: 17/1[0-3]/\d\d){8}\r\n")
+        self.leave(unit, meter)
+
+    def test_pictures_too_close(self):
+        unit = Unit()
+        meter = Meter(unit)
+        run(unit, meter, 500)
+        unit.play()
+        for i in range(200):
+            came = unit.now + 1500 + 34 * i
+            unit.picture(came, draw=None)
+            unit.picture(came + 8)
+        run(unit, meter, 1500 + 34 * 200 + 100)
+        self.assertRegex(self.plug(unit, meter), r"never shown (199|200) \(50\.0%\), of these with the next close behind (199|200), drawn again 0,")
+        self.leave(unit, meter)
+
+    def test_touch(self):
+        unit = Unit()
+        meter = Meter(unit)
+        run(unit, meter, 500)
+        unit.play()
+        begin = unit.now + 1500
+        for i in range(20):
+            at = begin + 1000 * i
+            unit.events.append((at, unit.presses))
+            for k in range(20):
+                unit.picture(at + 60 + 17 * k)
+            unit.events.append((at + 200, unit.presses))
+        run(unit, meter, 21000)
+        got = self.plug(unit, meter)
+        mean, half = re.search(r"touch to new picture +(\d+\.\d) +(\d+)", got).groups()
+        self.assertLess(abs(float(mean) - 76), 4)
+        self.assertLess(abs(int(half) - 76), 4)
         self.leave(unit, meter)
 
     def test_beside_the_real_program(self):
@@ -291,7 +355,7 @@ class MeterTests(unittest.TestCase):
             self.assertEqual(re.findall(r"map \d>\d", got), ["map 0>1"])
             self.assertEqual(SAMPLE in files, left_behind)
             if not left_behind:
-                self.assertRegex(got, r"\d\d\.\d%  Qt5Quick\.dll from \w+")
+                self.assertRegex(got, r"\d\d\.\d%  Qt5Quick\.dll from \w+ in OnlyCarPlay\.exe 251 #1553")
             self.leave(unit, meter)
 
     def test_libraries_change_between_samples(self):
@@ -361,7 +425,7 @@ class MeterTests(unittest.TestCase):
         got = self.plug(unit, meter)
         self.assertRegex(got, r"\.\.\. \d+ changes are not kept \.\.\.")
         self.assertRegex(got, r"timeline\r\n09:00:01\.\d+ ")
-        self.assertLess(len(got), 384 * 1024 - 2)
+        self.assertLess(len(got), 512 * 1024 - 2)
         self.assertTrue(got.endswith("\r\n"))
         self.leave(unit, meter)
 

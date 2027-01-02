@@ -3,8 +3,8 @@
 #include "inside.h"
 #include "meter_build.h"
 
-enum { LOOK_MS = 5, STATE_MS = 40, QUIET_MS = 250, QUIET_AFTER = 10000, STEADY_MS = 1000, LATE_MS = 12 };
-enum { LONG_MS = 42, OURS_MS = 12, BREAK_MS = 500 };
+enum { LOOK_MS = 2, SPOT_MS = 5, STATE_MS = 40, QUIET_MS = 250, QUIET_AFTER = 10000, STEADY_MS = 1000, LATE_MS = 12 };
+enum { LONG_MS = 42, OURS_MS = 12, BREAK_MS = 500, STILL_MS = 150, TOUCH_MS = 1000 };
 enum { KEEP_MS = 2000, SWEEP_MS = 10000, SAVE_MS = 120000, SAVE_IDLE_MS = 600000, PROVEN_MS = 60000 };
 enum { SAMPLE_AFTER = 30000, SAMPLE_MS = 10000, TRIES_MEASURED = 2 };
 enum { SNAP_PROCESSES = 2, SNAP_THREADS = 4, SNAP_MODULES = 8, SNAP_NO_HEAPS = 0x40000000 };
@@ -12,9 +12,10 @@ enum { DIPO_CODE = 0x1E000, DIPO_CODE_LEN = 0x1A000, DIPO_CODE_SUM = 0x4971FD1F,
 enum { ABSENT, OURS, OTHER };
 enum { NO_APP, WAITING, HIDDEN, HIDDEN_MAP, FULL, FULL_MAP, MODES };
 enum { FROM_PHONE, FROM_DECODER, FROM_DRAWING, SOURCES };
+enum { FOR_TURN, FOR_QT, IN_DRAW, FOR_SCREEN, STAGES };
 enum { BINS = 256, CORES = 4, SLOTS = DECODER_MAX_DIRECT };
-enum { EVENTS = 8192, EVENTS_KEPT = 1024, WORST = 12 };
-enum { THREADS = 2048, ROWS = 1024, SPOTS = 384, LIBRARIES = 96, NAME = 24, TEXT = 384 * 1024 };
+enum { EVENTS = 8192, EVENTS_KEPT = 1024, WORST = 12, TRACE = 8192 };
+enum { THREADS = 2048, ROWS = 1024, SPOTS = 384, LIBRARIES = 96, NAME = 24, TEXT = 512 * 1024 };
 
 static const char *const MODE_NAMES[MODES] = { "no app", "waiting", "hidden", "hid+map", "full", "full+map" };
 
@@ -58,11 +59,12 @@ enum { STATES(STATE_ID) STATE_COUNT };
 #define STATE_NAME(name) #name,
 static const char *const STATE_NAMES[] = { STATES(STATE_NAME) };
 
-#define PICTURE_WORDS(X) X(decoder_frames, 1) X(frame_ts, SLOTS)
+#define PICTURE_WORDS(X) \
+  X(decoder_frames, 1) X(frame_ts, SLOTS) X(slot_gl, 1) X(rendering, 1) X(last_flip, 1) X(press_seq, 1) X(presses, 6)
 #define STATE_WORDS(X) \
   X(carplay_link, 1) X(carplay_live, 1) X(carplay_busy, 1) X(app_layout, 1) X(usb_phase, 1) X(camera_back, 1) X(wanted, 1) \
   X(active, 1) X(decoder_failed, 1) X(direct_gpu_busy, 1) X(q_in, 1) X(q_out, 1) \
-  X(frames_in, 1) X(keys_in, 1) X(dev_state, 1) X(last_flip, 1) X(frame_count, 1) X(map_stream, 1) X(active_shell, 1) \
+  X(frames_in, 1) X(keys_in, 1) X(dev_state, 1) X(frame_count, 1) X(map_stream, 1) X(active_shell, 1) \
   X(carplay_size, 1) X(reconnect_step, 1)
 #define WORD(name, count) u32 name[count];
 static struct { PICTURE_WORDS(WORD) STATE_WORDS(WORD) } in;
@@ -78,20 +80,23 @@ typedef struct { u32 size, id, process, uses, used, base, bytes; HANDLE module; 
 typedef struct { const wchar_t *exe; HANDLE h; u32 pid; int state; } target;
 typedef struct { u32 n, sum, most, bin[BINS]; } spread;
 typedef struct {
-  u32 ms, late, latest, arrived, keys, decoded, shown, skipped, redrawn, flips, source[SOURCES], swept, idle[CORES];
-  spread came, decode, draw, whole, gap, flip, queue, held;
+  u32 ms, late, latest, arrived, keys, decoded, shown, skipped, bunched, redrawn, flips, source[SOURCES], swept, idle[CORES];
+  spread came, decode, draw, whole, gap, flip, queue, held, stage[STAGES], touch;
 } pace;
 typedef struct { u32 at; int value; u32 what; } event;
-typedef struct { u32 at, gap, phone, decode, draw, queue, held, flip, late; int mode; } bad_gap;
-typedef struct { u32 id, owner, ran, seen, row; } one_thread;
-typedef struct { char name[NAME]; u32 id, units[MODES]; int priority; } cost;
-typedef struct { u32 where, from, mode, weight; } spot;
+typedef struct { u32 at, gap, phone, decode, draw, queue, held, flip, late, stage[STAGES]; int mode; } bad_gap;
+typedef struct { u32 ts; u16 decode, shown; u8 flip, mode; } traced;
+typedef struct { u32 id, owner, ran, inside, seen, row; } one_thread;
+typedef struct { char name[NAME]; u32 id, units[MODES], all, inside; int priority; } cost;
+typedef struct { u32 where, from, mode, row, weight; } spot;
 typedef struct { u32 bytes, room, put, got, state, data[4]; } menu_queue;
 
 static target app = { APP_EXE, 0, 0, ABSENT }, dipo = { L"DiPO.exe", 0, 0, ABSENT };
 static pace paces[MODES];
 static event events[EVENTS];
 static bad_gap worst[WORST];
+static traced trace[TRACE];
+static u32 trace_count;
 static one_thread threads[THREADS];
 static cost rows[ROWS];
 static spot spots[SPOTS];
@@ -290,10 +295,11 @@ static u32 bits(u32 v)
 }
 
 static struct { u32 ts, seen; } waits[SLOTS];
-static u32 wait_count, known_ts[SLOTS], decoded_was, swaps_was, newest_ts, shown_ts, shown_at, looked_at;
+static u32 wait_count, known_ts[SLOTS], decoded_was, swaps_was, newest_ts, drawn_ts, shown_ts, shown_at, looked_at;
+static u32 stage_ms[STAGES], flip_was, press_was, touched_at;
 static int primed;
 
-static void forget_pictures(void) { primed = 0; wait_count = newest_ts = shown_at = 0; }
+static void forget_pictures(void) { primed = 0; wait_count = newest_ts = shown_at = touched_at = 0; }
 
 static void keep_worst(bad_gap g)
 {
@@ -305,6 +311,19 @@ static void keep_worst(bad_gap g)
     g = was;
     ours = g.gap - g.phone;
   }
+}
+
+static void keep_trace(u32 i, u32 shown, u32 flip)
+{
+  trace[trace_count++ % TRACE] = (traced){ waits[i].ts, (u16)smaller(waits[i].seen - waits[i].ts, 0xFFFF), (u16)smaller(shown, 0xFFFF), (u8)flip, (u8)mode };
+}
+
+static void touches(u32 now)
+{
+  u32 at = in.presses[(in.press_seq[0] & 1) * 3];
+  if (primed && in.press_seq[0] != press_was && newest_ts && (int)(at - newest_ts) >= STILL_MS) touched_at = at;
+  if (touched_at && now - touched_at > TOUCH_MS) touched_at = 0;
+  press_was = in.press_seq[0];
 }
 
 static void came_out(pace *p, u32 now)
@@ -331,27 +350,39 @@ static void came_out(pace *p, u32 now)
 
 static int was_shown(pace *p, u32 ts, u32 now, u32 since_look)
 {
-  u32 k = 0;
+  u32 k = 0, flip = in.last_flip[0] != flip_was;
   while (k < wait_count && waits[k].ts != ts) k++;
   if (k == wait_count) return 0;
   p->shown++;
   p->skipped += k;
+  for (u32 i = 0; i < k; i++) {
+    p->bunched += waits[i + 1].ts - waits[i].ts <= OURS_MS;
+    keep_trace(i, 0, 0);
+  }
+  keep_trace(k, now - ts, flip);
   if (shown_at && is_steady(now)) {
     u32 gap = now - shown_at, phone = waits[0].ts - shown_ts;
     add(&p->gap, gap);
+    for (int i = 0; i < STAGES; i++) add(&p->stage[i], stage_ms[i]);
     if (gap >= LONG_MS) {
       int decode = (int)(waits[0].seen - waits[0].ts), draw = (int)(now - waits[0].seen);
       int from = (int)(gap - phone) <= OURS_MS ? FROM_PHONE :
                  decode - (int)mean(&p->decode) > draw - (int)mean(&p->draw) ? FROM_DECODER : FROM_DRAWING;
       p->source[from]++;
       if (from != FROM_PHONE && read_fields(STATE_FIELDS, COUNT(STATE_FIELDS)))
-        keep_worst((bad_gap){ now, gap, phone, (u32)decode, (u32)draw, in.q_in[0] - in.q_out[0], bits(in.direct_gpu_busy[0]),
-                              (int)(in.last_flip[0] - shown_at) > 0, since_look, mode });
+        keep_worst((bad_gap){ now, gap, phone, (u32)decode, (u32)draw, in.q_in[0] - in.q_out[0], bits(in.direct_gpu_busy[0]), flip, since_look,
+                              { stage_ms[FOR_TURN], stage_ms[FOR_QT], stage_ms[IN_DRAW], stage_ms[FOR_SCREEN] }, mode });
     }
     if (gap >= BREAK_MS) push(S_gap, (int)gap, now);
   }
   add(&p->draw, now - waits[k].seen);
   add(&p->whole, now - ts);
+  if (touched_at && (int)(ts - touched_at) >= 0) {
+    add(&p->touch, now - touched_at);
+    touched_at = 0;
+  }
+  for (int i = 0; i < STAGES; i++) stage_ms[i] = 0;
+  flip_was = in.last_flip[0];
   shown_at = now;
   shown_ts = ts;
   k++;
@@ -362,20 +393,30 @@ static int was_shown(pace *p, u32 ts, u32 now, u32 since_look)
 
 static int look_pictures(u32 now)
 {
+  static u32 shell[(SHELL_LAST - SHELL_FIRST) / 4 + 1];
   pace *p = &paces[mode];
-  u32 since_look = primed ? now - looked_at : 0, swaps;
+  u32 since_look = primed ? now - looked_at : 0;
   looked_at = now;
   looks_all++;
   if (since_look >= LATE_MS) p->late++;
   if (since_look > p->latest) p->latest = since_look;
-  if (!read_fields(PICTURE_FIELDS, COUNT(PICTURE_FIELDS)) || !peek(&app, in.active_shell[0] + SHELL_FRAMES, &swaps, 4)) return 0;
+  if (!peek(&app, in.active_shell[0] + SHELL_FIRST, shell, sizeof shell) || !read_fields(PICTURE_FIELDS, COUNT(PICTURE_FIELDS))) return 0;
+  u32 swaps = shell[(SHELL_FRAMES - SHELL_FIRST) / 4], drew = in.slot_gl[0] < SLOTS ? in.frame_ts[in.slot_gl[0]] : drawn_ts;
+  touches(now);
   came_out(p, now);
   if (primed && (int)(in.decoder_frames[0] - decoded_was) > 0) p->decoded += in.decoder_frames[0] - decoded_was;
   decoded_was = in.decoder_frames[0];
-  if (primed && (int)(swaps - swaps_was) > 0) {
-    u32 slot = peek_u32(&app, AT_slot_gl);
-    p->redrawn += swaps - swaps_was - (u32)(slot < SLOTS && was_shown(p, in.frame_ts[slot], now, since_look));
+  if (wait_count) {
+    int drawn = shown_at && drawn_ts != shown_ts;
+    stage_ms[in.rendering[0] ? IN_DRAW : drawn ? FOR_SCREEN : shell[(SHELL_RENDER_PENDING - SHELL_FIRST) / 4] ? FOR_QT : FOR_TURN] += since_look;
   }
+  if (primed && (int)(swaps - swaps_was) > 0) {
+    u32 more = swaps - swaps_was;
+    if (drawn_ts != shown_ts && was_shown(p, drawn_ts, now, since_look)) more--;
+    if (more && drew != drawn_ts && was_shown(p, drew, now, since_look)) more--;
+    p->redrawn += more;
+  }
+  drawn_ts = drew;
   swaps_was = swaps;
   primed = 1;
   return 1;
@@ -615,11 +656,12 @@ static HANDLE open_thread(u32 id)
   return h ? h : os.open_thread(0, 0, id);
 }
 
-static int thread_units(HANDLE h, u32 *units)
+static int thread_units(HANDLE h, u32 *units, u32 *inside)
 {
   u64 born, died, inside_, own;
   if (!os.thread_times(h, &born, &died, &inside_, &own)) return 0;
   *units = (u32)((inside_ + own) >> 10);
+  *inside = (u32)(inside_ >> 10);
   return 1;
 }
 
@@ -698,24 +740,30 @@ static void sweep(u32 now)
   t.size = sizeof t;
   mute = 0;
   for (BOOL ok = os.thread_first(h, &t); ok; ok = os.thread_next(h, &t), k++) {
-    u32 i = k, units;
+    u32 i = k, units, inside;
     if (i >= thread_count || threads[i].id != t.id) for (i = 0; i < thread_count && threads[i].id != t.id; i++) {}
     if (i == THREADS) continue;
     HANDLE one = open_thread(t.id);
-    int known = one && thread_units(one, &units);
+    int known = one && thread_units(one, &units, &inside);
     if (one) CloseHandle(one);
     if (!known) {
       mute++;
       continue;
     }
-    if (i == thread_count || threads[i].owner != t.owner || units < threads[i].ran) {
+    int single = t.owner == app.pid || t.owner == dipo.pid || t.owner == self;
+    if (i == thread_count || threads[i].owner != t.owner || units < threads[i].ran || (single && !rows[threads[i].row].id)) {
       u32 n = 0;
       while (n < count && programs[n].id != t.owner) n++;
-      int single = t.owner == app.pid || t.owner == dipo.pid || t.owner == self;
-      threads[i] = (one_thread){ t.id, t.owner, units, 0, row_of(n < count ? programs[n].name : "?", single ? t.id : 0, single || t.base == 255 ? t.base : -1) };
+      threads[i] = (one_thread){ t.id, t.owner, units, inside, 0, row_of(n < count ? programs[n].name : "?", single ? t.id : 0, single || t.base == 255 ? t.base : -1) };
       if (i == thread_count) thread_count++;
-    } else if (same) rows[threads[i].row].units[mode] += units - threads[i].ran;
+    } else if (same) {
+      cost *r = &rows[threads[i].row];
+      r->units[mode] += units - threads[i].ran;
+      r->all += units - threads[i].ran;
+      r->inside += inside - threads[i].inside;
+    }
     threads[i].ran = units;
+    threads[i].inside = inside;
     threads[i].seen = sweeps;
   }
   os.snapshot_close(h);
@@ -810,21 +858,22 @@ static void sample(void)
 {
   static u32 regs[256] __attribute__((aligned(16)));
   HANDLE h[24];
-  u32 ran[24], n = 0, begin = GetTickCount(), pid = app.pid;
+  u32 ran[24], row[24], n = 0, begin = GetTickCount(), pid = app.pid;
   int of = mode;
   sampled[of] = 1;
   if (!os.suspend || !os.resume || !os.context || !mark_tries(L"meter.sample", 1)) return;
   find_libraries();
   for (u32 i = 0; i < thread_count && n < COUNT(h); i++) {
     if (threads[i].owner != pid || !(h[n] = open_thread(threads[i].id))) continue;
+    row[n] = threads[i].row;
     ran[n++] = threads[i].ran;
   }
   sampling = 1;
   if (os.priority) os.priority((HANDLE)65, 247);
   for (int first = 1; GetTickCount() - begin < SAMPLE_MS && mode == of && !ending; first = 0) {
     for (u32 i = 0; i < n; i++) {
-      u32 units;
-      if (!thread_units(h[i], &units) || units == ran[i]) continue;
+      u32 units, inside;
+      if (!thread_units(h[i], &units, &inside) || units == ran[i]) continue;
       u32 weight = units - ran[i];
       ran[i] = units;
       if (first) continue;
@@ -841,11 +890,11 @@ static void sample(void)
       }
       u32 where = place_of(regs[16]), from = where < IN_LIBRARY ? where : place_of(regs[15]), k = 0;
       if (from >= IN_LIBRARY) from = NOWHERE;
-      while (k < SPOTS - 1 && spots[k].weight && (spots[k].where != where || spots[k].from != from || spots[k].mode != (u32)of)) k++;
-      spots[k] = (spot){ where, from, (u32)of, spots[k].weight + weight };
+      while (k < SPOTS - 1 && spots[k].weight && (spots[k].where != where || spots[k].from != from || spots[k].row != row[i] || spots[k].mode != (u32)of)) k++;
+      spots[k] = (spot){ where, from, (u32)of, row[i], spots[k].weight + weight };
       samples[of]++;
     }
-    Sleep(LOOK_MS);
+    Sleep(SPOT_MS);
   }
   if (os.priority) os.priority((HANDLE)65, 254);
   sampling = 0;
@@ -910,7 +959,7 @@ static void put_spread(const char *name, const spread *s)
 {
   if (!s->n) return;
   put("  ");
-  put_wide(name, 20);
+  put_wide(name, 21);
   number(share(s->sum, 10, s->n), 7, 1);
   number(share_of(s, 50), 6, 0);
   number(share_of(s, 95), 6, 0);
@@ -921,6 +970,7 @@ static void put_spread(const char *name, const spread *s)
 
 static void put_pace(int m)
 {
+  static const char *const STAGE[STAGES] = { "  for its turn", "  for Qt", "  in drawing", "  for the screen" };
   static const struct { u32 below; const char *name; } STEP[] = {
     { 25, "1 refresh" }, { 42, "2" }, { 59, "3" }, { 75, "4" }, { 109, "5-6" }, { 209, "7-12" }, { ~0u, "more" }
   };
@@ -941,7 +991,8 @@ static void put_pace(int m)
     line("/s), decoded but never shown ", p->skipped);
     put(" (");
     number(share(p->skipped, 1000, p->skipped + p->shown), 0, 1);
-    line("%), drawn again ", p->redrawn);
+    line("%), of these with the next close behind ", p->bunched);
+    line(", drawn again ", p->redrawn);
     line(", key pictures ", p->keys);
     put("\r\n  map pictures ");
   }
@@ -949,11 +1000,13 @@ static void put_pace(int m)
   put(" (");
   number(share(p->flips, 10000, p->ms), 0, 1);
   put("/s)\r\n");
-  if (p->came.n || p->flip.n) put("  ms                     mean   half   95%   99%  most\r\n");
+  if (p->came.n || p->flip.n) put("  ms                      mean   half   95%   99%  most\r\n");
   put_spread("between arrivals", &p->came);
   put_spread("arrived to decoded", &p->decode);
   put_spread("decoded to shown", &p->draw);
+  for (int i = 0; i < STAGES; i++) put_spread(STAGE[i], &p->stage[i]);
   put_spread("arrived to shown", &p->whole);
+  put_spread("touch to new picture", &p->touch);
   put_spread("between shown", &p->gap);
   put_spread("between map pictures", &p->flip);
   put_spread("queue, pictures", &p->queue);
@@ -988,11 +1041,8 @@ static void put_share(int m, u32 part)
   else put("        -");
 }
 
-static void put_row(const cost *r, const char *kind)
+static void put_thread(const cost *r)
 {
-  u32 begin = text_len;
-  put("  ");
-  put(kind);
   put(r->name);
   if (r->priority >= 0) line(" ", (u32)r->priority);
   if (r->id) {
@@ -1002,9 +1052,18 @@ static void put_row(const cost *r, const char *kind)
     if (known) put(known);
     else line("#", r->id & 0xFFFFu);
   }
+}
+
+static void put_row(const cost *r, const char *kind)
+{
+  u32 begin = text_len;
+  put("  ");
+  put(kind);
+  put_thread(r);
   while (text_len - begin < 44) put(" ");
   for (int m = 0; m < MODES; m++) put_share(m, row_share(r, m));
-  put("\r\n");
+  number(share(r->inside, 100, r->all), 9, 0);
+  put("%\r\n");
 }
 
 static void put_costs(void)
@@ -1015,7 +1074,7 @@ static void put_costs(void)
     for (u32 i = (u32)strlen(MODE_NAMES[m]); i < 9; i++) put(" ");
     put(MODE_NAMES[m]);
   }
-  put("\r\n");
+  put(" in kernel\r\n");
   for (u32 i = 0; i < smaller(cores, CORES) && os.idle; i++) {
     line("  core ", i);
     put(" idle                               ");
@@ -1063,7 +1122,7 @@ static void put_spots(int m)
   line(", ", samples[m]);
   line(" samples, not readable ", unread[m]);
   put("\r\n");
-  for (int n = 0; n < 24; n++) {
+  for (int n = 0; n < 48; n++) {
     u32 best = SPOTS;
     for (u32 i = 0; i < SPOTS; i++) {
       const spot *s = &spots[i];
@@ -1080,6 +1139,8 @@ static void put_spots(int m)
       put(" from ");
       put_place(spots[best].from);
     }
+    put(" in ");
+    put_thread(&rows[spots[best].row]);
     put("\r\n");
   }
 }
@@ -1106,7 +1167,7 @@ static u32 clock_at(u32 at)
 static void put_worst(void)
 {
   if (!worst[0].gap) return;
-  put("\r\nlongest delays of our own\r\n  time          view       gap  phone decode  draw  queue  held  map  looked\r\n");
+  put("\r\nlongest delays of our own\r\n  time          view       gap  phone decode  draw   turn    Qt  drawing  screen  queue  held  map  looked\r\n");
   for (int i = 0; i < WORST && worst[i].gap; i++) {
     const bad_gap *g = &worst[i];
     put("  ");
@@ -1117,6 +1178,10 @@ static void put_worst(void)
     number(g->phone, 7, 0);
     number(g->decode, 7, 0);
     number(g->draw, 6, 0);
+    number(g->stage[FOR_TURN], 7, 0);
+    number(g->stage[FOR_QT], 6, 0);
+    number(g->stage[IN_DRAW], 9, 0);
+    number(g->stage[FOR_SCREEN], 8, 0);
     number(g->queue, 7, 0);
     number(g->held, 6, 0);
     put(g->flip ? "  yes" : "   no");
@@ -1159,6 +1224,24 @@ static void put_events(void)
     number_signed(e.value);
     known[e.what] = 1;
     was[e.what] = e.value;
+  }
+  put("\r\n");
+}
+
+static void put_trace(void)
+{
+  u32 n = trace_count > TRACE ? trace_count - TRACE : 0, was = 0;
+  if (!trace_count) return;
+  put("\r\nthe last pictures: ms after the one before, to decoded, to shown or -, m after a map picture");
+  for (u32 i = 0; n < trace_count; n++, i++) {
+    const traced *t = &trace[n % TRACE];
+    put(i % 16 ? " " : "\r\n");
+    number(i ? smaller(t->ts - was, 9999) : 0, 0, 0);
+    line("/", t->decode);
+    if (t->shown) line("/", t->shown);
+    else put("/-");
+    if (t->flip) put("m");
+    was = t->ts;
   }
   put("\r\n");
 }
@@ -1224,6 +1307,7 @@ static void report(void)
   put_worst();
   put_costs();
   for (int m = MODES - 1; m >= 0; m--) put_spots(m);
+  put_trace();
   put_events();
 }
 
