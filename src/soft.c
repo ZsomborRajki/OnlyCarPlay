@@ -1,4 +1,5 @@
 #include "config.h"
+#include <arm_neon.h>
 #include "libavutil/avassert.h"
 #include "libavutil/buffer.h"
 #include "libavutil/cpu.h"
@@ -142,6 +143,32 @@ int av_frame_ref(AVFrame *to, const AVFrame *from)
 int av_frame_copy_props(AVFrame *to, const AVFrame *from) { return 0; }
 int av_frame_copy(AVFrame *to, const AVFrame *from) { return AVERROR(ENOSYS); }
 
+static inline uint16x4_t apart(int8x8_t ref_a, int8x8_t ref_b, int16x8_t mv_a, int16x8_t mv_b)
+{
+  uint32x4_t far = vreinterpretq_u32_u16(vcgeq_u16(vreinterpretq_u16_s16(vabdq_s16(mv_a, mv_b)), vdupq_n_u16(4)));
+  uint16x4_t refs = vget_high_u16(vmovl_u8(vreinterpret_u8_s8(veor_s8(ref_a, ref_b))));
+  uint16x4_t either = vorr_u16(refs, vmovn_u32(vtstq_u32(far, far)));
+  return vtst_u16(either, either);
+}
+
+static inline uint16x4_t strength(const uint8_t *nnz, int8_t (*ref)[40], int16_t (*mv)[40][2], int at, int back, int both)
+{
+#define APART(a, b) apart(vld1_s8(ref[a] + at - 4), vld1_s8(ref[b] + at - 4 - back), vld1q_s16(mv[a][at]), vld1q_s16(mv[b][at - back]))
+  uint16x4_t moved = APART(0, 0);
+  if (both) moved = vand_u16(vorr_u16(moved, APART(1, 1)), vorr_u16(APART(0, 1), APART(1, 0)));
+  uint16x4_t coded = vget_high_u16(vmovl_u8(vorr_u8(vld1_u8(nnz + at - 4), vld1_u8(nnz + at - 4 - back))));
+  return vbsl_u16(vtst_u16(coded, coded), vdup_n_u16(2), vshr_n_u16(moved, 15));
+}
+
+static void strengths(int16_t to[2][4][4], uint8_t nnz[40], int8_t ref[2][40], int16_t mv[2][40][2], int both, int edges, int step, int mask0, int mask1, int field)
+{
+  uint16x4x4_t rows;
+#pragma unroll
+  for (int i = 0; i < 4; i++) rows.val[i] = strength(nnz, ref, mv, 12 + 8 * i, 1, both);
+  vst4_u16((uint16_t *)to[0], rows);
+  for (int i = 0; i < edges; i++) vst1_u16((uint16_t *)to[1][i], strength(nnz, ref, mv, 12 + 8 * i, 8, both));
+}
+
 int ff_thread_get_buffer(AVCodecContext *c, AVFrame *f, int flags)
 {
   int row = FFALIGN(c->coded_width, 32) + 32, rows = FFALIGN(c->coded_height, 32) + 2, i = 0;
@@ -157,6 +184,7 @@ int ff_thread_get_buffer(AVCodecContext *c, AVFrame *f, int flags)
   f->linesize[0] = row; f->linesize[1] = f->linesize[2] = row / 2;
   f->data[0] = p; f->data[1] = p + (size_t)row * rows; f->data[2] = f->data[1] + (size_t)(row / 2) * (rows / 2 + 1);
   f->extended_data = f->data;
+  ((H264Context *)c->priv_data)->h264dsp.h264_loop_filter_strength = strengths;
   return 0;
 }
 int ff_thread_get_ext_buffer(AVCodecContext *c, ThreadFrame *f, int flags) { return ff_thread_get_buffer(c, f->f, flags); }
