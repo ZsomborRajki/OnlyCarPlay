@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -35,12 +36,12 @@ def build(out):
 
 
 class Kernel:
-    def __init__(self, out):
+    def __init__(self, exe):
         uc = self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
         uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
         uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
-        image = (out / "rows.exe").read_bytes()
+        image = exe.read_bytes()
         pe, = struct.unpack_from("<I", image, 0x3C)
         sections, = struct.unpack_from("<H", image, pe + 6)
         opt_size, = struct.unpack_from("<H", image, pe + 20)
@@ -88,7 +89,7 @@ class MapRowsTests(unittest.TestCase):
 
     def test_row_bounds_and_scalar_output(self):
         rng = random.Random(72)
-        kernel = Kernel(self.out)
+        kernel = Kernel(self.out / "rows.exe")
         uc = kernel.uc
         accesses = []
 
@@ -119,6 +120,42 @@ class MapRowsTests(unittest.TestCase):
                     for addr, pixels in zip(dest, expected):
                         guard = b"\xA5" * 32
                         self.assertEqual(uc.mem_read(addr - 32, n * 4 + 64), guard + pixels + guard)
+
+
+class EdgeStrengthTests(unittest.TestCase):
+    def test_as_the_standard_says(self):
+        built, rng = ROOT / "build/onlycarplay/OnlyCarPlay.exe", random.Random(5)
+        kernel = Kernel(built)
+        kernel.entry = int(re.search(r"^ 0001:\w+\s+strengths\s+(\w{16})", Path(f"{built}.map").read_text(), re.M)[1], 16) | 1
+        nnz, ref, mv, to = (DATA + 0x1000 * i for i in range(4))
+        seen = set()
+        for _ in range(3000):
+            lists, edges, far = rng.choice((1, 2)), rng.choice((1, 4)), rng.choice((1, 4, 40, 4000))
+            counts = [rng.choice((0, 0, 0, 1, 16)) for _ in range(40)]
+            refs = [[rng.choice((0, 0, 0, 1, 2)) for _ in range(40)] for _ in range(2)]
+            moves = [[[rng.randint(-far, far) for _ in range(2)] for _ in range(40)] for _ in range(2)]
+            kernel.uc.mem_write(nnz, bytes(counts))
+            kernel.uc.mem_write(ref, bytes(refs[0] + refs[1]))
+            kernel.uc.mem_write(mv, struct.pack("<160h", *(v for one in moves for pair in one for v in pair)))
+            kernel.prepare(to, nnz, ref, mv, lists == 2, edges, 1, 0, 0, 0)
+            kernel.run()
+            got = struct.unpack("<32h", kernel.uc.mem_read(to, 64))
+
+            def differs(a, i, b, k):
+                return refs[a][i] != refs[b][k] or any(abs(x - y) >= 4 for x, y in zip(moves[a][i], moves[b][k]))
+
+            for across in (0, 1):
+                for edge in range(edges if across else 4):
+                    for n in range(4):
+                        i = 12 + (n + 8 * edge if across else edge + 8 * n)
+                        k = i - (8 if across else 1)
+                        moved = differs(0, i, 0, k)
+                        if lists == 2:
+                            moved = (moved or differs(1, i, 1, k)) and (differs(0, i, 1, k) or differs(1, i, 0, k))
+                        expected = 2 if counts[i] or counts[k] else int(moved)
+                        self.assertEqual(got[16 * across + 4 * edge + n], expected, (across, edge, n, lists))
+                        seen.add((across, expected, lists))
+        self.assertEqual(len(seen), 12)
 
 
 if __name__ == "__main__":
