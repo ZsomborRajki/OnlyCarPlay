@@ -100,7 +100,8 @@ typedef struct {
 static direct_slot direct_cache[DECODER_MAX_DIRECT];
 static int direct_cache_count;
 static u32 direct_cache_gen;
-static volatile u32 direct_sync_mask;
+static u32 direct_sync_mask;
+static int direct_newest;
 static volatile int direct_release_req;
 static int direct_release_failed;
 static HANDLE ev_direct_released;
@@ -174,7 +175,7 @@ static int destroy_direct_cache(void)
       else direct_cache_count++;
     }
   }
-  __atomic_store_n(&direct_sync_mask, live, __ATOMIC_RELEASE);
+  direct_sync_mask = live;
   if (live || direct_cache_count) direct_release_failed = 1;
   return !direct_release_failed;
 }
@@ -323,13 +324,13 @@ static void *make_egl_image(void *dpy, const decoder_image *image)
 
 static void poll_direct_fences_locked(void)
 {
-  u32 mask = __atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE);
+  u32 mask = direct_sync_mask;
   if (!mask) return;
-  u32 done = 0, live = 0, wait_ns = __builtin_popcount(mask) > 2 ? 2000000 : 0;
+  u32 done = 0, live = 0;
   for (int i = 0; mask; i++, mask >>= 1) {
     if (!(mask & 1u)) continue;
     direct_slot *slot = &direct_cache[i];
-    int st = egl_api.client_wait_sync(slot->display, slot->sync, 0, wait_ns, 0, 0);
+    int st = egl_api.client_wait_sync(slot->display, slot->sync, 0, i == direct_newest ? 0 : 2000000, 0, 0);
     if (st == EGL_CONDITION_SATISFIED_KHR && egl_api.destroy_sync(slot->display, slot->sync)) {
       slot->sync = 0;
       done |= 1u << (unsigned)i;
@@ -338,7 +339,7 @@ static void poll_direct_fences_locked(void)
       if (st != EGL_TIMEOUT_EXPIRED_KHR) gl_view_state = -1;
     }
   }
-  __atomic_store_n(&direct_sync_mask, live, __ATOMIC_RELEASE);
+  direct_sync_mask = live;
   if (done) decoder_direct_gpu_done(direct_cache_gen, done);
 }
 
@@ -495,10 +496,10 @@ static void draw_locked(void)
   if (!direct_release_failed) {
     slot->sync = egl_api.create_sync(slot->display, EGL_SYNC_FENCE_KHR, 0);
     if (slot->sync) {
-      __atomic_or_fetch(&direct_sync_mask, 1u << (unsigned)image.idx, __ATOMIC_RELEASE);
-      gpu_slot = image.idx;
+      direct_sync_mask |= 1u << (unsigned)image.idx;
+      gpu_slot = direct_newest = image.idx;
     } else {
-      __atomic_and_fetch(&direct_sync_mask, ~(1u << (unsigned)image.idx), __ATOMIC_RELEASE);
+      direct_sync_mask &= ~(1u << (unsigned)image.idx);
       fatal = 1;
     }
   }
@@ -533,7 +534,6 @@ void gl_view_draw(void)
 
 void gl_view_poll_direct(void)
 {
-  if (!gl_inited || !__atomic_load_n(&direct_sync_mask, __ATOMIC_ACQUIRE)) return;
   sys_lock_enter(&draw_lock);
   poll_direct_fences_locked();
   sys_lock_leave(&draw_lock);

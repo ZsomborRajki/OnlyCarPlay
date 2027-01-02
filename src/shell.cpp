@@ -229,7 +229,6 @@ public:
 
   void onSwapped()
   {
-    gl_view_poll_direct();
     awaiting_frame = false;
     tile_swapped = true;
     if (!frames++) note_plain(PLAIN_WORKS);

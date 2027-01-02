@@ -14,7 +14,7 @@
     "copied": 2030100,
     "gl": 2760,
     "redraws": 120,
-    "calls": 8929,
+    "calls": 8334,
     "wakes": 1074,
     "looks": 975,
     "cluster_writes": 30
@@ -44,7 +44,7 @@
     "copied": 2030100,
     "gl": 2760,
     "redraws": 120,
-    "calls": 7956,
+    "calls": 7357,
     "wakes": 1015,
     "looks": 778,
     "cluster_writes": 0
