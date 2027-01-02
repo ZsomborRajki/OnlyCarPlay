@@ -158,12 +158,14 @@ def read_image(exe, at):
 
 def shell_offsets(tc, flags):
     source, listing = METER / "offsets.cpp", METER / "offsets.s"
-    names = {"FRAMES": "frames", "CHANGING": "changing", "VISIBLE": "window_visible"}
+    names = {"FRAMES": "frames", "CHANGING": "changing", "VISIBLE": "window_visible", "RENDER_PENDING": "render_pending"}
     source.write_text('#include "shell.cpp"\n' + "".join(
         f'extern "C" const unsigned {k} = __builtin_offsetof(Shell, {v});\n' for k, v in names.items()))
     subprocess.run(tc.cxx + ["-nostdinc++", "-w", "-fno-access-control", "-I", SRC] + tc.cxxflags + flags
                    + ["-S", "-o", listing, source], check=True)
-    return [f"#define SHELL_{k} " + re.search(rf"^{k}:\n\s+\.long\s+(\d+)", listing.read_text(), re.M)[1] + "u" for k in names]
+    at = {k: int(re.search(rf"^{k}:\n\s+\.long\s+(\d+)", listing.read_text(), re.M)[1]) for k in names}
+    at["FIRST"], at["LAST"] = sorted((at["FRAMES"], at["RENDER_PENDING"]))
+    return [f"#define SHELL_{k} {v}u" for k, v in at.items()]
 
 
 def meter_header(tc, flags, exe, letters):
@@ -173,7 +175,7 @@ def meter_header(tc, flags, exe, letters):
         places.setdefault(name, []).append(at)
     source = (SRC / "meter.c").read_text()
     lines = []
-    words = re.findall(r"\bX\((\w+), (?:1|SLOTS)\)", source) + re.findall(r"\bAT_(\w+)\b(?!#)", source)
+    words = re.findall(r"\bX\((\w+), (?:\d|SLOTS)\)", source) + re.findall(r"\bAT_(\w+)\b(?!#)", source)
     for name in sorted(set(words) - {""}):
         if len(places.get(name, ())) != 1:
             sys.exit(f"The meter needs {name}, which {exe} has {len(places.get(name, ()))} times")
